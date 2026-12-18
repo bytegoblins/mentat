@@ -1743,14 +1743,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mentat_ffi"
-version = "0.0.2"
-dependencies = [
- "libc",
- "mentatdb",
-]
-
-[[package]]
 name = "mentat_public_traits"
 version = "1.22.0"
 dependencies = [

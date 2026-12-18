@@ -85,7 +85,6 @@ crates/
 │   ├── query-sql/       algebraic query → SQL
 │   ├── query-projector{,-traits}/    rows → results
 │   ├── query-pull{,-traits}/         pull
-│   ├── ffi/             C ABI (mentat_ffi)
 │   ├── cli/             REPL and batch CLI (mentat_cli)
 │   └── ext/             SQLite loadable extension (mentat_sqlite_ext)
 ├── turso/               the store on Turso (mentat_turso)

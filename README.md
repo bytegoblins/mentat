@@ -9,8 +9,7 @@ with no server to run.
 It ships as:
 
 - **The `mentat` library** (package `mentatdb`): a store on SQLite, through
-  rusqlite. A C ABI (`crates/sqlite/ffi`) and a REPL/batch CLI
-  (`crates/sqlite/cli`) are built on it.
+  rusqlite. A REPL/batch CLI (`crates/sqlite/cli`) is built on it.
 - **A SQLite loadable extension** (`mentat_sqlite_ext`), so any SQLite host
   can call mentat from SQL through `edn_t`, `edn_q`, `edn_pull` and
   `edn_eval`.
@@ -122,8 +121,7 @@ fn main() -> mentat::Result<()> {
 }
 ```
 
-The embedded side also ships a C ABI (`crates/sqlite/ffi`) for non-Rust hosts
-and a CLI (`crates/sqlite/cli`).
+The embedded side also ships a CLI (`crates/sqlite/cli`).
 
 ---
 

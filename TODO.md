@@ -95,7 +95,7 @@ Background and evidence for the review items: the deep-dive write-up
         edn 15. Then promote the lints to `deny`.
   - [ ] Opt the remaining library crates into `[lints] workspace = true`:
         mentat, public-traits, query-sql, sql, sql-traits, transaction
-        (also cli, ffi, mino).
+        (also cli and mino).
   - [x] Removed `#![allow(dead_code)]` from `db/src/tx.rs` and the one
         dead method it hid (`Tx::transact_simple_terms`).
 - [x] Unused dependencies. `cargo machete` is not installed, so this used
@@ -110,10 +110,7 @@ Background and evidence for the review items: the deep-dive write-up
       and the `linefeed` skip-tree in `deny.toml`.
 - [ ] chrono → `time` migration (#433, advisory RUSTSEC-2026-0543 ignored
       until 2027-02-01). `TypedValue::Instant` is public API.
-- [ ] FFI (`ffi/src/utils.rs`): `c_char_to_string` returns `&'static str`
-      (false lifetime) and maps invalid UTF-8 to `""`, which opens an
-      in-memory store. Return `Result` with a scoped lifetime.
-      `kw_from_string` must not index `parts[1]` blindly.
+- [x] FFI string arguments: moot, the C FFI was removed (see §3.9).
 
 ## 3. Turso backend
 
@@ -557,4 +554,10 @@ builds it; `docs.yml` deploys it at `/playground/` beside the book;
       outputs left; the Forgejo gate gained `test-turso`, since
       `mentat_turso` is not a default member; the Makefile's maintenance
       globs now reach `crates/sqlite/*`.)
-- [ ] Decide whether to keep the C FFI and the CLI, and port them to Turso.
+- [x] **C FFI removed 2026-12-19** (user: not needed for now):
+      `crates/sqlite/ffi`, the test-ffi CI jobs (GitHub and Forgejo),
+      `scripts/{android_build,ios_build,test-ios}.sh`, and its mentions in
+      the README and the mdBook. Recoverable from git (last commit with it:
+      fdf22983). `TypedValue`/`Binding::into_*_c_string` in core-traits
+      served only the FFI; they stay for now because they are public API.
+- [ ] Decide whether to keep the CLI, and port it to Turso.

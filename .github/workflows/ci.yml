@@ -4,8 +4,8 @@
 # canonical gate; this mirrors it (Codeberg push-mirrors to GitHub, so both run
 # on every push) and adds the browser build. It exercises the ways to deploy
 # mentat:
-#   a) SQLite   — test-sqlite, test-mino, test-ffi, test-sqlite-ext
-#                 (the embedded library + CLI + C ABI + the loadable extension)
+#   a) SQLite   — test-sqlite, test-mino, test-sqlite-ext
+#                 (the embedded library + CLI + the loadable extension)
 #   b) Browser  — test-wasm (the Turso store built for wasm32-unknown-unknown,
 #                 tested in Node; the playground on Pages, see docs.yml)
 # plus fmt / clippy / cargo-deny / nix-build.
@@ -168,36 +168,6 @@ jobs:
         run: cargo test -p mino-rs
       - name: cargo test -p mentat_script
         run: cargo test -p mentat_script
-
-  test-ffi:
-    name: test-ffi (C ABI)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              build-essential pkg-config libsqlite3-dev libssl-dev
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain ${{ env.RUST_TOOLCHAIN }}
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ci-ffi-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ci-ffi-${{ runner.os }}-
-      - name: build + test crates/sqlite/ffi
-        run: |
-          cargo build -p mentat_ffi
-          cargo test -p mentat_ffi
 
   test-sqlite-ext:
     name: test-sqlite-ext (loadable extension)

@@ -25,7 +25,6 @@ answers questions in Datalog. Queries, transactions and schema are written in
 |---|---|---|
 | Rust library | `mentat` (package `mentatdb`) | SQLite, through rusqlite |
 | REPL and batch CLI | `mentat_cli` | the library |
-| C ABI | `mentat_ffi` | the library |
 | SQLite loadable extension | `mentat_sqlite_ext` | its own store file, beside the host's database |
 | Turso store | `mentat_turso` | [Turso](https://github.com/tursodatabase/turso), the Rust rewrite of SQLite |
 | Browser | `mentat_wasm` | the Turso store, compiled to WebAssembly |

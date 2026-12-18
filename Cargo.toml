@@ -27,7 +27,6 @@ default-members = [
   "crates/sqlite/cli",
   "crates/sqlite/db",
   "crates/sqlite/db-traits",
-  "crates/sqlite/ffi",
   "crates/sqlite/mentat",
   "crates/sqlite/public-traits",
   "crates/sqlite/query-algebrizer",

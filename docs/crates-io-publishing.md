@@ -1,7 +1,7 @@
 # Publishing the embedded crates to crates.io
 
 The 22 crates of the SQLite engine are published to crates.io. The SQLite
-loadable extension, `mentat_ffi`, the Turso and wasm crates and the benchmark
+loadable extension, the Turso and wasm crates and the benchmark
 runner are **not** published (`publish = false`); the extension and the CLI
 ship as GitHub Release tarballs.
 
