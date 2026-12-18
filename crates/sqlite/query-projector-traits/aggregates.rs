@@ -100,9 +100,9 @@ impl SimpleAggregationOp {
             }
 
             Max | Min => {
-                if possibilities.is_unit() {
+                if let Some(the_type) = possibilities.exemplar().filter(|_| possibilities.is_unit())
+                {
                     use self::ValueType::*;
-                    let the_type = possibilities.exemplar().expect("a type");
                     match the_type {
                         // Numerically ordered types. Entids are ordered integers and tx ids
                         // are monotonic, so (max ?tx) is the latest transaction (#249).

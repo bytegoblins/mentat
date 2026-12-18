@@ -17,7 +17,7 @@ sqlite = ["dep:rusqlite"]
 sqlcipher = ["sqlite", "rusqlite/sqlcipher"]
 
 [dependencies]
-thiserror = "~2.0"
+thiserror.workspace = true
 
 [dependencies.edn]
 package = "mentat_edn"
@@ -35,7 +35,7 @@ path = "../sql-traits"
 version = "=1.22.0"
 
 [dependencies.rusqlite]
-version = "~0.43"
+workspace = true
 features = ["limits", "bundled"]
 optional = true
 

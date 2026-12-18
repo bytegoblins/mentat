@@ -13,10 +13,10 @@ sqlite = ["dep:rusqlite"]
 sqlcipher = ["sqlite", "rusqlite/sqlcipher"]
 
 [dependencies]
-ordered-float = "5.3"
+ordered-float.workspace = true
 
 [dependencies.rusqlite]
-version = "~0.43"
+workspace = true
 features = ["limits", "bundled"]
 optional = true
 

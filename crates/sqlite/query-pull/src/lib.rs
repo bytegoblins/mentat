@@ -489,7 +489,7 @@ impl Puller {
                 let r = maps
                     .entry(*e)
                     .or_insert_with(|| ValueRc::new(StructuredMap::default()));
-                let m = ValueRc::get_mut(r).unwrap();
+                let m = ValueRc::make_mut(r);
                 m.insert(alias.clone(), Binding::Scalar(TypedValue::Ref(*e)));
             }
         }
@@ -506,8 +506,8 @@ impl Puller {
                         .or_insert_with(|| ValueRc::new(StructuredMap::default()));
 
                     // Get into the inner map so we can accumulate a value.
-                    // We can unwrap here because we created all of these maps…
-                    let m = ValueRc::get_mut(r).unwrap();
+                    // We created all of these maps, so `make_mut` never clones.
+                    let m = ValueRc::make_mut(r);
 
                     m.insert(name.clone(), binding);
                 }
@@ -530,7 +530,7 @@ impl Puller {
                         let r = maps
                             .entry(*e)
                             .or_insert_with(|| ValueRc::new(StructuredMap::default()));
-                        let m = ValueRc::get_mut(r).unwrap();
+                        let m = ValueRc::make_mut(r);
                         m.insert(name.clone(), Binding::Vec(ValueRc::new(referrers)));
                     }
                 }
@@ -583,7 +583,7 @@ impl Puller {
                 let r = maps
                     .entry(e)
                     .or_insert_with(|| ValueRc::new(StructuredMap::default()));
-                ValueRc::get_mut(r).unwrap().insert(n.name.clone(), value);
+                ValueRc::make_mut(r).insert(n.name.clone(), value);
             }
         }
 

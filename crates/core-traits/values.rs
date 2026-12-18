@@ -16,23 +16,16 @@ use edn::symbols;
 /// Used through-out the transactor to match core DB constructs.
 use edn::types::Value;
 
-/// Declare a lazy static `ident` of type `Value::Keyword` with the given `namespace` and
-/// `name`.
-///
-/// It may look surprising to declare a new `lazy_static!` block rather than including
-/// invocations inside an existing `lazy_static!` block.  The latter cannot be done, since macros
-/// will be expanded outside-in.  Looking at the `lazy_static!` source suggests that there is no
-/// harm in repeating that macro, since internally a multi-`static` block will be expanded into
-/// many single-`static` blocks.
+use std::sync::LazyLock;
+
+/// Declare a lazily initialized static `ident` of type `Value::Keyword` with the given
+/// `namespace` and `name`.
 ///
 /// TODO: take just ":db.part/db" and define DB_PART_DB using "db.part" and "db".
 macro_rules! lazy_static_namespaced_keyword_value (
     ($tag:ident, $namespace:expr, $name:expr) => (
-        lazy_static! {
-            pub static ref $tag: Value = {
-                Value::Keyword(symbols::Keyword::namespaced($namespace, $name))
-            };
-        }
+        pub static $tag: LazyLock<Value> =
+            LazyLock::new(|| Value::Keyword(symbols::Keyword::namespaced($namespace, $name)));
     )
 );
 

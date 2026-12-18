@@ -8,8 +8,6 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#![allow(dead_code)]
-
 //! This module implements the transaction application algorithm described at
 //! https://github.com/mozilla/mentat/wiki/Transacting and its children pages.
 //!
@@ -1149,21 +1147,6 @@ where
 
         self.transact_simple_terms_with_action(
             terms_with_temp_ids,
-            tempid_set,
-            TransactorAction::MaterializeAndCommit,
-        )
-    }
-
-    pub fn transact_simple_terms<I>(
-        &mut self,
-        terms: I,
-        tempid_set: InternSet<TempId>,
-    ) -> Result<TxReport>
-    where
-        I: IntoIterator<Item = TermWithTempIds>,
-    {
-        self.transact_simple_terms_with_action(
-            terms,
             tempid_set,
             TransactorAction::MaterializeAndCommit,
         )

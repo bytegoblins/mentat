@@ -11,7 +11,7 @@ name = "query_algebrizer_traits"
 path = "lib.rs"
 
 [dependencies]
-thiserror = "~2.0"
+thiserror.workspace = true
 
 [dependencies.edn]
 package = "mentat_edn"

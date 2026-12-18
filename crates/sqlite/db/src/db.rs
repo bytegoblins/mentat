@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::iter::once;
 use std::ops::Range;
 use std::path::Path;
+#[cfg(feature = "sqlite")]
+use std::sync::LazyLock;
 
 use itertools;
 use itertools::Itertools;
@@ -254,117 +256,117 @@ fn to_bool_ref(x: bool) -> &'static bool {
     }
 }
 
+/// SQL statements to be executed, in order, to create the Mentat SQL schema (version 1).
+#[rustfmt::skip]
 #[cfg(feature = "sqlite")]
-lazy_static! {
-    /// SQL statements to be executed, in order, to create the Mentat SQL schema (version 1).
-    #[cfg_attr(rustfmt, rustfmt_skip)]
-    static ref V1_STATEMENTS: Vec<&'static str> = { vec![
-        r#"CREATE TABLE datoms (e INTEGER NOT NULL, a SMALLINT NOT NULL, v BLOB NOT NULL, tx INTEGER NOT NULL,
-                                value_type_tag SMALLINT NOT NULL,
-                                index_avet TINYINT NOT NULL DEFAULT 0, index_vaet TINYINT NOT NULL DEFAULT 0,
-                                index_fulltext TINYINT NOT NULL DEFAULT 0,
-                                unique_value TINYINT NOT NULL DEFAULT 0)"#,
-        r#"CREATE UNIQUE INDEX idx_datoms_eavt ON datoms (e, a, value_type_tag, v)"#,
-        r#"CREATE UNIQUE INDEX idx_datoms_aevt ON datoms (a, e, value_type_tag, v)"#,
+static V1_STATEMENTS: LazyLock<Vec<&'static str>> = LazyLock::new(|| { vec![
+    r#"CREATE TABLE datoms (e INTEGER NOT NULL, a SMALLINT NOT NULL, v BLOB NOT NULL, tx INTEGER NOT NULL,
+                            value_type_tag SMALLINT NOT NULL,
+                            index_avet TINYINT NOT NULL DEFAULT 0, index_vaet TINYINT NOT NULL DEFAULT 0,
+                            index_fulltext TINYINT NOT NULL DEFAULT 0,
+                            unique_value TINYINT NOT NULL DEFAULT 0)"#,
+    r#"CREATE UNIQUE INDEX idx_datoms_eavt ON datoms (e, a, value_type_tag, v)"#,
+    r#"CREATE UNIQUE INDEX idx_datoms_aevt ON datoms (a, e, value_type_tag, v)"#,
 
-        // Opt-in index: only if a has :db/index true.
-        r#"CREATE UNIQUE INDEX idx_datoms_avet ON datoms (a, value_type_tag, v, e) WHERE index_avet IS NOT 0"#,
+    // Opt-in index: only if a has :db/index true.
+    r#"CREATE UNIQUE INDEX idx_datoms_avet ON datoms (a, value_type_tag, v, e) WHERE index_avet IS NOT 0"#,
 
-        // Opt-in index: only if a has :db/valueType :db.type/ref.  No need for tag here since all
-        // indexed elements are refs.
-        r#"CREATE UNIQUE INDEX idx_datoms_vaet ON datoms (v, a, e) WHERE index_vaet IS NOT 0"#,
+    // Opt-in index: only if a has :db/valueType :db.type/ref.  No need for tag here since all
+    // indexed elements are refs.
+    r#"CREATE UNIQUE INDEX idx_datoms_vaet ON datoms (v, a, e) WHERE index_vaet IS NOT 0"#,
 
-        // Opt-in index: only if a has :db/fulltext true; thus, it has :db/valueType :db.type/string,
-        // which is not :db/valueType :db.type/ref.  That is, index_vaet and index_fulltext are mutually
-        // exclusive.
-        r#"CREATE INDEX idx_datoms_fulltext ON datoms (value_type_tag, v, a, e) WHERE index_fulltext IS NOT 0"#,
+    // Opt-in index: only if a has :db/fulltext true; thus, it has :db/valueType :db.type/string,
+    // which is not :db/valueType :db.type/ref.  That is, index_vaet and index_fulltext are mutually
+    // exclusive.
+    r#"CREATE INDEX idx_datoms_fulltext ON datoms (value_type_tag, v, a, e) WHERE index_fulltext IS NOT 0"#,
 
-        // TODO: possibly remove this index.  :db.unique/{value,identity} should be asserted by the
-        // transactor in all cases, but the index may speed up some of SQLite's query planning.  For now,
-        // it serves to validate the transactor implementation.  Note that tag is needed here to
-        // differentiate, e.g., keywords and strings.
-        r#"CREATE UNIQUE INDEX idx_datoms_unique_value ON datoms (a, value_type_tag, v) WHERE unique_value IS NOT 0"#,
+    // TODO: possibly remove this index.  :db.unique/{value,identity} should be asserted by the
+    // transactor in all cases, but the index may speed up some of SQLite's query planning.  For now,
+    // it serves to validate the transactor implementation.  Note that tag is needed here to
+    // differentiate, e.g., keywords and strings.
+    r#"CREATE UNIQUE INDEX idx_datoms_unique_value ON datoms (a, value_type_tag, v) WHERE unique_value IS NOT 0"#,
 
-        r#"CREATE TABLE timelined_transactions (e INTEGER NOT NULL, a SMALLINT NOT NULL, v BLOB NOT NULL, tx INTEGER NOT NULL, added TINYINT NOT NULL DEFAULT 1, value_type_tag SMALLINT NOT NULL, timeline TINYINT NOT NULL DEFAULT 0)"#,
-        r#"CREATE INDEX idx_timelined_transactions_timeline ON timelined_transactions (timeline)"#,
-        r#"CREATE VIEW transactions AS SELECT e, a, v, value_type_tag, tx, added FROM timelined_transactions WHERE timeline IS 0"#,
+    r#"CREATE TABLE timelined_transactions (e INTEGER NOT NULL, a SMALLINT NOT NULL, v BLOB NOT NULL, tx INTEGER NOT NULL, added TINYINT NOT NULL DEFAULT 1, value_type_tag SMALLINT NOT NULL, timeline TINYINT NOT NULL DEFAULT 0)"#,
+    r#"CREATE INDEX idx_timelined_transactions_timeline ON timelined_transactions (timeline)"#,
+    r#"CREATE VIEW transactions AS SELECT e, a, v, value_type_tag, tx, added FROM timelined_transactions WHERE timeline IS 0"#,
 
-        // Fulltext indexing.
-        // A fulltext indexed value v is an integer rowid referencing fulltext_values.
+    // Fulltext indexing.
+    // A fulltext indexed value v is an integer rowid referencing fulltext_values.
 
-        // Optional settings:
-        // tokenize="porter"#,
-        // prefix='2,3'
-        // By default we use Unicode-aware tokenizing (particularly for case folding), but preserve
-        // diacritics.
-        r#"CREATE VIRTUAL TABLE fulltext_values
-             USING FTS4 (text NOT NULL, searchid INT, tokenize=unicode61 "remove_diacritics=0")"#,
+    // Optional settings:
+    // tokenize="porter"#,
+    // prefix='2,3'
+    // By default we use Unicode-aware tokenizing (particularly for case folding), but preserve
+    // diacritics.
+    r#"CREATE VIRTUAL TABLE fulltext_values
+         USING FTS4 (text NOT NULL, searchid INT, tokenize=unicode61 "remove_diacritics=0")"#,
 
-        // This combination of view and triggers allows you to transparently
-        // update-or-insert into FTS. Just INSERT INTO fulltext_values_view (text, searchid).
-        r#"CREATE VIEW fulltext_values_view AS SELECT * FROM fulltext_values"#,
-        r#"CREATE TRIGGER replace_fulltext_searchid
-             INSTEAD OF INSERT ON fulltext_values_view
-             WHEN EXISTS (SELECT 1 FROM fulltext_values WHERE text = new.text)
-             BEGIN
-               UPDATE fulltext_values SET searchid = new.searchid WHERE text = new.text;
-             END"#,
-        r#"CREATE TRIGGER insert_fulltext_searchid
-             INSTEAD OF INSERT ON fulltext_values_view
-             WHEN NOT EXISTS (SELECT 1 FROM fulltext_values WHERE text = new.text)
-             BEGIN
-               INSERT INTO fulltext_values (text, searchid) VALUES (new.text, new.searchid);
-             END"#,
+    // This combination of view and triggers allows you to transparently
+    // update-or-insert into FTS. Just INSERT INTO fulltext_values_view (text, searchid).
+    r#"CREATE VIEW fulltext_values_view AS SELECT * FROM fulltext_values"#,
+    r#"CREATE TRIGGER replace_fulltext_searchid
+         INSTEAD OF INSERT ON fulltext_values_view
+         WHEN EXISTS (SELECT 1 FROM fulltext_values WHERE text = new.text)
+         BEGIN
+           UPDATE fulltext_values SET searchid = new.searchid WHERE text = new.text;
+         END"#,
+    r#"CREATE TRIGGER insert_fulltext_searchid
+         INSTEAD OF INSERT ON fulltext_values_view
+         WHEN NOT EXISTS (SELECT 1 FROM fulltext_values WHERE text = new.text)
+         BEGIN
+           INSERT INTO fulltext_values (text, searchid) VALUES (new.text, new.searchid);
+         END"#,
 
-        // A view transparently interpolating fulltext indexed values into the datom structure.
-        r#"CREATE VIEW fulltext_datoms AS
-             SELECT e, a, fulltext_values.text AS v, tx, value_type_tag, index_avet, index_vaet, index_fulltext, unique_value
-               FROM datoms, fulltext_values
-               WHERE datoms.index_fulltext IS NOT 0 AND datoms.v = fulltext_values.rowid"#,
+    // A view transparently interpolating fulltext indexed values into the datom structure.
+    r#"CREATE VIEW fulltext_datoms AS
+         SELECT e, a, fulltext_values.text AS v, tx, value_type_tag, index_avet, index_vaet, index_fulltext, unique_value
+           FROM datoms, fulltext_values
+           WHERE datoms.index_fulltext IS NOT 0 AND datoms.v = fulltext_values.rowid"#,
 
-        // A view transparently interpolating all entities (fulltext and non-fulltext) into the datom structure.
-        r#"CREATE VIEW all_datoms AS
-             SELECT e, a, v, tx, value_type_tag, index_avet, index_vaet, index_fulltext, unique_value
-               FROM datoms
-               WHERE index_fulltext IS 0
-             UNION ALL
-             SELECT e, a, v, tx, value_type_tag, index_avet, index_vaet, index_fulltext, unique_value
-               FROM fulltext_datoms"#,
+    // A view transparently interpolating all entities (fulltext and non-fulltext) into the datom structure.
+    r#"CREATE VIEW all_datoms AS
+         SELECT e, a, v, tx, value_type_tag, index_avet, index_vaet, index_fulltext, unique_value
+           FROM datoms
+           WHERE index_fulltext IS 0
+         UNION ALL
+         SELECT e, a, v, tx, value_type_tag, index_avet, index_vaet, index_fulltext, unique_value
+           FROM fulltext_datoms"#,
 
-        // Materialized views of the metadata.
-        r#"CREATE TABLE idents (e INTEGER NOT NULL, a SMALLINT NOT NULL, v BLOB NOT NULL, value_type_tag SMALLINT NOT NULL)"#,
-        r#"CREATE INDEX idx_idents_unique ON idents (e, a, v, value_type_tag)"#,
-        r#"CREATE TABLE schema (e INTEGER NOT NULL, a SMALLINT NOT NULL, v BLOB NOT NULL, value_type_tag SMALLINT NOT NULL)"#,
-        r#"CREATE INDEX idx_schema_unique ON schema (e, a, v, value_type_tag)"#,
+    // Materialized views of the metadata.
+    r#"CREATE TABLE idents (e INTEGER NOT NULL, a SMALLINT NOT NULL, v BLOB NOT NULL, value_type_tag SMALLINT NOT NULL)"#,
+    r#"CREATE INDEX idx_idents_unique ON idents (e, a, v, value_type_tag)"#,
+    r#"CREATE TABLE schema (e INTEGER NOT NULL, a SMALLINT NOT NULL, v BLOB NOT NULL, value_type_tag SMALLINT NOT NULL)"#,
+    r#"CREATE INDEX idx_schema_unique ON schema (e, a, v, value_type_tag)"#,
 
-        // TODO: store entid instead of ident for partition name.
-        r#"CREATE TABLE known_parts (part TEXT NOT NULL PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, allow_excision SMALLINT NOT NULL)"#,
-        ]
-    };
+    // TODO: store entid instead of ident for partition name.
+    r#"CREATE TABLE known_parts (part TEXT NOT NULL PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, allow_excision SMALLINT NOT NULL)"#,
+    ]
+});
 
-    /// Version 1 -> 2. Also run, after `V1_STATEMENTS`, to create a new store.
-    #[cfg_attr(rustfmt, rustfmt_skip)]
-    static ref V2_STATEMENTS: Vec<&'static str> = { vec![
-        // History lookups: as-of's per-row "no later retraction" NOT EXISTS
-        // probes (a, e, tag, v, added, tx); since's `a = ? AND tx > ?` range.
-        // Covering (incl. timeline), and partial like the `transactions` view,
-        // so the plan is stable without ANALYZE.
-        r#"CREATE INDEX idx_transactions_aevt ON timelined_transactions (a, e, value_type_tag, v, added, tx, timeline) WHERE timeline IS 0"#,
-        // The next entid to allocate per partition, maintained by every
-        // committed transaction (see `write_partition_map`).
-        r#"ALTER TABLE known_parts ADD COLUMN idx INTEGER"#,
-        ]
-    };
+/// Version 1 -> 2. Also run, after `V1_STATEMENTS`, to create a new store.
+#[rustfmt::skip]
+#[cfg(feature = "sqlite")]
+static V2_STATEMENTS: LazyLock<Vec<&'static str>> = LazyLock::new(|| { vec![
+    // History lookups: as-of's per-row "no later retraction" NOT EXISTS
+    // probes (a, e, tag, v, added, tx); since's `a = ? AND tx > ?` range.
+    // Covering (incl. timeline), and partial like the `transactions` view,
+    // so the plan is stable without ANALYZE.
+    r#"CREATE INDEX idx_transactions_aevt ON timelined_transactions (a, e, value_type_tag, v, added, tx, timeline) WHERE timeline IS 0"#,
+    // The next entid to allocate per partition, maintained by every
+    // committed transaction (see `write_partition_map`).
+    r#"ALTER TABLE known_parts ADD COLUMN idx INTEGER"#,
+    ]
+});
 
-    /// Version 3: the registry of indexes mentat creates on `datoms`. `kind`
-    /// is `schema` (from `:db/index` / `:db/unique`) or `adaptive` (mentat's
-    /// `AutoIndex::Adaptive`). See `create_v3_registry` for upgrades.
-    #[cfg_attr(rustfmt, rustfmt_skip)]
-    static ref V3_STATEMENTS: Vec<&'static str> = { vec![
-        r#"CREATE TABLE mentat_managed_indexes (name TEXT PRIMARY KEY, a INTEGER NOT NULL, created INTEGER NOT NULL, last_used INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'adaptive')"#,
-        ]
-    };
-}
+/// Version 3: the registry of indexes mentat creates on `datoms`. `kind`
+/// is `schema` (from `:db/index` / `:db/unique`) or `adaptive` (mentat's
+/// `AutoIndex::Adaptive`). See `create_v3_registry` for upgrades.
+#[rustfmt::skip]
+#[cfg(feature = "sqlite")]
+static V3_STATEMENTS: LazyLock<Vec<&'static str>> = LazyLock::new(|| { vec![
+    r#"CREATE TABLE mentat_managed_indexes (name TEXT PRIMARY KEY, a INTEGER NOT NULL, created INTEGER NOT NULL, last_used INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'adaptive')"#,
+    ]
+});
 
 /// Set the SQLite user version.
 ///

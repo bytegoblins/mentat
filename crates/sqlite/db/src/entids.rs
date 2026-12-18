@@ -13,6 +13,8 @@
 /// Literal `Entid` values in the the "db" namespace.
 ///
 /// Used through-out the transactor to match core DB constructs.
+use std::sync::LazyLock;
+
 use core_traits::Entid;
 
 // Added in SQL schema v1.
@@ -91,33 +93,21 @@ pub fn is_a_schema_attribute(attribute: Entid) -> bool {
     )
 }
 
-lazy_static! {
-    /// Attributes that are "ident related".  These might change the "idents" materialized view.
-    pub static ref IDENTS_SQL_LIST: String = {
-        format!("({})",
-                DB_IDENT)
-    };
+/// Attributes that are "ident related".  These might change the "idents" materialized view.
+pub static IDENTS_SQL_LIST: LazyLock<String> = LazyLock::new(|| format!("({})", DB_IDENT));
 
-    /// Attributes that are "schema related".  These might change the "schema" materialized view.
-    pub static ref SCHEMA_SQL_LIST: String = {
-        format!("({}, {}, {}, {}, {}, {})",
-                DB_CARDINALITY,
-                DB_FULLTEXT,
-                DB_INDEX,
-                DB_IS_COMPONENT,
-                DB_UNIQUE,
-                DB_VALUE_TYPE)
-    };
+/// Attributes that are "schema related".  These might change the "schema" materialized view.
+pub static SCHEMA_SQL_LIST: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "({}, {}, {}, {}, {}, {})",
+        DB_CARDINALITY, DB_FULLTEXT, DB_INDEX, DB_IS_COMPONENT, DB_UNIQUE, DB_VALUE_TYPE
+    )
+});
 
-    /// Attributes that are "metadata" related.  These might change one of the materialized views.
-    pub static ref METADATA_SQL_LIST: String = {
-        format!("({}, {}, {}, {}, {}, {}, {})",
-                DB_CARDINALITY,
-                DB_FULLTEXT,
-                DB_IDENT,
-                DB_INDEX,
-                DB_IS_COMPONENT,
-                DB_UNIQUE,
-                DB_VALUE_TYPE)
-    };
-}
+/// Attributes that are "metadata" related.  These might change one of the materialized views.
+pub static METADATA_SQL_LIST: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "({}, {}, {}, {}, {}, {}, {})",
+        DB_CARDINALITY, DB_FULLTEXT, DB_IDENT, DB_INDEX, DB_IS_COMPONENT, DB_UNIQUE, DB_VALUE_TYPE
+    )
+});

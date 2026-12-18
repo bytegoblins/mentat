@@ -13,7 +13,7 @@ sqlite = ["dep:rusqlite", "mentat_sql/sqlite", "mentat_db/sqlite", "mentat_query
 sqlcipher = ["sqlite", "rusqlite/sqlcipher", "mentat_sql/sqlcipher", "mentat_db/sqlcipher", "mentat_query_pull/sqlcipher"]
 
 [dependencies]
-indexmap = "~2.14"
+indexmap.workspace = true
 
 [dependencies.mentat_sql]
 path = "../sql"
@@ -21,7 +21,7 @@ version = "=1.22.0"
 default-features = false
 
 [dependencies.rusqlite]
-version = "~0.43"
+workspace = true
 features = ["limits", "bundled"]
 optional = true
 

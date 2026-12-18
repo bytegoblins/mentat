@@ -10,11 +10,11 @@
 
 // Without rusqlite (browser builds) the SQLite-only helpers' imports go unused.
 #![cfg_attr(not(feature = "sqlite"), allow(unused_imports, dead_code))]
+// TODO: 44 unwrap/expect/panic sites outside tests; remove as they are fixed.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 extern crate indexmap;
 extern crate itertools;
-#[macro_use]
-extern crate lazy_static;
 #[macro_use]
 extern crate log;
 

@@ -9,14 +9,14 @@ repository = "https://codeberg.org/gregburd/mentat"
 [features]
 default = ["sqlite"]
 # The rusqlite (C SQLite) storage. Off for browser builds, which run on Turso.
-sqlite = ["dep:rusqlite", "public_traits/sqlite", "mentat_sql/sqlite", "mentat_db/sqlite", "mentat_query_sql/sqlite", "mentat_query_projector/sqlite", "mentat_query_pull/sqlite", "db_traits/sqlite"]
+sqlite = ["dep:rusqlite", "public_traits/sqlite", "mentat_sql/sqlite", "mentat_db/sqlite", "mentat_query_projector/sqlite", "mentat_query_pull/sqlite", "db_traits/sqlite"]
 sqlcipher = ["sqlite", "rusqlite/sqlcipher", "public_traits/sqlcipher", "mentat_sql/sqlcipher", "mentat_db/sqlcipher", "mentat_query_projector/sqlcipher", "mentat_query_pull/sqlcipher"]
 
 [dependencies]
-serde_json = "1"
+serde_json.workspace = true
 
 [dependencies.rusqlite]
-version = "~0.43"
+workspace = true
 features = ["limits", "bundled"]
 optional = true
 
@@ -67,10 +67,5 @@ default-features = false
 
 [dependencies.mentat_query_pull]
 path = "../query-pull"
-version = "=1.22.0"
-default-features = false
-
-[dependencies.mentat_query_sql]
-path = "../query-sql"
 version = "=1.22.0"
 default-features = false

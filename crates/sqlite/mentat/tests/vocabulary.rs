@@ -9,10 +9,9 @@
 // specific language governing permissions and limitations under the License.
 
 #[macro_use]
-extern crate lazy_static;
-
-#[macro_use]
 extern crate mentat;
+
+use std::sync::LazyLock;
 
 use mentat::vocabulary;
 
@@ -39,36 +38,32 @@ use mentat::entity_builder::{BuildTerms, TermBuilder};
 
 use mentat::errors::MentatError;
 
-lazy_static! {
-    static ref FOO_NAME: Keyword = kw!(:foo/name);
-    static ref FOO_MOMENT: Keyword = kw!(:foo/moment);
-    static ref FOO_VOCAB: vocabulary::Definition = {
-        vocabulary::Definition {
-            name: kw!(:org.mozilla/foo),
-            version: 1,
-            attributes: vec![
-                (
-                    FOO_NAME.clone(),
-                    vocabulary::AttributeBuilder::helpful()
-                        .value_type(ValueType::String)
-                        .multival(false)
-                        .unique(Unique::Identity)
-                        .build(),
-                ),
-                (
-                    FOO_MOMENT.clone(),
-                    vocabulary::AttributeBuilder::helpful()
-                        .value_type(ValueType::Instant)
-                        .multival(false)
-                        .index(true)
-                        .build(),
-                ),
-            ],
-            pre: Definition::no_op,
-            post: Definition::no_op,
-        }
-    };
-}
+static FOO_NAME: LazyLock<Keyword> = LazyLock::new(|| kw!(:foo/name));
+static FOO_MOMENT: LazyLock<Keyword> = LazyLock::new(|| kw!(:foo/moment));
+static FOO_VOCAB: LazyLock<vocabulary::Definition> = LazyLock::new(|| vocabulary::Definition {
+    name: kw!(:org.mozilla/foo),
+    version: 1,
+    attributes: vec![
+        (
+            FOO_NAME.clone(),
+            vocabulary::AttributeBuilder::helpful()
+                .value_type(ValueType::String)
+                .multival(false)
+                .unique(Unique::Identity)
+                .build(),
+        ),
+        (
+            FOO_MOMENT.clone(),
+            vocabulary::AttributeBuilder::helpful()
+                .value_type(ValueType::Instant)
+                .multival(false)
+                .index(true)
+                .build(),
+        ),
+    ],
+    pre: Definition::no_op,
+    post: Definition::no_op,
+});
 
 // Do some work with the appropriate level of paranoia for a shared system.
 fn be_paranoid(

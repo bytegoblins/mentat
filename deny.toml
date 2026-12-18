@@ -38,10 +38,37 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
-multiple-versions = "allow"
+# Duplicate versions are reported, not fatal: most come from crates we do not
+# control. The skips below are the known ones, so a new duplicate stands out.
+multiple-versions = "warn"
 wildcards = "allow"
+skip-tree = [
+    # The CLI's line editor (TODO.md §2: replace it). Its dirs 1/4,
+    # getrandom 0.1, redox_*, thiserror 1 and bitflags 1 go with it.
+    { crate = "linefeed", reason = "CLI line editor, to be replaced" },
+    # Pre-release Turso pins its own rand/getrandom/r-efi/cpufeatures/
+    # unicode-width generations.
+    { crate = "turso_core", reason = "upstream pre-release; its own dependency generations" },
+]
+skip = [
+    { crate = "hashbrown@0.15.5", reason = "petgraph 0.8 (mentat_db); indexmap is on 0.17" },
+    { crate = "foldhash@0.1.5", reason = "hashbrown 0.15, via petgraph" },
+    { crate = "syn@2.0.119", reason = "proc-macros not yet on syn 3" },
+    # Windows only: chrono -> iana-time-zone and env_logger -> anstream are
+    # on the 0.6x windows-rs generation, other crates on 0.100+.
+    { crate = "windows-core@0.62.2", reason = "Windows only, older windows-rs generation" },
+    { crate = "windows-implement@0.60.2", reason = "Windows only, older windows-rs generation" },
+    { crate = "windows-interface@0.59.3", reason = "Windows only, older windows-rs generation" },
+    { crate = "windows-link@0.2.1", reason = "Windows only, older windows-rs generation" },
+    { crate = "windows-link@0.100.0", reason = "Windows only, older windows-rs generation" },
+    { crate = "windows-result@0.4.1", reason = "Windows only, older windows-rs generation" },
+    { crate = "windows-strings@0.5.1", reason = "Windows only, older windows-rs generation" },
+    { crate = "windows-sys@0.61.2", reason = "Windows only, older windows-rs generation" },
+]
 
 [sources]
 unknown-registry = "deny"
-unknown-git = "allow"
+# No git dependencies today; a new one must be added to allow-git on purpose.
+unknown-git = "deny"
+allow-git = []
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

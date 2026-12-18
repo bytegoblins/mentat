@@ -17,8 +17,6 @@ extern crate serde_derive;
 extern crate bytes;
 extern crate edn;
 extern crate uuid;
-#[macro_use]
-extern crate lazy_static;
 
 use std::fmt;
 
@@ -542,11 +540,8 @@ impl TypedValue {
                 // Get an independent copy of the string.
                 let s: String = v.cloned();
 
-                // Make a CString out of the new bytes.
-                let c: CString = CString::new(s).expect("String conversion failed!");
-
-                // Return a C-owned pointer.
-                Some(c.into_raw())
+                // A C-owned copy; `None` if the text has an interior NUL.
+                CString::new(s).ok().map(CString::into_raw)
             }
             _ => None,
         }
@@ -558,11 +553,8 @@ impl TypedValue {
                 // Get an independent copy of the string.
                 let s: String = v.to_string();
 
-                // Make a CString out of the new bytes.
-                let c: CString = CString::new(s).expect("String conversion failed!");
-
-                // Return a C-owned pointer.
-                Some(c.into_raw())
+                // A C-owned copy; `None` if the text has an interior NUL.
+                CString::new(s).ok().map(CString::into_raw)
             }
             _ => None,
         }
@@ -574,11 +566,8 @@ impl TypedValue {
                 // Get an independent copy of the string.
                 let s: String = v.hyphenated().to_string();
 
-                // Make a CString out of the new bytes.
-                let c: CString = CString::new(s).expect("String conversion failed!");
-
-                // Return a C-owned pointer.
-                Some(c.into_raw())
+                // A C-owned copy; `None` if the text has an interior NUL.
+                CString::new(s).ok().map(CString::into_raw)
             }
             _ => None,
         }

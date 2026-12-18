@@ -7,9 +7,9 @@ license = "Apache-2.0"
 repository = "https://codeberg.org/gregburd/mentat"
 
 [dependencies]
-chrono = { version = "~0.4", features = ["serde"] }
-ordered-float = { version = "5.3", features = ["serde"] }
-uuid = { version = "~1.29", features = ["v4", "serde"] }
+chrono = { workspace = true, features = ["serde"] }
+ordered-float = { workspace = true, features = ["serde"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dependencies.core_traits]
 package = "mentat_core_traits"

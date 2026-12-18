@@ -40,8 +40,8 @@ turso_core = { version = "=0.9.0-pre.9", default-features = false, features = ["
 
 [dev-dependencies]
 mentat = { package = "mentatdb", path = "../sqlite/mentat", version = "=1.22.0" }
-tempfile = "3"
-rusqlite = "0.43"
+tempfile.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

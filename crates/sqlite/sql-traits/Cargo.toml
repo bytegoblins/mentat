@@ -11,4 +11,4 @@ name = "sql_traits"
 path = "lib.rs"
 
 [dependencies]
-thiserror = "~2.0"
+thiserror.workspace = true

@@ -8,6 +8,9 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+// TODO: 36 unwrap/expect/panic sites outside tests; remove as they are fixed.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 /// Return early with an error, converting via `From`. Replaces `failure::bail!`.
 macro_rules! bail {
     ($e:expr) => {

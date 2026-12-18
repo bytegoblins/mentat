@@ -10,6 +10,8 @@
 
 #![allow(dead_code)]
 
+use std::sync::LazyLock;
+
 use crate::db::TypedSQLValue;
 use crate::entids;
 use db_traits::errors::{DbErrorKind, Result};
@@ -34,167 +36,165 @@ pub const USER0: i64 = 0x10000;
 // Corresponds to the version of the :db.schema/core vocabulary.
 pub const CORE_SCHEMA_VERSION: u32 = 1;
 
-lazy_static! {
-    static ref V1_IDENTS: [(symbols::Keyword, i64); 40] = {
-        [
-            (ns_keyword!("db", "ident"), entids::DB_IDENT),
-            (ns_keyword!("db.part", "db"), entids::DB_PART_DB),
-            (ns_keyword!("db", "txInstant"), entids::DB_TX_INSTANT),
-            (
-                ns_keyword!("db.install", "partition"),
-                entids::DB_INSTALL_PARTITION,
-            ),
-            (
-                ns_keyword!("db.install", "valueType"),
-                entids::DB_INSTALL_VALUE_TYPE,
-            ),
-            (
-                ns_keyword!("db.install", "attribute"),
-                entids::DB_INSTALL_ATTRIBUTE,
-            ),
-            (ns_keyword!("db", "valueType"), entids::DB_VALUE_TYPE),
-            (ns_keyword!("db", "cardinality"), entids::DB_CARDINALITY),
-            (ns_keyword!("db", "unique"), entids::DB_UNIQUE),
-            (ns_keyword!("db", "isComponent"), entids::DB_IS_COMPONENT),
-            (ns_keyword!("db", "index"), entids::DB_INDEX),
-            (ns_keyword!("db", "fulltext"), entids::DB_FULLTEXT),
-            (ns_keyword!("db", "noHistory"), entids::DB_NO_HISTORY),
-            (ns_keyword!("db", "add"), entids::DB_ADD),
-            (ns_keyword!("db", "retract"), entids::DB_RETRACT),
-            (ns_keyword!("db.part", "user"), entids::DB_PART_USER),
-            (ns_keyword!("db.part", "tx"), entids::DB_PART_TX),
-            (ns_keyword!("db", "excise"), entids::DB_EXCISE),
-            (ns_keyword!("db.excise", "attrs"), entids::DB_EXCISE_ATTRS),
-            (
-                ns_keyword!("db.excise", "beforeT"),
-                entids::DB_EXCISE_BEFORE_T,
-            ),
-            (ns_keyword!("db.excise", "before"), entids::DB_EXCISE_BEFORE),
-            (
-                ns_keyword!("db.alter", "attribute"),
-                entids::DB_ALTER_ATTRIBUTE,
-            ),
-            (ns_keyword!("db.type", "ref"), entids::DB_TYPE_REF),
-            (ns_keyword!("db.type", "keyword"), entids::DB_TYPE_KEYWORD),
-            (ns_keyword!("db.type", "long"), entids::DB_TYPE_LONG),
-            (ns_keyword!("db.type", "double"), entids::DB_TYPE_DOUBLE),
-            (ns_keyword!("db.type", "string"), entids::DB_TYPE_STRING),
-            (ns_keyword!("db.type", "uuid"), entids::DB_TYPE_UUID),
-            (ns_keyword!("db.type", "uri"), entids::DB_TYPE_URI),
-            (ns_keyword!("db.type", "boolean"), entids::DB_TYPE_BOOLEAN),
-            (ns_keyword!("db.type", "instant"), entids::DB_TYPE_INSTANT),
-            (ns_keyword!("db.type", "bytes"), entids::DB_TYPE_BYTES),
-            (
-                ns_keyword!("db.cardinality", "one"),
-                entids::DB_CARDINALITY_ONE,
-            ),
-            (
-                ns_keyword!("db.cardinality", "many"),
-                entids::DB_CARDINALITY_MANY,
-            ),
-            (ns_keyword!("db.unique", "value"), entids::DB_UNIQUE_VALUE),
-            (
-                ns_keyword!("db.unique", "identity"),
-                entids::DB_UNIQUE_IDENTITY,
-            ),
-            (ns_keyword!("db", "doc"), entids::DB_DOC),
-            (
-                ns_keyword!("db.schema", "version"),
-                entids::DB_SCHEMA_VERSION,
-            ),
-            (
-                ns_keyword!("db.schema", "attribute"),
-                entids::DB_SCHEMA_ATTRIBUTE,
-            ),
-            (ns_keyword!("db.schema", "core"), entids::DB_SCHEMA_CORE),
-        ]
-    };
-    pub static ref V1_PARTS: [(symbols::Keyword, i64, i64, i64, bool); 3] = {
-        [
-            (
-                ns_keyword!("db.part", "db"),
-                0,
-                USER0 - 1,
-                (1 + V1_IDENTS.len()) as i64,
-                false,
-            ),
-            (ns_keyword!("db.part", "user"), USER0, TX0 - 1, USER0, true),
-            (ns_keyword!("db.part", "tx"), TX0, i64::MAX, TX0, false),
-        ]
-    };
-    static ref V1_CORE_SCHEMA: [symbols::Keyword; 16] = {
-        [
-            (ns_keyword!("db", "ident")),
-            (ns_keyword!("db.install", "partition")),
-            (ns_keyword!("db.install", "valueType")),
-            (ns_keyword!("db.install", "attribute")),
-            (ns_keyword!("db", "txInstant")),
-            (ns_keyword!("db", "valueType")),
-            (ns_keyword!("db", "cardinality")),
-            (ns_keyword!("db", "doc")),
-            (ns_keyword!("db", "unique")),
-            (ns_keyword!("db", "isComponent")),
-            (ns_keyword!("db", "index")),
-            (ns_keyword!("db", "fulltext")),
-            (ns_keyword!("db", "noHistory")),
-            (ns_keyword!("db.alter", "attribute")),
-            (ns_keyword!("db.schema", "version")),
-            (ns_keyword!("db.schema", "attribute")),
-        ]
-    };
-    static ref V1_SYMBOLIC_SCHEMA: Value = {
-        let s = r#"
+static V1_IDENTS: LazyLock<[(symbols::Keyword, i64); 40]> = LazyLock::new(|| {
+    [
+        (ns_keyword!("db", "ident"), entids::DB_IDENT),
+        (ns_keyword!("db.part", "db"), entids::DB_PART_DB),
+        (ns_keyword!("db", "txInstant"), entids::DB_TX_INSTANT),
+        (
+            ns_keyword!("db.install", "partition"),
+            entids::DB_INSTALL_PARTITION,
+        ),
+        (
+            ns_keyword!("db.install", "valueType"),
+            entids::DB_INSTALL_VALUE_TYPE,
+        ),
+        (
+            ns_keyword!("db.install", "attribute"),
+            entids::DB_INSTALL_ATTRIBUTE,
+        ),
+        (ns_keyword!("db", "valueType"), entids::DB_VALUE_TYPE),
+        (ns_keyword!("db", "cardinality"), entids::DB_CARDINALITY),
+        (ns_keyword!("db", "unique"), entids::DB_UNIQUE),
+        (ns_keyword!("db", "isComponent"), entids::DB_IS_COMPONENT),
+        (ns_keyword!("db", "index"), entids::DB_INDEX),
+        (ns_keyword!("db", "fulltext"), entids::DB_FULLTEXT),
+        (ns_keyword!("db", "noHistory"), entids::DB_NO_HISTORY),
+        (ns_keyword!("db", "add"), entids::DB_ADD),
+        (ns_keyword!("db", "retract"), entids::DB_RETRACT),
+        (ns_keyword!("db.part", "user"), entids::DB_PART_USER),
+        (ns_keyword!("db.part", "tx"), entids::DB_PART_TX),
+        (ns_keyword!("db", "excise"), entids::DB_EXCISE),
+        (ns_keyword!("db.excise", "attrs"), entids::DB_EXCISE_ATTRS),
+        (
+            ns_keyword!("db.excise", "beforeT"),
+            entids::DB_EXCISE_BEFORE_T,
+        ),
+        (ns_keyword!("db.excise", "before"), entids::DB_EXCISE_BEFORE),
+        (
+            ns_keyword!("db.alter", "attribute"),
+            entids::DB_ALTER_ATTRIBUTE,
+        ),
+        (ns_keyword!("db.type", "ref"), entids::DB_TYPE_REF),
+        (ns_keyword!("db.type", "keyword"), entids::DB_TYPE_KEYWORD),
+        (ns_keyword!("db.type", "long"), entids::DB_TYPE_LONG),
+        (ns_keyword!("db.type", "double"), entids::DB_TYPE_DOUBLE),
+        (ns_keyword!("db.type", "string"), entids::DB_TYPE_STRING),
+        (ns_keyword!("db.type", "uuid"), entids::DB_TYPE_UUID),
+        (ns_keyword!("db.type", "uri"), entids::DB_TYPE_URI),
+        (ns_keyword!("db.type", "boolean"), entids::DB_TYPE_BOOLEAN),
+        (ns_keyword!("db.type", "instant"), entids::DB_TYPE_INSTANT),
+        (ns_keyword!("db.type", "bytes"), entids::DB_TYPE_BYTES),
+        (
+            ns_keyword!("db.cardinality", "one"),
+            entids::DB_CARDINALITY_ONE,
+        ),
+        (
+            ns_keyword!("db.cardinality", "many"),
+            entids::DB_CARDINALITY_MANY,
+        ),
+        (ns_keyword!("db.unique", "value"), entids::DB_UNIQUE_VALUE),
+        (
+            ns_keyword!("db.unique", "identity"),
+            entids::DB_UNIQUE_IDENTITY,
+        ),
+        (ns_keyword!("db", "doc"), entids::DB_DOC),
+        (
+            ns_keyword!("db.schema", "version"),
+            entids::DB_SCHEMA_VERSION,
+        ),
+        (
+            ns_keyword!("db.schema", "attribute"),
+            entids::DB_SCHEMA_ATTRIBUTE,
+        ),
+        (ns_keyword!("db.schema", "core"), entids::DB_SCHEMA_CORE),
+    ]
+});
+pub static V1_PARTS: LazyLock<[(symbols::Keyword, i64, i64, i64, bool); 3]> = LazyLock::new(|| {
+    [
+        (
+            ns_keyword!("db.part", "db"),
+            0,
+            USER0 - 1,
+            (1 + V1_IDENTS.len()) as i64,
+            false,
+        ),
+        (ns_keyword!("db.part", "user"), USER0, TX0 - 1, USER0, true),
+        (ns_keyword!("db.part", "tx"), TX0, i64::MAX, TX0, false),
+    ]
+});
+static V1_CORE_SCHEMA: LazyLock<[symbols::Keyword; 16]> = LazyLock::new(|| {
+    [
+        (ns_keyword!("db", "ident")),
+        (ns_keyword!("db.install", "partition")),
+        (ns_keyword!("db.install", "valueType")),
+        (ns_keyword!("db.install", "attribute")),
+        (ns_keyword!("db", "txInstant")),
+        (ns_keyword!("db", "valueType")),
+        (ns_keyword!("db", "cardinality")),
+        (ns_keyword!("db", "doc")),
+        (ns_keyword!("db", "unique")),
+        (ns_keyword!("db", "isComponent")),
+        (ns_keyword!("db", "index")),
+        (ns_keyword!("db", "fulltext")),
+        (ns_keyword!("db", "noHistory")),
+        (ns_keyword!("db.alter", "attribute")),
+        (ns_keyword!("db.schema", "version")),
+        (ns_keyword!("db.schema", "attribute")),
+    ]
+});
+static V1_SYMBOLIC_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    let s = r#"
 {:db/ident             {:db/valueType   :db.type/keyword
-                        :db/cardinality :db.cardinality/one
-                        :db/index       true
-                        :db/unique      :db.unique/identity}
+                    :db/cardinality :db.cardinality/one
+                    :db/index       true
+                    :db/unique      :db.unique/identity}
  :db.install/partition {:db/valueType   :db.type/ref
-                        :db/cardinality :db.cardinality/many}
+                    :db/cardinality :db.cardinality/many}
  :db.install/valueType {:db/valueType   :db.type/ref
-                        :db/cardinality :db.cardinality/many}
+                    :db/cardinality :db.cardinality/many}
  :db.install/attribute {:db/valueType   :db.type/ref
-                        :db/cardinality :db.cardinality/many}
+                    :db/cardinality :db.cardinality/many}
  ;; TODO: support user-specified functions in the future.
  ;; :db.install/function {:db/valueType :db.type/ref
  ;;                       :db/cardinality :db.cardinality/many}
  :db/txInstant         {:db/valueType   :db.type/instant
-                        :db/cardinality :db.cardinality/one
-                        :db/index       true}
+                    :db/cardinality :db.cardinality/one
+                    :db/index       true}
  :db/valueType         {:db/valueType   :db.type/ref
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
  :db/cardinality       {:db/valueType   :db.type/ref
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
  :db/doc               {:db/valueType   :db.type/string
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
  :db/unique            {:db/valueType   :db.type/ref
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
  :db/isComponent       {:db/valueType   :db.type/boolean
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
  :db/index             {:db/valueType   :db.type/boolean
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
  :db/fulltext          {:db/valueType   :db.type/boolean
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
  :db/noHistory         {:db/valueType   :db.type/boolean
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
  :db.alter/attribute   {:db/valueType   :db.type/ref
-                        :db/cardinality :db.cardinality/many}
+                    :db/cardinality :db.cardinality/many}
  :db.schema/version    {:db/valueType   :db.type/long
-                        :db/cardinality :db.cardinality/one}
+                    :db/cardinality :db.cardinality/one}
 
  ;; unique-value because an attribute can only belong to a single
  ;; schema fragment.
  :db.schema/attribute  {:db/valueType   :db.type/ref
-                        :db/index       true
-                        :db/unique      :db.unique/value
-                        :db/cardinality :db.cardinality/many}}"#;
-        edn::parse::value(s)
-            .map(|v| v.without_spans())
-            .map_err(|_| {
-                DbErrorKind::BadBootstrapDefinition("Unable to parse V1_SYMBOLIC_SCHEMA".into())
-            })
-            .unwrap()
-    };
-}
+                    :db/index       true
+                    :db/unique      :db.unique/value
+                    :db/cardinality :db.cardinality/many}}"#;
+    edn::parse::value(s)
+        .map(|v| v.without_spans())
+        .map_err(|_| {
+            DbErrorKind::BadBootstrapDefinition("Unable to parse V1_SYMBOLIC_SCHEMA".into())
+        })
+        .unwrap()
+});
 
 /// Convert (ident, entid) pairs into [:db/add IDENT :db/ident IDENT] `Value` instances.
 fn idents_to_assertions(idents: &[(symbols::Keyword, i64)]) -> Vec<Value> {

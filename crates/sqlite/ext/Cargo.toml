@@ -21,10 +21,10 @@ crate-type = ["cdylib"]
 # `sqlite3_api_routines` pointer in src/lib.rs -- deliberately NOT via rusqlite's
 # `loadable_extension` feature (see README "Two SQLites").
 mentat = { package = "mentatdb", path = "../mentat", features = ["mino"], version = "=1.22.0" }
-serde_json = "1"
+serde_json.workspace = true
 
 [dev-dependencies]
-tempfile = "~3.27"
+tempfile.workspace = true
 
 [lints]
 workspace = true

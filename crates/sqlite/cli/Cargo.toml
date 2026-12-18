@@ -25,24 +25,23 @@ test = false
 
 [dependencies]
 anyhow = "~1.0"
-thiserror = "~2.0"
+thiserror.workspace = true
 dirs = "~7.0"
-env_logger = "~0.11"
+env_logger.workspace = true
 getopts = "~0.2"
-lazy_static = "~1.5"
-peg = "~0.8"
+peg.workspace = true
 linefeed = "~0.6"
-log = "~0.4"
-tabwriter = "~1.4"
-tempfile = "~3.27"
+log.workspace = true
+tabwriter.workspace = true
 termion = "~4.0"
 time = "~0.3"
-bytes = { version = "1.8.0", features = ["serde"] }
-hex = "0.4.3"
-serde_json = "1"
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [dependencies.rusqlite]
-version = "~0.43"
+workspace = true
 features = ["limits", "bundled"]
 
 [dependencies.mentat]

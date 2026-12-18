@@ -13,6 +13,7 @@
 #![allow(deprecated)]
 
 use std::io::Write;
+use std::sync::LazyLock;
 
 use anyhow::Error;
 
@@ -51,46 +52,44 @@ use crate::command_parser::COMMAND_OPEN_ENCRYPTED;
 use crate::input::InputReader;
 use crate::input::InputResult::{Empty, Eof, MetaCommand, More};
 
-lazy_static! {
-    static ref HELP_COMMANDS: Vec<(&'static str, &'static str)> = {
-        vec![
-            (COMMAND_HELP, "Show this message."),
+static HELP_COMMANDS: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+    vec![
+        (COMMAND_HELP, "Show this message."),
 
-            (COMMAND_EXIT_LONG, "Close the current database and exit the REPL."),
-            (COMMAND_EXIT_SHORT, "Shortcut for `.exit`. Close the current database and exit the REPL."),
+        (COMMAND_EXIT_LONG, "Close the current database and exit the REPL."),
+        (COMMAND_EXIT_SHORT, "Shortcut for `.exit`. Close the current database and exit the REPL."),
 
-            (COMMAND_OPEN, "Open a database at path."),
+        (COMMAND_OPEN, "Open a database at path."),
 
-            #[cfg(feature = "sqlcipher")]
-            (COMMAND_OPEN_ENCRYPTED, "Open an encrypted database at path using the provided key."),
+        #[cfg(feature = "sqlcipher")]
+        (COMMAND_OPEN_ENCRYPTED, "Open an encrypted database at path using the provided key."),
 
-            (COMMAND_SCHEMA, "Output the schema for the current open database."),
+        (COMMAND_SCHEMA, "Output the schema for the current open database."),
 
-            (COMMAND_IMPORT_LONG, "Transact the contents of a file against the current open database."),
+        (COMMAND_IMPORT_LONG, "Transact the contents of a file against the current open database."),
 
-            (COMMAND_QUERY_LONG, "Execute a query against the current open database. An optional JSON options object may follow the query, as for SQL edn_q: {\"inputs\": [...], \"asOf\": T, \"since\": T}."),
-            (COMMAND_QUERY_SHORT, "Shortcut for `.query`. Execute a query against the current open database."),
+        (COMMAND_QUERY_LONG, "Execute a query against the current open database. An optional JSON options object may follow the query, as for SQL edn_q: {\"inputs\": [...], \"asOf\": T, \"since\": T}."),
+        (COMMAND_QUERY_SHORT, "Shortcut for `.query`. Execute a query against the current open database."),
 
-            (COMMAND_PULL, "Pull an entity. Usage: `.pull [*] 65536` or `.pull [:person/name] :some/ident`."),
+        (COMMAND_PULL, "Pull an entity. Usage: `.pull [*] 65536` or `.pull [:person/name] :some/ident`."),
 
-            (COMMAND_EVAL, "Evaluate a mino script against the open database (`(mentat.store/open)` opens it). Needs the `mino` feature."),
+        (COMMAND_EVAL, "Evaluate a mino script against the open database (`(mentat.store/open)` opens it). Needs the `mino` feature."),
 
-            (COMMAND_TUNE, "Index tuning. `.tune` shows what would change, `.tune!` applies it, `.tune off|schema|adaptive` sets the mode."),
+        (COMMAND_TUNE, "Index tuning. `.tune` shows what would change, `.tune!` applies it, `.tune off|schema|adaptive` sets the mode."),
 
-            (COMMAND_QUERY_PREPARED_LONG, "Prepare a query against the current open database, then run it, timed."),
+        (COMMAND_QUERY_PREPARED_LONG, "Prepare a query against the current open database, then run it, timed."),
 
-            (COMMAND_TRANSACT_LONG, "Execute a transact against the current open database."),
-            (COMMAND_TRANSACT_SHORT, "Shortcut for `.transact`. Execute a transact against the current open database."),
+        (COMMAND_TRANSACT_LONG, "Execute a transact against the current open database."),
+        (COMMAND_TRANSACT_SHORT, "Shortcut for `.transact`. Execute a transact against the current open database."),
 
-            (COMMAND_QUERY_EXPLAIN_LONG, "Show the SQL and query plan that would be executed for a given query."),
-            (COMMAND_QUERY_EXPLAIN_SHORT, "Shortcut for `.explain_query`. Show the SQL and query plan that would be executed for a given query."),
+        (COMMAND_QUERY_EXPLAIN_LONG, "Show the SQL and query plan that would be executed for a given query."),
+        (COMMAND_QUERY_EXPLAIN_SHORT, "Shortcut for `.explain_query`. Show the SQL and query plan that would be executed for a given query."),
 
-            (COMMAND_TIMER_LONG, "Enable or disable timing of query and transact operations."),
+        (COMMAND_TIMER_LONG, "Enable or disable timing of query and transact operations."),
 
-            (COMMAND_CACHE, "Cache an attribute. Usage: `.cache :foo/bar reverse`"),
-        ]
-    };
-}
+        (COMMAND_CACHE, "Cache an attribute. Usage: `.cache :foo/bar reverse`"),
+    ]
+});
 
 fn eprint_out(s: &str) {
     eprint!(

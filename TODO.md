@@ -76,18 +76,38 @@ Background and evidence for the review items: the deep-dive write-up
 
 ## 2. Hygiene (do alongside, cheap)
 
-- [ ] Move shared deps to `[workspace.dependencies]` inheritance
-      (`workspace = true`); today most manifests repeat `~x.y` pins.
-- [ ] `deny.toml`: `multiple-versions = "warn"` with a skip list; deny
-      unknown git sources.
-- [ ] Replace `lazy_static` with `std::sync::LazyLock` (5 manifests).
-- [ ] Promote `unwrap_used` / `expect_used` / `panic` lints to `warn` in
-      library crates. Remove `#![allow(dead_code)]` from `db/src/tx.rs`.
-- [ ] Check the heuristic unused-dependency candidates with `cargo machete`:
-      `cli: hex`, `mentat & transaction: mentat_query_sql`,
-      `query-pull: rusqlite`.
+- [x] Move shared deps to `[workspace.dependencies]` inheritance. Done
+      2026-12-19 for third-party deps used by two or more crates (17
+      crates); Cargo.lock and the resolved features were unchanged.
+      Internal path deps still repeat `path` + `version = "=1.22.0"`.
+- [x] `deny.toml`: `multiple-versions = "warn"` with a skip list
+      (skip-trees for `linefeed` and `turso_core`, plus the Windows,
+      hashbrown/foldhash and syn 2 duplicates); `unknown-git = "deny"`.
+      Done 2026-12-19. Not yet run through cargo-deny locally.
+- [x] Replace `lazy_static` with `std::sync::LazyLock`. Done 2026-12-19;
+      lazy_static is left only as a transitive dependency of turso_core.
+- [~] Promote `unwrap_used` / `expect_used` / `panic` lints to `warn`.
+      Done 2026-12-19 at workspace level, with test code exempted
+      (`clippy.toml`). Fixed the few sites in core-traits,
+      query-projector-traits, query-pull and turso. Still open:
+  - [ ] Clear the crate-level `#![allow]`s (counts of non-test sites):
+        script 143, db 44, query-algebrizer 36, query-projector 34,
+        edn 15. Then promote the lints to `deny`.
+  - [ ] Opt the remaining library crates into `[lints] workspace = true`:
+        mentat, public-traits, query-sql, sql, sql-traits, transaction
+        (also cli, ffi, mino).
+  - [x] Removed `#![allow(dead_code)]` from `db/src/tx.rs` and the one
+        dead method it hid (`Tx::transact_simple_terms`).
+- [x] Unused dependencies. `cargo machete` is not installed, so this used
+      rustc's `unused_crate_dependencies` lint (default features, plus
+      `mino`), 2026-12-19. Removed: cli `bytes`, `hex`; mentat
+      `mentat_query_sql`, `time`; transaction `mentat_query_sql`; script
+      `core_traits`. Moved to dev-dependencies: mentat `chrono`, `uuid`,
+      `db_traits`; cli `tempfile`. mentat's `serde_json` is now optional,
+      enabled by `mino`. query-pull's `rusqlite` is used.
 - [ ] CLI: replace `linefeed` (pulls in unmaintained `smallstr`) with
-      `rustyline` or `reedline`.
+      `rustyline` or `reedline`. Then drop the RUSTSEC-2026-0215 ignore
+      and the `linefeed` skip-tree in `deny.toml`.
 - [ ] chrono → `time` migration (#433, advisory RUSTSEC-2026-0543 ignored
       until 2027-02-01). `TypedValue::Instant` is public API.
 - [ ] FFI (`ffi/src/utils.rs`): `c_char_to_string` returns `&'static str`

@@ -131,7 +131,10 @@ impl TursoConn {
         loop {
             match stmt.step_with_structured_errors().map_err(err)? {
                 StepResult::Row => {
-                    let row = stmt.row().expect("a row after StepResult::Row");
+                    let row = stmt.row().ok_or_else(|| SqlError {
+                        message: "no row after StepResult::Row".into(),
+                        sqlite_code: None,
+                    })?;
                     f(&TursoRow(row))?;
                 }
                 StepResult::Done => return Ok(()),
@@ -161,7 +164,7 @@ impl TursoConn {
 
     fn bind_positional(stmt: &mut Statement, params: &[SqlValue]) -> Result<(), SqlError> {
         for (i, v) in params.iter().enumerate() {
-            let idx = NonZero::new(i + 1).expect("i + 1 > 0");
+            let idx = NonZero::<usize>::MIN.saturating_add(i);
             stmt.bind_at(idx, to_turso(v)?).map_err(err)?;
         }
         Ok(())

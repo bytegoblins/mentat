@@ -11,15 +11,14 @@ name = "core_traits"
 path = "lib.rs"
 
 [dependencies]
-chrono = { version = "~0.4", features = ["serde"] }
+chrono = { workspace = true, features = ["serde"] }
 enumset = "1.1"
-lazy_static = "~1.5"
-indexmap = "~2.14"
-ordered-float = { version = "5.3", features = ["serde"] }
-uuid = { version = "~1.29", features = ["v4", "serde"] }
-serde = { version = "~1.0", features = ["rc"] }
-serde_derive = "~1.0"
-bytes = { version = "1.8.0", features = ["serde"] }
+indexmap.workspace = true
+ordered-float = { workspace = true, features = ["serde"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+serde = { workspace = true, features = ["rc"] }
+serde_derive.workspace = true
+bytes = { workspace = true, features = ["serde"] }
 
 [dependencies.edn]
 package = "mentat_edn"

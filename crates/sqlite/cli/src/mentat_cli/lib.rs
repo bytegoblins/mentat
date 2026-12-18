@@ -14,9 +14,6 @@ use std::path::PathBuf;
 
 #[macro_use]
 extern crate log;
-#[macro_use]
-extern crate lazy_static;
-
 extern crate anyhow;
 extern crate dirs;
 extern crate env_logger;
