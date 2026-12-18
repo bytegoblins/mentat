@@ -1,7 +1,6 @@
 //! Enum idents on the embedded engine (#416). A keyword in a ref attribute's
 //! value place is an ident naming an entity, Datomic's enum idiom:
-//! `[?e :c/color :color/red]`. pg_mentat's enum_ident_tests.rs runs the same
-//! queries on the same data.
+//! `[?e :c/color :color/red]`.
 
 extern crate mentat;
 
@@ -88,9 +87,9 @@ fn red() -> TypedValue {
     TypedValue::Keyword(Keyword::namespaced("color", "red").into())
 }
 
-// The three cases below return nothing on the embedded engine today (pg_mentat
-// resolves them; issue #420): a keyword :in value or ground is typed Keyword
-// before the pattern makes the variable a ref.
+// The three cases below return nothing on the embedded engine today (issue #420):
+// a keyword :in value or ground is typed Keyword before the pattern makes the
+// variable a ref.
 #[test]
 #[ignore = "embedded :in keyword into a ref position, issue #420"]
 fn enum_ident_scalar_input() {

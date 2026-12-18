@@ -1,5 +1,5 @@
 //! Backend-independent mino `Value` builders and the `DbRef` shape shared by
-//! both Mentat scripting backends (SQLite `Store` and pg_mentat's engine).
+//! Mentat scripting backends (today the SQLite `Store`).
 //!
 //! Everything here is pure value construction/destructuring — no storage. The
 //! db-value map shape, the tx-report projection, and the tagged inst/uuid
@@ -13,7 +13,7 @@ use mino_rs::{Gc, Throw, Value};
 /// A destructured db value: which conn, its basis tx, and any temporal bound.
 ///
 /// `conn` is the opaque handle from `mentat.store/open`. The SQLite backend
-/// keys its store table by it; pg_mentat has exactly one database and uses `1`.
+/// keys its store table by it.
 #[derive(Clone, Copy, Debug)]
 pub struct DbRef {
     pub conn: i64,

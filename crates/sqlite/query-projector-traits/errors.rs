@@ -11,6 +11,7 @@
 use std;
 // To refer to std::result::Result.
 
+#[cfg(feature = "sqlite")]
 use rusqlite;
 
 use core_traits::ValueTypeSet;
@@ -72,6 +73,7 @@ impl From<sql_traits::conn::SqlError> for ProjectorError {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for ProjectorError {
     fn from(error: rusqlite::Error) -> ProjectorError {
         ProjectorError::RusqliteError(error.to_string())

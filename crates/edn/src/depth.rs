@@ -12,8 +12,8 @@
 //!
 //! The `peg` grammar recurses once per nesting level, so the parser's stack use
 //! grows with input nesting. Before this check, deeply nested input overflowed
-//! the stack: in pg_mentat an unprivileged `mentat_query` with a vector nested
-//! 3,000 deep killed the backend with SIGSEGV and forced a cluster-wide crash
+//! the stack: in the PostgreSQL extension (pg_mentat, since removed) an
+//! unprivileged `mentat_query` with a vector nested 3,000 deep killed the backend with SIGSEGV and forced a cluster-wide crash
 //! recovery. Rust gives no tail-call guarantee and none of these recursions are
 //! tail calls (each needs its children's results), so the fix is to refuse such
 //! input up front with a linear scan that uses O(1) stack.
@@ -29,10 +29,8 @@ use peg::str::LineCol;
 ///
 /// Measured stack cost per level (rustc 1.98, x86-64): about 2.9 KB
 /// unoptimized, about 470 B in a release build. A 1 MB stack therefore holds
-/// ~350 levels in a debug build and ~2,200 in release; PostgreSQL backends
-/// commonly run with `max_stack_depth` = 2 MB. The deepest query or
-/// transaction anywhere in mentat's and pg_mentat's test suites nests 5
-/// levels. 256 leaves 50x headroom over real use and still fits a 1 MB stack
+/// ~350 levels in a debug build and ~2,200 in release. The deepest query or
+/// transaction anywhere in mentat's test suites nests 5 levels. 256 leaves 50x headroom over real use and still fits a 1 MB stack
 /// unoptimized (`tests/nesting.rs::limit_holds_on_a_small_stack`).
 pub const MAX_NESTING: usize = 256;
 

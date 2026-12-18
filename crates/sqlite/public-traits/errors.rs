@@ -17,6 +17,7 @@ use std::error::Error;
 
 use thiserror::Error;
 
+#[cfg(feature = "sqlite")]
 use rusqlite;
 use uuid;
 
@@ -132,6 +133,7 @@ impl From<sql_traits::conn::SqlError> for MentatError {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for MentatError {
     fn from(error: rusqlite::Error) -> Self {
         let cause = match error.source() {

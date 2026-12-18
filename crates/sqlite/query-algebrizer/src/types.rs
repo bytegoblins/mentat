@@ -16,7 +16,8 @@ use core_traits::{Entid, TypedValue, ValueType, ValueTypeSet};
 use mentat_core::ValueRc;
 
 use edn::query::{
-    Direction, FindSpec, Keyword, Limit, Offset, Order, Rule, SrcVar, Variable, WhereClause,
+    Direction, FindSpec, Keyword, Limit, Offset, Order, PlainSymbol, Rule, SrcVar, Variable,
+    WhereClause,
 };
 
 /// This enum models the fixed set of default tables we have -- two
@@ -44,6 +45,28 @@ pub enum ComputedTable {
         names: Vec<Variable>,
         values: Vec<TypedValue>,
     },
+    /// A recursive rule: `WITH RECURSIVE name(columns) AS (arms joined by UNION)`.
+    /// Arms that don't read `name` come first, as SQLite requires.
+    Recursive {
+        name: String,
+        /// One per rule head position.
+        columns: Vec<Variable>,
+        /// Columns whose type isn't fixed: they also carry a type tag column.
+        type_extraction: BTreeSet<Variable>,
+        arms: Vec<RecursiveArm>,
+    },
+    /// A recursive rule's own table, read by one of its arms.
+    RecursiveRef {
+        name: String,
+    },
+}
+
+/// One clause of a recursive rule: a closed CC, and the variable it binds to
+/// each head position.
+#[derive(PartialEq, Eq, Debug)]
+pub struct RecursiveArm {
+    pub cc: crate::clauses::ConjoiningClauses,
+    pub head: Vec<Variable>,
 }
 
 impl DatomsTable {
@@ -652,6 +675,8 @@ pub enum EmptyBecause {
     InvalidBinding(Column, TypedValue),
     ValueTypeMismatch(ValueType, TypedValue),
     AttributeLookupFailed, // Catch-all, because the table lookup code is lazy. TODO
+    /// A recursive rule with no clause that can produce a first row.
+    RuleHasNoBase(PlainSymbol),
 }
 
 impl Debug for EmptyBecause {
@@ -711,6 +736,7 @@ impl Debug for EmptyBecause {
                 typed_value, value_type
             ),
             AttributeLookupFailed => write!(f, "Attribute lookup failed"),
+            RuleHasNoBase(ref name) => write!(f, "Rule {} has no clause without recursion", name),
         }
     }
 }

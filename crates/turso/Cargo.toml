@@ -1,0 +1,47 @@
+[package]
+name = "mentat_turso"
+description = "Mentat storage on Turso (turso_core), the Rust rewrite of SQLite"
+publish = false
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# Turso's tantivy-backed full-text index (`CREATE INDEX … USING fts`). Not on wasm.
+fts = ["turso_core/fts"]
+
+[dependencies]
+# Pre-release only (2026-12): pin exactly; all turso_core calls live in src/conn.rs.
+# `fs` is the only feature needed: file IO (UnixIO / PlatformIO) and MemoryIO.
+turso_core = { version = "=0.9.0-pre.9", default-features = false, features = ["fs", "bench"] }
+turso_sqlite = { version = "=0.9.0-pre.9" }
+sql_traits = { package = "mentat_sql_traits", path = "../sqlite/sql-traits", version = "=1.22.0" }
+# The engine, without its rusqlite storage: this crate must build for the
+# browser (wasm32-unknown-unknown), where there is no C SQLite.
+edn = { package = "mentat_edn", path = "../edn", version = "=1.22.0" }
+mentat_core = { path = "../core", version = "=1.22.0" }
+core_traits = { package = "mentat_core_traits", path = "../core-traits", version = "=1.22.0" }
+db_traits = { package = "mentat_db_traits", path = "../sqlite/db-traits", version = "=1.22.0", default-features = false }
+mentat_db = { path = "../sqlite/db", version = "=1.22.0", default-features = false }
+mentat_query_algebrizer = { path = "../sqlite/query-algebrizer", version = "=1.22.0" }
+mentat_query_projector = { path = "../sqlite/query-projector", version = "=1.22.0", default-features = false }
+mentat_transaction = { path = "../sqlite/transaction", version = "=1.22.0", default-features = false }
+public_traits = { package = "mentat_public_traits", path = "../sqlite/public-traits", version = "=1.22.0", default-features = false }
+
+# The browser has no std clock: in-memory databases read it from JS there.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = "0.3"
+# Encryption (aegis) in Rust: otherwise it links a prebuilt C library there.
+# Same version and features as above; Cargo merges the feature lists.
+turso_core = { version = "=0.9.0-pre.9", default-features = false, features = ["fs", "bench", "pure-rust-crypto"] }
+
+[dev-dependencies]
+mentat = { package = "mentatdb", path = "../sqlite/mentat", version = "=1.22.0" }
+tempfile = "3"
+rusqlite = "0.43"
+
+[lints]
+workspace = true

@@ -9,7 +9,7 @@
 // specific language governing permissions and limitations under the License.
 
 //! `get-else` and `missing?` (issue #335), desugared into clauses the
-//! algebrizer already knows, so the SQLite and DuckDB backends support them
+//! algebrizer already knows, so every backend supports them
 //! without new SQL forms:
 //!
 //! - `[(missing? $ ?e :a)]` is `(not [?e :a _])`.
@@ -21,7 +21,7 @@
 //!   entities than the full query does; the enclosing query joins the or-join
 //!   on `?e`, so the result is the same.
 //!
-//! As in Datomic and pg_mentat, get-else on a cardinality-many attribute is
+//! As in Datomic, get-else on a cardinality-many attribute is
 //! an error.
 
 use std::collections::BTreeSet;

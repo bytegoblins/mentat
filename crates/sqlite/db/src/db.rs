@@ -20,10 +20,15 @@ use std::path::Path;
 
 use itertools;
 use itertools::Itertools;
+#[cfg(feature = "sqlite")]
 use rusqlite;
+#[cfg(feature = "sqlite")]
 use rusqlite::limits::Limit;
+#[cfg(feature = "sqlite")]
 use rusqlite::params_from_iter;
+#[cfg(feature = "sqlite")]
 use rusqlite::types::{ToSql, ToSqlOutput};
+#[cfg(feature = "sqlite")]
 use rusqlite::TransactionBehavior;
 
 use crate::bootstrap;
@@ -55,6 +60,7 @@ fn escape_string_for_pragma(s: &str) -> String {
     s.replace("'", "''")
 }
 
+#[cfg(feature = "sqlite")]
 fn make_connection(
     uri: &Path,
     maybe_encryption_key: Option<&str>,
@@ -128,6 +134,7 @@ fn wal_restart_bytes() -> u64 {
 /// 100 ms here and the busy timeout is restored after. Best effort: a busy or
 /// failed checkpoint is ignored (the commit already happened) and retried after
 /// the next commit.
+#[cfg(feature = "sqlite")]
 pub fn restart_wal_if_large(conn: &rusqlite::Connection) {
     let limit = wal_restart_bytes();
     if limit == 0 {
@@ -179,6 +186,7 @@ fn mmap_size() -> i64 {
         .unwrap_or(1 << 30)
 }
 
+#[cfg(feature = "sqlite")]
 pub fn new_connection<T>(uri: T) -> rusqlite::Result<rusqlite::Connection>
 where
     T: AsRef<Path>,
@@ -187,6 +195,7 @@ where
 }
 
 #[cfg(feature = "sqlcipher")]
+#[cfg(feature = "sqlite")]
 pub fn new_connection_with_key<P, S>(
     uri: P,
     encryption_key: S,
@@ -199,6 +208,7 @@ where
 }
 
 #[cfg(feature = "sqlcipher")]
+#[cfg(feature = "sqlite")]
 pub fn change_encryption_key<S>(
     conn: &rusqlite::Connection,
     encryption_key: S,
@@ -226,13 +236,16 @@ pub const CURRENT_VERSION: i32 = 3;
 /// for the project to work.
 const MIN_SQLITE_VERSION: i32 = 3_008_000;
 
+#[cfg(feature = "sqlite")]
 const TRUE: &bool = &true;
+#[cfg(feature = "sqlite")]
 const FALSE: &bool = &false;
 
 /// Turn an owned bool into a static reference to a bool.
 ///
 /// `rusqlite` is designed around references to values; this lets us use computed bools easily.
 #[inline(always)]
+#[cfg(feature = "sqlite")]
 fn to_bool_ref(x: bool) -> &'static bool {
     if x {
         TRUE
@@ -241,6 +254,7 @@ fn to_bool_ref(x: bool) -> &'static bool {
     }
 }
 
+#[cfg(feature = "sqlite")]
 lazy_static! {
     /// SQL statements to be executed, in order, to create the Mentat SQL schema (version 1).
     #[cfg_attr(rustfmt, rustfmt_skip)]
@@ -356,6 +370,7 @@ lazy_static! {
 ///
 /// Mentat manages its own SQL schema version using the user version.  See the [SQLite
 /// documentation](https://www.sqlite.org/pragma.html#pragma_user_version).
+#[cfg(feature = "sqlite")]
 fn set_user_version(conn: &rusqlite::Connection, version: i32) -> Result<()> {
     conn.execute(
         &format!("PRAGMA user_version = {}", version),
@@ -369,6 +384,7 @@ fn set_user_version(conn: &rusqlite::Connection, version: i32) -> Result<()> {
 ///
 /// Mentat manages its own SQL schema version using the user version.  See the [SQLite
 /// documentation](https://www.sqlite.org/pragma.html#pragma_user_version).
+#[cfg(feature = "sqlite")]
 fn get_user_version(conn: &rusqlite::Connection) -> Result<i32> {
     let v = conn
         .query_row("PRAGMA user_version", rusqlite::params![], |row| row.get(0))
@@ -377,6 +393,7 @@ fn get_user_version(conn: &rusqlite::Connection) -> Result<i32> {
 }
 
 /// Do just enough work that either `create_current_version` or sync can populate the DB.
+#[cfg(feature = "sqlite")]
 pub fn create_empty_current_version(
     conn: &mut rusqlite::Connection,
 ) -> Result<(rusqlite::Transaction<'_>, DB)> {
@@ -400,6 +417,7 @@ pub fn create_empty_current_version(
 
 /// Creates a partition map view for the main timeline based on partitions
 /// defined in 'known_parts'.
+#[cfg(feature = "sqlite")]
 fn create_current_partition_view(conn: &rusqlite::Connection) -> Result<()> {
     let mut stmt = conn.prepare("SELECT part, end FROM known_parts ORDER BY end ASC")?;
     let known_parts: Result<Vec<(String, i64)>> = stmt
@@ -427,6 +445,7 @@ fn create_current_partition_view(conn: &rusqlite::Connection) -> Result<()> {
 }
 
 // TODO: rename "SQL" functions to align with "datoms" functions.
+#[cfg(feature = "sqlite")]
 pub fn create_current_version(conn: &mut rusqlite::Connection) -> Result<DB> {
     let (tx, mut db) = create_empty_current_version(conn)?;
 
@@ -479,6 +498,7 @@ pub fn create_current_version(conn: &mut rusqlite::Connection) -> Result<DB> {
     Ok(db)
 }
 
+#[cfg(feature = "sqlite")]
 pub fn ensure_current_version(conn: &mut rusqlite::Connection) -> Result<DB> {
     if rusqlite::version_number() < MIN_SQLITE_VERSION {
         panic!("Mentat requires at least sqlite {}", MIN_SQLITE_VERSION);
@@ -512,6 +532,7 @@ pub fn ensure_current_version(conn: &mut rusqlite::Connection) -> Result<DB> {
 /// `CURRENT_VERSION`). One-time cost: v1 -> v2 builds the history index and
 /// derives the partition marks from the log; v2 -> v3 builds the schema value
 /// indexes.
+#[cfg(feature = "sqlite")]
 fn upgrade(conn: &mut rusqlite::Connection) -> Result<()> {
     // Concurrent openers of the same v1 file queue behind the one upgrading.
     let busy: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
@@ -570,6 +591,7 @@ pub fn value_index_name(a: Entid) -> String {
 /// which doesn't state that predicate.) ANALYZEs just this index, fully, so
 /// the planner sees how selective it is, and drops its STAT4 samples: with
 /// them, every later prepare costs ~12 us more for no plan change.
+#[cfg(feature = "sqlite")]
 pub fn create_value_index(conn: &rusqlite::Connection, a: Entid, kind: &str) -> Result<()> {
     let index = value_index_name(a);
     let limit: i64 = conn.query_row("PRAGMA analysis_limit", [], |r| r.get(0))?;
@@ -594,6 +616,7 @@ pub fn create_value_index(conn: &rusqlite::Connection, a: Entid, kind: &str) -> 
 }
 
 /// Drop mentat's value index for `a`, its statistics and its registry row.
+#[cfg(feature = "sqlite")]
 pub fn drop_value_index(conn: &rusqlite::Connection, a: Entid) -> Result<()> {
     let index = value_index_name(a);
     conn.execute_batch(&format!("DROP INDEX IF EXISTS {index}"))?;
@@ -607,6 +630,7 @@ pub fn drop_value_index(conn: &rusqlite::Connection, a: Entid) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 pub fn has_table(conn: &rusqlite::Connection, name: &str) -> Result<bool> {
     let n: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
@@ -640,6 +664,7 @@ pub fn wants_schema_index(schema: &Schema, a: Entid) -> bool {
 /// every attribute that wants it (an existing adaptive index is adopted), drop
 /// those whose attribute lost the flag. Runs when a transaction changes the
 /// schema, on upgrade, and from `Store::tune_indexes`.
+#[cfg(feature = "sqlite")]
 pub fn sync_schema_indexes(conn: &rusqlite::Connection, schema: &Schema) -> Result<()> {
     if !has_table(conn, "mentat_managed_indexes")? {
         return Ok(()); // Not yet upgraded (the upgrade calls this).
@@ -668,6 +693,7 @@ pub fn sync_schema_indexes(conn: &rusqlite::Connection, schema: &Schema) -> Resu
 /// free and start joins there: the scale suite's 100-email `:in` collection
 /// query went 0.39 -> 0.72 ms. O(managed indexes) when nothing is stale.
 /// Runs on open and from `Store::tune_indexes`.
+#[cfg(feature = "sqlite")]
 pub fn refresh_value_index_stats(conn: &rusqlite::Connection) -> Result<usize> {
     if !has_table(conn, "mentat_managed_indexes")? || !has_table(conn, "sqlite_stat1")? {
         return Ok(0);
@@ -701,13 +727,15 @@ pub fn refresh_value_index_stats(conn: &rusqlite::Connection) -> Result<usize> {
 }
 
 pub trait TypedSQLValue {
+    #[cfg(feature = "sqlite")]
     fn from_sql_value_pair(
         value: rusqlite::types::Value,
         value_type_tag: i32,
     ) -> Result<TypedValue>;
     /// Engine-neutral decode: the one (tag, storage class) table both the
-    /// SQLite and the DuckDB backends use.
+    /// SQLite backend uses.
     fn from_sql(value: SqlValue, value_type_tag: i32) -> Result<TypedValue>;
+    #[cfg(feature = "sqlite")]
     fn to_sql_value_pair(&self) -> (ToSqlOutput<'_>, i32);
     /// Engine-neutral encode, the inverse of `from_sql`.
     fn to_sql(&self) -> (SqlValue, i32);
@@ -717,6 +745,7 @@ pub trait TypedSQLValue {
 
 impl TypedSQLValue for TypedValue {
     /// Given a SQLite `value` and a `value_type_tag`, return the corresponding `TypedValue`.
+    #[cfg(feature = "sqlite")]
     fn from_sql_value_pair(
         value: rusqlite::types::Value,
         value_type_tag: i32,
@@ -783,6 +812,7 @@ impl TypedSQLValue for TypedValue {
     }
 
     /// Return the corresponding SQLite `value` and `value_type_tag` pair.
+    #[cfg(feature = "sqlite")]
     fn to_sql_value_pair(&self) -> (ToSqlOutput<'_>, i32) {
         match self {
             TypedValue::Ref(x) => ((*x).into(), 0),
@@ -830,6 +860,7 @@ impl TypedSQLValue for TypedValue {
 
 /// Read an arbitrary [e a v value_type_tag] materialized view from the given table in the SQL
 /// store.
+#[cfg(feature = "sqlite")]
 pub(crate) fn read_materialized_view(
     conn: &rusqlite::Connection,
     table: &str,
@@ -844,6 +875,7 @@ pub(crate) fn read_materialized_view(
 
 /// Read the partition map, O(partitions): the high-water marks are kept in
 /// `known_parts.idx` by every committed transaction.
+#[cfg(feature = "sqlite")]
 pub fn read_partition_map(conn: &rusqlite::Connection) -> Result<PartitionMap> {
     conn.prepare("SELECT part, start, end, idx, allow_excision FROM known_parts")?
         .query_and_then(rusqlite::params![], |row| -> Result<(String, Partition)> {
@@ -857,6 +889,7 @@ pub fn read_partition_map(conn: &rusqlite::Connection) -> Result<PartitionMap> {
 
 /// Persist the partitions' high-water marks. Must run in the same SQLite
 /// transaction as the writes that allocated them.
+#[cfg(feature = "sqlite")]
 pub fn write_partition_map(
     conn: &rusqlite::Connection,
     partition_map: &PartitionMap,
@@ -869,6 +902,7 @@ pub fn write_partition_map(
 }
 
 /// Derive the partition map from the main timeline's log (the `parts` view).
+#[cfg(feature = "sqlite")]
 pub fn read_partition_map_from_log(conn: &rusqlite::Connection) -> Result<PartitionMap> {
     // An obviously expensive query, O(history); used only when upgrading a
     // version-1 store and while moving timelines.
@@ -912,6 +946,7 @@ pub fn read_partition_map_from_log(conn: &rusqlite::Connection) -> Result<Partit
 }
 
 /// Read the ident map materialized view from the given SQL store.
+#[cfg(feature = "sqlite")]
 pub(crate) fn read_ident_map(conn: &rusqlite::Connection) -> Result<IdentMap> {
     let v = read_materialized_view(conn, "idents")?;
     v.into_iter().map(|(e, a, typed_value)| {
@@ -942,6 +977,7 @@ pub fn read_attribute_map_from(
 }
 
 /// Read the schema materialized view from the given SQL store.
+#[cfg(feature = "sqlite")]
 pub(crate) fn read_attribute_map(conn: &rusqlite::Connection) -> Result<AttributeMap> {
     let entid_triples = read_materialized_view(conn, "schema")?;
     let mut attribute_map = AttributeMap::default();
@@ -957,6 +993,7 @@ pub(crate) fn read_attribute_map(conn: &rusqlite::Connection) -> Result<Attribut
 /// Read the materialized views from the given SQL store and return a Mentat `DB` for querying and
 /// applying transactions: what `Conn::connect` reads at open, and reads again
 /// when another connection has committed since.
+#[cfg(feature = "sqlite")]
 pub fn read_db(conn: &rusqlite::Connection) -> Result<DB> {
     let partition_map = read_partition_map(conn)?;
     let ident_map = read_ident_map(conn)?;
@@ -1058,7 +1095,7 @@ pub trait MentatStoring {
     ///
     /// The default (for a store written before 1.18.0) does not count: it reports `None`, so
     /// the report's counts are `None` and `TxReport::is_empty` is false rather than claiming
-    /// a transaction changed nothing. The SQLite and DuckDB stores override it.
+    /// a transaction changed nothing. The SQLite store overrides it.
     fn transaction_datom_counts(&self, _tx_id: Entid) -> Result<Option<(usize, usize)>> {
         Ok(None)
     }
@@ -1074,6 +1111,7 @@ pub trait MentatStoring {
 }
 
 /// A SQLite transaction is a store too (it derefs to its connection).
+#[cfg(feature = "sqlite")]
 impl MentatStoring for rusqlite::Transaction<'_> {
     fn resolve_avs<'a>(&self, avs: &'a [&'a AVPair]) -> Result<AVMap<'a>> {
         (**self).resolve_avs(avs)
@@ -1141,6 +1179,7 @@ impl MentatStoring for rusqlite::Transaction<'_> {
 /// Take search rows and complete `temp.search_results`.
 ///
 /// See https://github.com/mozilla/mentat/wiki/Transacting:-entity-to-SQL-translation.
+#[cfg(feature = "sqlite")]
 fn search(conn: &rusqlite::Connection) -> Result<()> {
     // First is fast, only one table walk: lookup by exact eav.
     // Second is slower, but still only one table walk: lookup old value by ea.
@@ -1173,6 +1212,7 @@ fn search(conn: &rusqlite::Connection) -> Result<()> {
 /// This turns the contents of `search_results` into a new transaction.
 ///
 /// See https://github.com/mozilla/mentat/wiki/Transacting:-entity-to-SQL-translation.
+#[cfg(feature = "sqlite")]
 fn insert_transaction(conn: &rusqlite::Connection, tx: Entid) -> Result<()> {
     // Mentat follows Datomic and treats its input as a set.  That means it is okay to transact the
     // same [e a v] twice in one transaction.  However, we don't want to represent the transacted
@@ -1210,6 +1250,7 @@ fn insert_transaction(conn: &rusqlite::Connection, tx: Entid) -> Result<()> {
 /// This applies the contents of `search_results` to the `datoms` table (in place).
 ///
 /// See https://github.com/mozilla/mentat/wiki/Transacting:-entity-to-SQL-translation.
+#[cfg(feature = "sqlite")]
 fn update_datoms(conn: &rusqlite::Connection, tx: Entid) -> Result<()> {
     // Delete datoms that were retracted, or those that were :db.cardinality/one and will be
     // replaced.
@@ -1286,6 +1327,7 @@ fn resolve_avs_sql(count: usize) -> String {
     )
 }
 
+#[cfg(feature = "sqlite")]
 impl MentatStoring for rusqlite::Connection {
     fn resolve_avs<'a>(&self, avs: &'a [&'a AVPair]) -> Result<AVMap<'a>> {
         // Start search_id's at some identifiable number.
@@ -1778,6 +1820,7 @@ impl MentatStoring for rusqlite::Connection {
 }
 
 /// Extract metadata-related [e a typed_value added] datoms committed in the given transaction.
+#[cfg(feature = "sqlite")]
 pub fn committed_metadata_assertions(
     conn: &rusqlite::Connection,
     tx_id: Entid,
@@ -1799,6 +1842,7 @@ pub fn committed_metadata_assertions(
 }
 
 /// Takes a row, produces a transaction quadruple.
+#[cfg(feature = "sqlite")]
 fn row_to_transaction_assertion(row: &rusqlite::Row) -> Result<(Entid, Entid, TypedValue, bool)> {
     Ok((
         row.get(0)?,
@@ -1809,6 +1853,7 @@ fn row_to_transaction_assertion(row: &rusqlite::Row) -> Result<(Entid, Entid, Ty
 }
 
 /// Takes a row, produces a datom quadruple.
+#[cfg(feature = "sqlite")]
 fn row_to_datom_assertion(row: &rusqlite::Row) -> Result<(Entid, Entid, TypedValue)> {
     Ok((
         row.get(0)?,
@@ -1821,6 +1866,7 @@ fn row_to_datom_assertion(row: &rusqlite::Row) -> Result<(Entid, Entid, TypedVal
 ///
 /// This updates the "entids", "idents", and "schema" materialized views, copying directly from the
 /// "datoms" and "transactions" table as appropriate.
+#[cfg(feature = "sqlite")]
 pub fn update_metadata(
     conn: &rusqlite::Connection,
     _old_schema: &Schema,
@@ -1986,7 +2032,7 @@ impl PartitionMap {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     extern crate env_logger;
 

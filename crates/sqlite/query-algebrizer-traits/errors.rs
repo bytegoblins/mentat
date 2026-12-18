@@ -68,6 +68,9 @@ pub enum AlgebrizerError {
     #[error("invalid limit {0} of type {1}: expected natural number.")]
     InvalidLimit(String, ValueType),
 
+    #[error("invalid offset {0} of type {1}: expected a non-negative integer.")]
+    InvalidOffset(String, ValueType),
+
     #[error("mismatched bindings in ground")]
     GroundBindingsMismatch,
 
@@ -79,6 +82,9 @@ pub enum AlgebrizerError {
 
     #[error(":limit var {0} not present in :in")]
     UnknownLimitVar(PlainSymbol),
+
+    #[error(":offset var {0} not present in :in")]
+    UnknownOffsetVar(PlainSymbol),
 
     #[error("unbound variable {0} in order clause or function call")]
     UnboundVariable(PlainSymbol),
@@ -99,11 +105,17 @@ pub enum AlgebrizerError {
     #[error("rule {0} invoked with {1} args but its definition takes {2}")]
     RuleArgumentMismatch(PlainSymbol, usize, usize),
 
-    #[error("recursive rule {0} is not yet supported in the embedded engine")]
+    #[error("rule {0} is mutually recursive with other rules, which is not supported")]
     RecursiveRuleUnsupported(PlainSymbol),
 
     #[error("multi-clause rule {0} is not yet supported in the embedded engine")]
     MultiClauseRuleUnsupported(PlainSymbol),
+
+    #[error("recursive rule {0} is not supported: {1}")]
+    RecursiveRuleNotSupported(PlainSymbol, &'static str),
+
+    #[error("rule {0}: head variable {1} is not bound by every clause of its body")]
+    RuleHeadVariableUnbound(PlainSymbol, PlainSymbol),
 
     #[error("bigint constants are not yet supported in this position (#280)")]
     UnsupportedBigInteger,

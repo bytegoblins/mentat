@@ -16,6 +16,8 @@ use std::collections::btree_map::Entry;
 
 use std::fmt::{Debug, Formatter};
 
+use std::rc::Rc;
+
 use core_traits::{Attribute, Entid, KnownEntid, TypedValue, ValueType, ValueTypeSet};
 
 use mentat_core::{Cloned, HasSchema, Schema};
@@ -24,7 +26,7 @@ use mentat_core::counter::RcCounter;
 
 use edn::query::{
     Element, FindSpec, Keyword, NonIntegerConstant, Pattern, PatternNonValuePlace,
-    PatternValuePlace, Pull, Variable, WhereClause,
+    PatternValuePlace, PlainSymbol, Pull, Rule, Variable, WhereClause,
 };
 
 use query_algebrizer_traits::errors::{AlgebrizerError, Result};
@@ -42,6 +44,7 @@ mod or;
 mod pattern;
 mod predicate;
 mod resolve;
+mod rules;
 
 mod fulltext;
 mod ground;
@@ -191,6 +194,14 @@ pub struct ConjoiningClauses {
     /// (a, v) index would serve. Read by `mentat`'s adaptive index advisor.
     // ponytail: top-level patterns only; `or`/`not` sub-CCs aren't merged in.
     pub value_filtered_attributes: BTreeSet<Entid>,
+
+    /// The query's `:rules`, for recursive rules: `expand_rules` inlines the
+    /// others before the CC exists, and leaves these to `apply_recursive_rule`.
+    pub(crate) rules: Rc<Vec<Rule>>,
+
+    /// Recursive rules being expanded around this CC: a rule met again here is
+    /// mutual recursion.
+    rule_stack: Vec<PlainSymbol>,
 }
 
 /// A whole-query temporal bound (`as-of` / `since`), with Datomic's meaning.
@@ -290,6 +301,8 @@ impl Default for ConjoiningClauses {
             extracted_types: BTreeMap::new(),
             temporal: None,
             value_filtered_attributes: BTreeSet::new(),
+            rules: Rc::default(),
+            rule_stack: vec![],
         }
     }
 }
@@ -386,6 +399,8 @@ impl ConjoiningClauses {
             extracted_types: self.extracted_types.clone(),
             required_types: self.required_types.clone(),
             temporal: self.temporal,
+            rules: self.rules.clone(),
+            rule_stack: self.rule_stack.clone(),
             ..Default::default()
         }
     }
@@ -402,6 +417,8 @@ impl ConjoiningClauses {
             extracted_types: self.extracted_types.with_intersected_keys(vars),
             required_types: self.required_types.with_intersected_keys(vars),
             temporal: self.temporal,
+            rules: self.rules.clone(),
+            rule_stack: self.rule_stack.clone(),
             ..Default::default()
         }
     }
@@ -1263,11 +1280,8 @@ impl ConjoiningClauses {
                 self.apply_not_join(known, n)
             }
             WhereClause::TypeAnnotation(anno) => self.apply_type_anno(&anno),
-            // Rule invocations are expanded away by `expand_rules` before
-            // `apply_clauses` runs. Reaching one here means an un-expanded rule.
-            WhereClause::RuleExpr(inv) => {
-                bail!(AlgebrizerError::UnknownRule(inv.name.clone()))
-            }
+            // `expand_rules` inlines every rule except recursive ones.
+            WhereClause::RuleExpr(inv) => self.apply_recursive_rule(known, inv),
         }
     }
 }

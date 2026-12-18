@@ -449,7 +449,7 @@ fn test_reverse_pull() {
 }
 
 // Map specs `{:attr [sub-pattern]}`: follow a ref and pull the sub-pattern on
-// each target. Each nested map carries `:db/id` (pg_mentat's edn_pull shape);
+// each target. Each nested map carries `:db/id`;
 // cardinality-one nests a map, cardinality-many and reverse a vector of maps.
 #[test]
 fn test_nested_map_pull() {

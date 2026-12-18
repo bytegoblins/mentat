@@ -1,0 +1,256 @@
+// Copyright 2026 the Mentat authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+// this file except in compliance with the License. You may obtain a copy of the
+// License at http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software distributed
+// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+
+//! `SqlConn` over a `turso_core::Connection`.
+//!
+//! Every `turso_core` call lives in this module or in `vdbe`, because
+//! `turso_core` is a pre-release and its API moves.
+//!
+//! The engine's `SqlConn` is synchronous, so each statement is driven to
+//! completion here. `Statement::step` never parks waiting for a completion:
+//! on `IO` / `Yield` / `Sleep` it returns with its program counter saved.
+//! (With `UnixIO` the read/write syscall itself still runs inside `step`.)
+//! This driver then calls `IO::step`, which waits for pending completions
+//! (`submit_and_wait` on `UringIO`), and steps again. See
+//! `docs/turso-backend.md` for where a non-blocking driver will replace it.
+
+use std::num::NonZero;
+use std::sync::Arc;
+
+use sql_traits::conn::{Dialect, SqlConn, SqlError, SqlRow, SqlValue};
+use turso_core::{
+    ConnectOpts, Connection, Database, DatabaseOpts, Double, LimboError, Numeric, OpenOptions,
+    PlatformIO, SessionRole, Statement, StepResult, Value, IO,
+};
+
+/// SQLite's default `SQLITE_MAX_VARIABLE_NUMBER` since 3.32.
+const MAX_VARIABLES: usize = 32766;
+
+pub(crate) fn err(e: LimboError) -> SqlError {
+    SqlError {
+        sqlite_code: Some(e.sqlite_extended_result_code()),
+        message: e.to_string(),
+    }
+}
+
+/// Experimental Turso features a store may switch on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TursoOptions {
+    /// `CREATE MATERIALIZED VIEW` (DBSP incremental view maintenance).
+    pub materialized_views: bool,
+    /// `CREATE INDEX … USING <method>`, which the tantivy FTS index needs.
+    pub index_methods: bool,
+}
+
+/// One Turso database and one connection to it.
+pub struct TursoConn {
+    io: Arc<dyn IO>,
+    // Kept alive for the connection's sake; also the handle for new connections.
+    db: Arc<Database>,
+    conn: Arc<Connection>,
+}
+
+/// In-memory IO. In the browser, its clock comes from JavaScript.
+fn memory_io() -> Arc<dyn IO> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    return Arc::new(crate::wasm_io::JsClockMemoryIO::new());
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    Arc::new(turso_core::MemoryIO::new())
+}
+
+impl TursoConn {
+    /// Open (or create) the database file at `path`. `""` or `":memory:"`
+    /// opens a private in-memory database.
+    pub fn open(path: &str) -> Result<TursoConn, SqlError> {
+        Self::open_with(path, TursoOptions::default())
+    }
+
+    pub fn open_with(path: &str, opts: TursoOptions) -> Result<TursoConn, SqlError> {
+        let memory = path.is_empty() || path == ":memory:";
+        let io: Arc<dyn IO> = if memory {
+            memory_io()
+        } else {
+            Arc::new(PlatformIO::new().map_err(err)?)
+        };
+        let path = if memory { ":memory:" } else { path };
+        Self::open_on(io, path, opts)
+    }
+
+    /// An in-memory database on the given IO. On wasm32 the caller supplies
+    /// an IO whose clock works there (std's clock panics on that target).
+    pub fn open_with_io(io: Arc<dyn IO>) -> Result<TursoConn, SqlError> {
+        Self::open_on(io, ":memory:", TursoOptions::default())
+    }
+
+    fn open_on(io: Arc<dyn IO>, path: &str, opts: TursoOptions) -> Result<TursoConn, SqlError> {
+        let db_opts = DatabaseOpts::new()
+            .with_views(opts.materialized_views)
+            .with_index_method(opts.index_methods);
+        let options = OpenOptions::new(Arc::new(turso_sqlite::SqliteDialect)).db_opts(db_opts);
+        let db = Database::open(io.clone(), path, options).map_err(err)?;
+        let conn = db
+            .connect(ConnectOpts::new(SessionRole::Superuser))
+            .map_err(err)?;
+        Ok(TursoConn { io, db, conn })
+    }
+
+    /// A second connection to the same database.
+    pub fn reconnect(&self) -> Result<TursoConn, SqlError> {
+        let conn = self
+            .db
+            .connect(ConnectOpts::new(SessionRole::Superuser))
+            .map_err(err)?;
+        Ok(TursoConn {
+            io: self.io.clone(),
+            db: self.db.clone(),
+            conn,
+        })
+    }
+
+    pub fn core(&self) -> &Arc<Connection> {
+        &self.conn
+    }
+
+    fn prepare(&self, sql: &str) -> Result<Statement, SqlError> {
+        self.conn.prepare(sql).map_err(err)
+    }
+
+    /// Drive `stmt` to completion, calling `f` on every row.
+    fn drive(
+        &self,
+        stmt: &mut Statement,
+        f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
+    ) -> Result<(), SqlError> {
+        loop {
+            match stmt.step_with_structured_errors().map_err(err)? {
+                StepResult::Row => {
+                    let row = stmt.row().expect("a row after StepResult::Row");
+                    f(&TursoRow(row))?;
+                }
+                StepResult::Done => return Ok(()),
+                // The statement saved its state; wait for IO, then resume.
+                StepResult::IO | StepResult::Yield => self.io.step().map_err(err)?,
+                StepResult::Sleep { duration } => {
+                    // A busy handler asked to retry later. Pump IO first:
+                    // the lock holder may be this process.
+                    self.io.step().map_err(err)?;
+                    std::thread::sleep(duration);
+                }
+                StepResult::Busy => return Err(err(LimboError::Busy)),
+                StepResult::Interrupt => return Err(err(LimboError::Interrupt)),
+            }
+        }
+    }
+
+    /// Run a program built by [`crate::vdbe`], calling `f` on every row.
+    pub fn query_program(
+        &self,
+        program: turso_core::vdbe::Program,
+        f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
+    ) -> Result<(), SqlError> {
+        let mut stmt = crate::vdbe::statement(&self.conn, program)?;
+        self.drive(&mut stmt, f)
+    }
+
+    fn bind_positional(stmt: &mut Statement, params: &[SqlValue]) -> Result<(), SqlError> {
+        for (i, v) in params.iter().enumerate() {
+            let idx = NonZero::new(i + 1).expect("i + 1 > 0");
+            stmt.bind_at(idx, to_turso(v)?).map_err(err)?;
+        }
+        Ok(())
+    }
+}
+
+/// One statement may hold several `;`-separated statements in
+/// `execute_batch`; `Connection::prepare_execute_batch` runs them all.
+impl SqlConn for TursoConn {
+    fn dialect(&self) -> Dialect {
+        Dialect::Sqlite
+    }
+
+    fn execute_batch(&self, sql: &str) -> Result<(), SqlError> {
+        self.conn.prepare_execute_batch(sql).map_err(err)
+    }
+
+    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<usize, SqlError> {
+        let mut stmt = self.prepare(sql)?;
+        Self::bind_positional(&mut stmt, params)?;
+        self.drive(&mut stmt, &mut |_| Ok(()))?;
+        Ok(stmt.n_change() as usize)
+    }
+
+    fn query(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
+    ) -> Result<(), SqlError> {
+        let mut stmt = self.prepare(sql)?;
+        Self::bind_positional(&mut stmt, params)?;
+        self.drive(&mut stmt, f)
+    }
+
+    fn query_named(
+        &self,
+        sql: &str,
+        params: &[(&str, SqlValue)],
+        f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
+    ) -> Result<(), SqlError> {
+        let mut stmt = self.prepare(sql)?;
+        for (name, v) in params {
+            let idx = stmt
+                .parameter_index(name)
+                .ok_or_else(|| SqlError::new(format!("no parameter named {name} in: {sql}")))?;
+            stmt.bind_at(idx, to_turso(v)?).map_err(err)?;
+        }
+        self.drive(&mut stmt, f)
+    }
+
+    fn max_variables(&self) -> usize {
+        MAX_VARIABLES
+    }
+
+    fn column_count(&self, sql: &str) -> Result<usize, SqlError> {
+        Ok(self.prepare(sql)?.num_columns())
+    }
+}
+
+struct TursoRow<'a>(&'a turso_core::Row);
+
+impl SqlRow for TursoRow<'_> {
+    fn get_value(&self, idx: usize) -> Result<SqlValue, SqlError> {
+        if idx >= self.0.len() {
+            return Err(SqlError::new(format!("column {idx} out of range")));
+        }
+        Ok(match self.0.get_value(idx) {
+            Value::Null => SqlValue::Null,
+            Value::Numeric(Numeric::Integer(i)) => SqlValue::Integer(*i),
+            Value::Numeric(Numeric::Float(d)) => SqlValue::Real(f64::from(*d)),
+            Value::Text(t) => SqlValue::Text(t.as_str().to_string()),
+            Value::Blob(b) => SqlValue::Blob(b.to_vec()),
+        })
+    }
+
+    fn column_count(&self) -> usize {
+        self.0.len()
+    }
+}
+
+fn to_turso(v: &SqlValue) -> Result<Value, SqlError> {
+    Ok(match v {
+        SqlValue::Null => Value::Null,
+        SqlValue::Integer(i) => Value::from_i64(*i),
+        SqlValue::Real(r) => Value::Numeric(Numeric::Float(Double::new(*r))),
+        SqlValue::Text(s) => Value::from_text(s.clone()),
+        SqlValue::Blob(b) => {
+            Value::from_slice(b).map_err(|e| SqlError::new(format!("blob: {e}")))?
+        }
+    })
+}

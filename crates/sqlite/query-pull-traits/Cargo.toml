@@ -10,6 +10,11 @@ repository = "https://codeberg.org/gregburd/mentat"
 name = "query_pull_traits"
 path = "lib.rs"
 
+
+[features]
+default = ["sqlite"]
+# The rusqlite (C SQLite) storage. Off for browser builds, which run on Turso.
+sqlite = ["db_traits/sqlite"]
 [dependencies]
 thiserror = "~2.0"
 
@@ -22,6 +27,7 @@ version = "=1.22.0"
 package = "mentat_db_traits"
 path = "../db-traits"
 version = "=1.22.0"
+default-features = false
 
 [lints]
 workspace = true

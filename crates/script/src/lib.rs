@@ -1,7 +1,7 @@
 //! Backend-independent mino `mentat.store/*` scripting glue (plan § 1.19).
 //!
-//! Both Mentat backends — the embedded SQLite [`Store`] and the pg_mentat
-//! engine — expose the same Datomic-a-like `mentat.store/*` language surface
+//! Every Mentat storage backend (today the embedded SQLite [`Store`]) exposes
+//! the same Datomic-a-like `mentat.store/*` language surface
 //! (14 prims). This crate holds everything that surface needs that does **not**
 //! depend on the storage engine:
 //!
@@ -14,10 +14,10 @@
 //!     interpreter, driving each through a [`ScriptBackend`].
 //!
 //! A backend implements [`ScriptBackend`] (storage + its own result
-//! conversion: `Binding→Value` for Mentat, `JSON→Value` for pg_mentat) and
-//! calls [`install`]. The Datomic-model test suite (`tests/model.rs`) runs
-//! against a fake in-memory backend here, and against both real backends in
-//! their own crates — one suite, proven three ways.
+//! conversion, `Binding→Value` for Mentat) and calls [`install`]. The
+//! Datomic-model test suite (`tests/model.rs`) runs against a fake in-memory
+//! backend here, and against the real backend in its own crate
+//! (`crates/sqlite/mentat/tests/script_model.rs`).
 
 pub mod model_tests;
 pub mod prims;

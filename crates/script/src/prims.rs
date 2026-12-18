@@ -25,9 +25,8 @@ fn thr<T>(prim: &str, r: Result<T, String>) -> Result<T, Throw> {
 
 /// Register the `mentat.store/*` prims on `it`, driving each through `backend`.
 ///
-/// The interpreter should already be sandboxed/limited by the host (pg_mentat
-/// wraps this with `sandboxed()` + GUC limits + a check hook; Mentat with
-/// `sandboxed()` + fixed limits). `install` only adds the store surface.
+/// The interpreter should already be sandboxed/limited by the host (Mentat
+/// wraps this with `sandboxed()` + fixed limits). `install` only adds the store surface.
 pub fn install(it: &mut mino_rs::Interpreter, backend: Backend) {
     // open: (open) -> in-memory conn handle; (open "path") -> file-backed.
     {

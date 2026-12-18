@@ -7,7 +7,10 @@ license = "Apache-2.0"
 repository = "https://codeberg.org/gregburd/mentat"
 
 [features]
-sqlcipher = ["rusqlite/sqlcipher"]
+default = ["sqlite"]
+# The rusqlite (C SQLite) storage. Off for browser builds, which run on Turso.
+sqlite = ["dep:rusqlite", "public_traits/sqlite", "mentat_sql/sqlite", "mentat_db/sqlite", "mentat_query_sql/sqlite", "mentat_query_projector/sqlite", "mentat_query_pull/sqlite", "db_traits/sqlite"]
+sqlcipher = ["sqlite", "rusqlite/sqlcipher", "public_traits/sqlcipher", "mentat_sql/sqlcipher", "mentat_db/sqlcipher", "mentat_query_projector/sqlcipher", "mentat_query_pull/sqlcipher"]
 
 [dependencies]
 serde_json = "1"
@@ -15,6 +18,7 @@ serde_json = "1"
 [dependencies.rusqlite]
 version = "~0.43"
 features = ["limits", "bundled"]
+optional = true
 
 [dependencies.edn]
 package = "mentat_edn"
@@ -25,6 +29,7 @@ version = "=1.22.0"
 package = "mentat_public_traits"
 path = "../public-traits"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.mentat_core]
 path = "../../core"
@@ -38,15 +43,18 @@ version = "=1.22.0"
 [dependencies.mentat_db]
 path = "../db"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.db_traits]
 package = "mentat_db_traits"
 path = "../db-traits"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.mentat_sql]
 path = "../sql"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.mentat_query_algebrizer]
 path = "../query-algebrizer"
@@ -55,11 +63,14 @@ version = "=1.22.0"
 [dependencies.mentat_query_projector]
 path = "../query-projector"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.mentat_query_pull]
 path = "../query-pull"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.mentat_query_sql]
 path = "../query-sql"
 version = "=1.22.0"
+default-features = false

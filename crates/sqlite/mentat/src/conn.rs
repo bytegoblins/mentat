@@ -509,7 +509,7 @@ impl Conn {
     }
 
     /// Speculatively transact `transaction` and return its `TxReport` without
-    /// persisting anything (Datomic `d/with` / pg_mentat `mentat.with`). The
+    /// persisting anything (Datomic `d/with`). The
     /// enclosing SQLite transaction is rolled back on drop, so no changes are
     /// committed even though a real IMMEDIATE transaction was opened.
     pub fn transact_speculative<B>(

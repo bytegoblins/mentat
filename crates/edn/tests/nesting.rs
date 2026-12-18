@@ -77,8 +77,8 @@ fn wide_is_fine() {
 
 #[test]
 fn limit_holds_on_a_small_stack() {
-    // PostgreSQL backends often run with max_stack_depth = 2 MB. The largest
-    // accepted input must parse on a 1 MB stack even in an unoptimized build.
+    // The largest accepted input must parse on a 1 MB stack even in an
+    // unoptimized build.
     let r = std::thread::Builder::new()
         .stack_size(1 << 20)
         .spawn(|| parse::value(&nested("[", "]", edn::MAX_NESTING)).is_ok())

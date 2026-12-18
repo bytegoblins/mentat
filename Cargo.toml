@@ -9,10 +9,9 @@ members = [
   "crates/mino/vendor/gc_derive",
   "crates/script",
   "crates/sqlite/*",
-  "crates/pg/pg_mentat",
-  "crates/pg/mentatd",
-  "crates/duckdb",
-  "crates/duckdb/store",
+  "crates/turso",
+  # Browser build of the Turso store (wasm32-unknown-unknown); see scripts/build-wasm.sh.
+  "crates/wasm",
   # Scale-benchmark driver: a member (shares Cargo.lock) but NOT a default member.
   "benchmarks/scale/runner",
 ]
@@ -41,19 +40,15 @@ default-members = [
   "crates/sqlite/sql",
   "crates/sqlite/sql-traits",
   "crates/sqlite/transaction",
-  "crates/pg/mentatd",
-  # DuckDB storage backend: no duckdb dependency, so it builds and tests
-  # with the workspace. The extension (crates/duckdb) stays non-default.
-  "crates/duckdb/store",
 ]
 # crates/sqlite/* is a glob; fixtures/ is shared test data, not a crate.
-exclude = ["crates/sqlite/fixtures", "crates/duckdb/store/tests-harness"]
+exclude = ["crates/sqlite/fixtures"]
 
 [workspace.package]
 version = "1.22.0"
 edition = "2021"
-# MSRV of the published (crates.io) crates. pg_mentat overrides it with 1.96
-# (pgrx 0.19); rust-toolchain.toml pins the build toolchain.
+# MSRV of the published (crates.io) crates; rust-toolchain.toml pins the
+# build toolchain.
 rust-version = "1.90"
 license = "Apache-2.0"
 repository = "https://codeberg.org/gregburd/mentat"
@@ -129,6 +124,14 @@ useless_format = "allow"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+
+# The browser build (scripts/build-wasm.sh): optimized for download size
+# (11.2 MB, 3.6 MB gzipped with names stripped; opt-level 3 is ~1 MB larger). Not `strip`:
+# wasm-bindgen reads the target_features section, and drops debug info itself;
+# scripts/build-wasm.sh has it drop the function names too.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
 
 [profile.release-dev]
 inherits = "release"

@@ -46,7 +46,7 @@ impl ConjoiningClauses {
     }
 
     /// `[(like ?s "pat%")]`, `[(starts-with? ?s ?prefix)]` and the other string predicates
-    /// (#267), with pg_mentat's semantics: a string value matches on its text; a value of a
+    /// (#267). Semantics: a string value matches on its text; a value of a
     /// keyword-typed attribute on its text without the leading `:`; a variable of unknown type
     /// is constrained to strings, so other values don't match. The pattern is a string; for
     /// `like`/`ilike` it must be a constant (or an `:in` value), because SQLite has no
@@ -67,7 +67,7 @@ impl ConjoiningClauses {
         if op.is_pattern() {
             match pattern {
                 QueryValue::TypedValue(TypedValue::String(ref p)) => {
-                    // As in PostgreSQL (DuckDB raises the same error).
+                    // As in PostgreSQL.
                     if p.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1 {
                         bail!(AlgebrizerError::InvalidArgument(
                             predicate.operator,

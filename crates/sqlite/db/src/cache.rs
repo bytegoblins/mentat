@@ -61,6 +61,7 @@ use std::iter::Peekable;
 use db_traits::errors::ResultExt;
 
 use mentat_sql::{SqlConn, SqlError, SqlRow, SqlValue};
+#[cfg(feature = "sqlite")]
 use rusqlite;
 
 use core_traits::{Binding, Entid, TypedValue};
@@ -1033,6 +1034,7 @@ impl AttributeCaches {
 
 /// SQL stuff.
 impl AttributeCaches {
+    #[cfg(feature = "sqlite")]
     fn repopulate(
         &mut self,
         schema: &Schema,
@@ -1233,6 +1235,7 @@ impl AttributeCaches {
     /// Fetch the requested entities and attributes from the store and put them in the cache.
     /// The caller is responsible for ensuring that `entities` is unique.
     /// Attributes for which every entity is already cached will not be processed again.
+    #[cfg(feature = "sqlite")]
     pub fn extend_cache_for_entities_and_attributes(
         &mut self,
         schema: &Schema,
@@ -1491,6 +1494,7 @@ impl SQLiteAttributeCache {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn register_forward<U>(
         &mut self,
         schema: &Schema,
@@ -1511,6 +1515,7 @@ impl SQLiteAttributeCache {
         caches.repopulate(schema, sqlite, a)
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn register_reverse<U>(
         &mut self,
         schema: &Schema,
@@ -1532,6 +1537,7 @@ impl SQLiteAttributeCache {
         caches.repopulate(schema, sqlite, a)
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn register<U>(
         &mut self,
         schema: &Schema,
@@ -1568,6 +1574,7 @@ impl SQLiteAttributeCache {
     // shortcut: re-reads every cached value (about 33 ms for 100k values) after
     // any other connection's commit; apply the log since our last tx instead
     // if a cached store shares its file with a busy writer.
+    #[cfg(feature = "sqlite")]
     pub fn reloaded(&self, schema: &Schema, sqlite: &rusqlite::Connection) -> Result<Self> {
         let mut fresh = SQLiteAttributeCache::default();
         for &a in &self.inner.forward_cached_attributes {
@@ -1685,6 +1692,7 @@ impl InProgressSQLiteAttributeCache {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn register_forward<U>(
         &mut self,
         schema: &Schema,
@@ -1710,6 +1718,7 @@ impl InProgressSQLiteAttributeCache {
         self.overlay.repopulate(schema, sqlite, a)
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn register_reverse<U>(
         &mut self,
         schema: &Schema,
@@ -1735,6 +1744,7 @@ impl InProgressSQLiteAttributeCache {
         self.overlay.repopulate(schema, sqlite, a)
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn register<U>(
         &mut self,
         schema: &Schema,

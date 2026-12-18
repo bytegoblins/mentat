@@ -1,8 +1,7 @@
 //! The shared Datomic-model scripting suite (`mentat_script::model_tests`) run
 //! against the REAL SQLite-backed `Store` backend. Proves the extracted
-//! `mentat_script` layer behaves identically on live storage, and — with the
-//! fake-backend run in `crates/script` and the pg_mentat `#[pg_test]` run — is
-//! the one suite that keeps the two backends from drifting (plan § 1.19).
+//! `mentat_script` layer behaves identically on live storage; the same suite
+//! also runs against the fake backend in `crates/script` (plan § 1.19).
 //!
 //! Only compiled with `--features mino`.
 #![cfg(feature = "mino")]

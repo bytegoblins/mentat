@@ -348,8 +348,8 @@ pub fn update_attribute_map_from_entid_triples(
     })
 }
 
-/// A new attribute needs :db/ident, :db/valueType and :db/cardinality (#286), as in Datomic and
-/// pg_mentat (same messages). Only checked for attributes a transaction installs: attributes
+/// A new attribute needs :db/ident, :db/valueType and :db/cardinality (#286), as in Datomic.
+/// Only checked for attributes a transaction installs: attributes
 /// already in `attribute_map` (which may predate the rule) can still be read and altered.
 fn require_minimal_attribute_set(
     attribute_map: &AttributeMap,

@@ -1,196 +1,62 @@
 # Contributing
 
-## Development Environment
+## Development environment
 
-### Prerequisites
+You need a Rust toolchain. `rust-toolchain.toml` pins the version, and
+rustup installs it on the first `cargo` command. With
+[Nix](https://nixos.org/), `nix develop` opens a shell with the same
+toolchain.
 
-- Rust 1.90+ (stable)
-- PostgreSQL 16 development headers (or 13-19)
-- LLVM 18 / Clang (for pgrx bindgen)
-- cargo-pgrx 0.19.4
+The browser build also needs the `wasm32-unknown-unknown` target and
+`wasm-bindgen-cli` (the version in `.github/workflows/ci.yml`), and its tests
+run in Node.
 
-### Nix (Recommended)
-
-The project includes a Nix flake that provides the complete development environment:
-
-```bash
-nix develop
-```
-
-This gives you Rust 1.96, PostgreSQL 16, LLVM 18, cargo-pgrx, and all required build dependencies.
-
-### Manual Setup
+## Building and testing
 
 ```bash
-# Install Rust
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-rustup default stable
-
-# Install cargo-pgrx
-cargo install cargo-pgrx --version 0.19.4
-
-# Initialize pgrx (downloads and builds PostgreSQL)
-cargo pgrx init --pg16 $(which pg_config)
+cargo build                    # the default workspace members
+cargo test                     # their tests
+cargo test -p mentatdb --features mino     # with scripting
+cargo test -p mino-rs          # the interpreter
+cargo test -p mentat_turso     # the Turso store
+cargo test -p mentat_wasm --target wasm32-unknown-unknown   # the browser build, in Node
+cargo build -p mentat_sqlite_ext && crates/sqlite/ext/test/smoke.sh   # the SQLite extension
 ```
 
-## Building
+`crates/turso`, `crates/wasm` and `crates/sqlite/ext` are workspace members
+but not default members, so a plain `cargo test` skips them.
+
+## Project structure
+
+See [Architecture](architecture.md#crate-map) for the crate map. In short:
+`crates/edn`, `core-traits` and `core` parse and model values; the
+`crates/sqlite/query-*` crates compile Datalog to SQL; `crates/sqlite/db` is
+the transactor and SQLite storage; `crates/sqlite/mentat` is the public
+`Store` API; `crates/turso` and `crates/wasm` are the Turso store and its
+browser build.
+
+## Code style
+
+The workspace's Clippy settings (`[workspace.lints.clippy]` in `Cargo.toml`)
+deny `dbg!`, `todo!`, `unimplemented!`, printing to stdout or stderr, and
+`std::process::exit`. CI runs:
 
 ```bash
-# Debug build (fast compilation, assertions enabled)
-cargo pgrx install --features pg16
-
-# Release build (optimized, LTO)
-cargo pgrx install --release --features pg16
-
-# Build without installing
-cargo build --features pg16
+cargo fmt --all --check
+cargo clippy --workspace --exclude mentat_sqlite_ext -- -D warnings
 ```
 
-## Testing
+## Submitting changes
 
-### Unit Tests
-
-The project uses pgrx's test infrastructure, which spins up a temporary PostgreSQL instance:
-
-```bash
-# Run all tests
-cargo pgrx test pg16
-
-# Run tests in a specific file
-cargo pgrx test pg16 -- --test query_tests
-
-# Run a single test
-cargo pgrx test pg16 -- --test query_tests::test_basic_query
-```
-
-### Concurrency Tests
-
-A pgrx test runs in one backend. The races between two writers (#376) are
-covered twice: `src/concurrent_write_tests.rs` drives two `dblink` sessions
-(skipped when contrib's dblink isn't installed), and
-`crates/pg/pg_mentat/test/concurrent_writes.sh` drives two `psql` sessions
-against any server with pg_mentat installed, at READ COMMITTED, REPEATABLE
-READ and SERIALIZABLE:
-
-```bash
-PGHOST=/tmp PGPORT=5432 crates/pg/pg_mentat/test/concurrent_writes.sh
-PGHOST=/tmp PGPORT=5432 crates/pg/pg_mentat/test/concurrent_writes.sh "read committed"
-```
-
-It recreates the database `pg_mentat_race` (set `RACE_DB` to change it),
-prints one line per race and exits non-zero on a FAIL. REPEATABLE READ
-races that no lock can fix are labelled KNOWN.
-
-### Running Interactively
-
-Start a PostgreSQL instance with the extension pre-loaded:
-
-```bash
-cargo pgrx run pg16
-```
-
-This drops you into a `psql` session where you can interactively test:
-
-```sql
-CREATE EXTENSION pg_mentat;
-SELECT edn_t('[{:db/ident :test/attr :db/valueType :db.type/string :db/cardinality :db.cardinality/one}]');
-```
-
-## Project Structure
-
-```
-pg_mentat/
-  Cargo.toml              # Workspace root
-  edn/                    # EDN parser (PEG grammar)
-    src/lib.rs            # Parsing rules for EDN, queries, transactions
-  core-traits/            # Shared type definitions
-  core/                   # Core data structures
-  pg_mentat/              # PostgreSQL extension (main crate)
-    src/
-      lib.rs              # Extension entry point, _PG_init, SQL schema DDL
-      functions/          # SQL-callable functions
-        query.rs          # Datalog-to-SQL compiler
-        transact.rs       # Transaction processor
-        pull.rs           # Pull API implementation
-        schema.rs         # Schema introspection
-        time_travel.rs    # As-of, since, history
-        excision.rs       # Entity excision
-        store_management.rs  # Multi-store management
-        subscriptions.rs  # LISTEN/NOTIFY subscriptions
-        stats.rs          # Performance statistics
-        edn_functions.rs  # EDN helper functions
-        bootstrap.rs      # Schema bootstrap
-      planner/
-        hooks.rs          # GUC registration, optimizer hints
-      cache.rs            # Schema cache (LRU, generation-based invalidation)
-      monitoring.rs       # Slow query logging, metrics
-    pg_mentat.control     # Extension metadata
-  mentatd/                # HTTP server
-    src/
-      main.rs             # Entry point
-      server.rs           # Axum routes, request handling
-      websocket.rs        # WebSocket support
-      stream.rs           # Streaming query responses
-      db_cache.rs         # Database snapshot cache
-      session.rs          # Client session management
-```
-
-## Code Style
-
-The project enforces strict Clippy lints:
-
-- **No panics** -- `unwrap_used = "deny"`, `panic = "deny"`, `unimplemented = "deny"`
-- **No debug output** -- `dbg_macro = "deny"`, `print_stdout = "deny"`
-- **No TODOs** -- `todo = "deny"`
-- **Pedantic warnings** -- `pedantic = "warn"` with minimal relaxations
-
-Run lints locally:
-
-```bash
-cargo clippy --features pg16 -- -D warnings
-```
-
-Format code:
-
-```bash
-cargo fmt --all
-```
-
-## Architecture Decisions
-
-### Why Narrow Tables?
-
-Each value type gets its own table so PostgreSQL stores values in their native format. This means:
-- No type tags or BYTEA serialization overhead
-- Index comparisons use native operators (integer comparison for longs, text collation for strings)
-- The query planner can estimate selectivity accurately
-- Smaller indexes (no wasted space on a universal value column)
-
-### Why SPI?
-
-The query compiler generates SQL and executes it through PostgreSQL's SPI (Server Programming Interface) rather than implementing a custom executor. This means:
-- Queries benefit from PostgreSQL's optimizer, statistics, and parallel execution
-- No need to reimplement join algorithms, aggregation, or sorting
-- Index usage decisions are delegated to the planner
-
-### Why pgrx?
-
-pgrx provides safe Rust bindings to PostgreSQL's C API. It handles:
-- Memory context management (palloc/pfree)
-- Error handling (longjmp safety)
-- SPI lifecycle
-- GUC registration
-- Test infrastructure
-
-## Submitting Changes
-
-1. Fork the repository
-2. Create a feature branch from `claude` (the main development branch)
-3. Write tests for new functionality
-4. Ensure all tests pass: `cargo pgrx test pg16`
-5. Ensure Clippy is clean: `cargo clippy --features pg16 -- -D warnings`
-6. Submit a pull request with a clear description
+1. Open an issue or comment on one before significant work.
+2. Write tests for new behaviour; a bug fix gets a test that fails without
+   it.
+3. Make sure tests, `cargo fmt` and Clippy pass.
+4. Send a pull request to [Codeberg](https://codeberg.org/gregburd/mentat),
+   the canonical repository (GitHub is a mirror).
 
 ## License
 
-pg_mentat is licensed under Apache-2.0. By contributing, you agree that your contributions will be licensed under the same terms.
+mentat is licensed under Apache-2.0 (the `crates/mino` interpreter keeps its
+MIT license). By contributing, you agree that your contributions are licensed
+under the same terms.

@@ -2,8 +2,7 @@
 
 This crate exposes the embedded mentat Datalog engine as SQL functions in any
 SQLite host (the `sqlite3` CLI, Python's `sqlite3`, an app linking libsqlite3).
-The function names match the DuckDB extension (`edn_t`, `edn_q`, `edn_pull`,
-`edn_eval`). The JSON shapes follow pg_mentat's `edn_q` and `edn_pull`.
+The functions are `edn_t`, `edn_q`, `edn_pull` and `edn_eval`.
 
 ```sql
 .load ./target/release/libmentat_sqlite     -- or: SELECT load_extension('…/libmentat_sqlite');
@@ -43,19 +42,18 @@ fails with an error message on older hosts.
 
 ## Functions
 
-The first argument is always the path of mentat's store file, as in the
-DuckDB extension. That store is independent of whatever database the host
+The first argument is always the path of mentat's store file. That store is independent of whatever database the host
 has open. `''` opens an in-memory store that exists only for that one call.
 If any argument is SQL NULL, the result is NULL.
 
 | Function | Returns |
 |---|---|
-| `edn_t(db_path TEXT, edn TEXT)` | JSON tx-report `{"tx_id":N,"tx_instant":"RFC3339","tempids":{"a":N,…},"datoms_asserted":N,"datoms_retracted":N}` (same as DuckDB `edn_t`) |
+| `edn_t(db_path TEXT, edn TEXT)` | JSON tx-report `{"tx_id":N,"tx_instant":"RFC3339","tempids":{"a":N,…},"datoms_asserted":N,"datoms_retracted":N}` |
 | `edn_q(db_path TEXT, query TEXT, opts TEXT)` | JSON result. The shape depends on the find spec (below). |
-| `edn_pull(db_path TEXT, pattern TEXT, entity INTEGER)` | JSON map with `":ns/attr"` keys and `":db/id"` (pg_mentat shape) |
+| `edn_pull(db_path TEXT, pattern TEXT, entity INTEGER)` | JSON map with `":ns/attr"` keys and `":db/id"` |
 | `edn_eval(db_path TEXT, script TEXT)` | EDN text (`pr-str`) of the script's last form |
 
-The shapes of `edn_q` results follow pg_mentat's `format_find_response`:
+The shape of an `edn_q` result depends on the find spec:
 
 | Find spec | JSON |
 |---|---|
@@ -65,7 +63,7 @@ The shapes of `edn_q` results follow pg_mentat's `format_find_response`:
 | tuple `[:find [?a ?b] …]` | `{"result":[a,b]}` or `{"result":null}` |
 | scalar `[:find ?a . …]` | `{"result":v}` or `{"result":null}` |
 
-The values in `edn_q` results use pg_mentat's `edn_q` encoding:
+Values in `edn_q` results are encoded as:
 
 - A ref is a plain integer.
 - A keyword is a string such as `":ns/name"`.
@@ -74,7 +72,7 @@ The values in `edn_q` results use pg_mentat's `edn_q` encoding:
 - Bytes are a hex string.
 - A `(pull ?e …)` column nests as a JSON object.
 
-`edn_pull` values follow pg_mentat's `edn_pull`:
+`edn_pull` values are encoded as:
 
 - A ref is `{":db/id":N}`.
 - An instant is epoch microseconds.
@@ -96,8 +94,7 @@ not have one yet.
 ## `edn_q` options: the inputs contract
 
 `opts` is a JSON object. SQL NULL, `''`, `null`, and `{}` all mean "no
-options". The DuckDB extension accepts the same object. The keys are a subset
-of pg_mentat's.
+options".
 
 | Key | Meaning |
 |---|---|
@@ -120,7 +117,7 @@ Each `inputs` element is bound according to its `:in` form:
 - `[[?a ?b]]` (relation): an array of arrays.
 - `_` placeholders are skipped.
 
-JSON values are converted to mentat types the way pg_mentat's `bind_input_value` does:
+JSON values are converted to mentat types as follows:
 
 | JSON | TypedValue |
 |---|---|
@@ -132,8 +129,7 @@ JSON values are converted to mentat types the way pg_mentat's `bind_input_value`
 | `null`, object | error |
 
 A query can bind either scalar inputs or one collection/tuple/relation input,
-but not both. `QueryInputs` cannot merge the two kinds yet. The DuckDB
-extension has the same limit.
+but not both. `QueryInputs` cannot merge the two kinds yet.
 
 ## Store cache
 
@@ -219,8 +215,7 @@ The engine keeps its own statically bundled SQLite (rusqlite `bundled`,
 currently 3.53) for the store. rustc links a cdylib with a version script
 that exports only `#[no_mangle]` items, so the bundled `sqlite3_*` symbols
 are local (`nm` shows them as `t`, not `T`). They never interpose on the
-host's symbols, and the `.so` has no undefined `sqlite3_*` imports. The
-DuckDB extension embeds the store in the same way.
+host's symbols, and the `.so` has no undefined `sqlite3_*` imports.
 
 The cost is two SQLite library copies in one process. POSIX advisory locks
 belong to the process, and two copies of SQLite do not share their

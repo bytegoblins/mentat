@@ -1,222 +1,140 @@
 # Time Travel
 
-pg_mentat maintains a complete history of every assertion and retraction. Unlike conventional databases that overwrite data in place, pg_mentat is accumulate-only: retracting a fact records the retraction as a new event rather than deleting the original assertion.
-
-This immutable history enables temporal queries -- looking at the database as it existed at any past transaction.
+mentat keeps every assertion and retraction. Nothing is overwritten in place:
+retracting a fact records the retraction as a new event rather than deleting
+the original assertion. That history lets you query the database as it was
+at any past transaction.
 
 ## Concepts
 
-### Transaction IDs
+### Transaction ids
 
-Every transaction is assigned a monotonically increasing 64-bit integer (`tx`). Transaction IDs serve as both:
-- A unique identifier for the transaction
-- A logical timestamp (total ordering of all changes)
+Every transaction gets an increasing integer id (`tx`), in the transaction
+partition (the first user transaction of a new store is 268435457). A
+transaction id is both:
 
-### Basis-t
+- the transaction's identity, an entity you can attach attributes to
+  (`:db/txInstant` is set on every one), and
+- a logical timestamp: a total order of all changes.
 
-The "basis-t" is the most recent transaction ID in the database. It represents the current state.
+### Datoms
 
-### Datom Lifecycle
+A datom `[e a v tx added]` has five parts. `added` is `true` when the fact
+was asserted at `tx` and `false` when it was retracted at `tx`. Changing a
+cardinality-one attribute retracts the old value and asserts the new one in
+the same transaction.
 
-A datom `[entity attribute value tx added]` has five components:
-- `added = true` means the fact was asserted at transaction `tx`
-- `added = false` means the fact was retracted at transaction `tx`
+The examples below follow one store: transaction 268435458 asserted Alice
+(entid 65539) with `:person/age 30`, and 268435459 changed her age to 31.
 
-The "current" value of an attribute is determined by finding the most recent assertion that has not been subsequently retracted.
+## As-of
 
-## As-Of Queries
+`{"asOf": T}` queries the database as it was right after transaction `T`:
+datoms asserted at or before `T`, minus those retracted at or before `T`.
 
-Query the database as it appeared at a specific transaction. Only datoms with `tx <= target` are visible, and retracted datoms are excluded.
-
-### Via Query Input
-
-```sql
-SELECT edn_q(
-  '[:find ?name ?age
-    :where
-    [?e :person/name ?name]
-    [?e :person/age ?age]]',
-  '{"asOf": 1050}'
-);
+```
+.q [:find ?age . :where [?e :person/name "Alice"] [?e :person/age ?age]] {"asOf": 268435458}
 ```
 
-### Via Dedicated Function
+gives 30, where the current database gives 31.
 
-```sql
-SELECT mentat_as_of('default', 1050,
-  '[:find ?name :where [?e :person/name ?name]]',
-  '{}');
+Uses: auditing ("what did we know when we made that decision?"), debugging
+("when did this change?"), and re-running an analysis against the same
+snapshot.
+
+## Since
+
+`{"since": T}` queries the current datoms asserted after `T` (Datomic's
+`since`). A value asserted after `T` and since retracted or replaced does not
+show.
+
+```
+.q [:find ?e ?age :where [?e :person/age ?age]] {"since": 268435458}
 ```
 
-### Use Cases
-
-- **Audit** -- "What did the data look like when we made that decision?"
-- **Debugging** -- "When did this value change?"
-- **Reproducibility** -- "Re-run analysis against the same data snapshot"
-- **Undo exploration** -- "What was the state before this transaction?"
-
-## Since Queries
-
-Query the current datoms that were asserted after a specific transaction
-(Datomic's `since`): a value asserted after T and since retracted or replaced
-does not show. To see every change after T, assertions and retractions, use a
-history pattern `[?e ?a ?v ?tx ?added]` with `since`.
-
-`asOf` and `since` together give the assertions with `since < tx <= asOf` that
-were not retracted by `asOf` (Datomic's `(since (as-of db T) S)`).
-
-Before 1.18.0 `since` returned different results on each backend: pg also
-showed values asserted after T and later replaced, and the embedded and
-DuckDB engines also counted retractions after T as values. With `:x/n` 1 at
-t1, 2 at t2 and 3 at t3, `[:find ?v :where [_ :x/n ?v]]` since t1 now
-returns `[3]` everywhere (was `[2 3]` on pg, `[1 2 3]` on SQLite and DuckDB).
-pg rejected `asOf` with `since` in `edn_pull`; the embedded engine dropped
-`since`.
-
-```sql
-SELECT edn_q(
-  '[:find ?e ?name
-    :where
-    [?e :person/name ?name]]',
-  '{"since": 1050}'
-);
+```
+| ?e     | ?age  |
+| 65539  | 31    |
 ```
 
-### Via Dedicated Function
+Every pattern is filtered, so `[?e :person/name "Alice"] [?e :person/age ?age]`
+under the same `since` finds nothing: Alice's name was asserted at
+268435458, not after it.
 
-```sql
-SELECT mentat_since('default', 1050,
-  '[:find ?e ?name :where [?e :person/name ?name]]',
-  '{}');
+`asOf` and `since` together give the assertions with `since < tx <= asOf`
+that were not retracted by `asOf` (Datomic's `(since (as-of db T) S)`).
+
+Uses: change detection ("what changed since my last sync?") and incremental
+processing.
+
+## History
+
+A pattern with five places, `[?e ?a ?v ?tx ?added]`, reads the transaction
+log instead of the current datoms: every assertion and every retraction.
+
+```
+.q [:find ?age ?tx ?added :where [?e :person/name "Alice"] [?e :person/age ?age ?tx ?added]]
 ```
 
-### Use Cases
-
-- **Change detection** -- "What entities were modified since my last sync?"
-- **Incremental processing** -- "Process only new data since last batch"
-- **Event sourcing** -- "What happened since transaction T?"
-
-## History Queries
-
-View the full history of an entity-attribute pair, including all assertions and retractions:
-
-```sql
-SELECT mentat_history('default', 10001, ':person/name');
+```
+| ?age  | ?tx        | ?added  |
+| 30    | 268435459  | false   |
+| 30    | 268435458  | true    |
+| 31    | 268435459  | true    |
 ```
 
-**Returns:**
+With `since`, a history pattern sees every datom after `T`, retractions too.
 
-```json
-[
-  {"value": "Alice Smith", "tx": 1001, "added": true},
-  {"value": "Alice Smith", "tx": 1050, "added": false},
-  {"value": "Alice Johnson", "tx": 1050, "added": true}
-]
+## The log in queries
+
+Two functions read the log by transaction:
+
+- `[(tx-ids $ START END) [?tx ...]]` binds the transaction ids with
+  `START <= tx < END`.
+- `[(tx-data $ TX) [[?e ?a ?v ?tx ?added]]]` binds every datom of
+  transaction `TX`, including its `:db/txInstant`.
+
+```
+.q [:find ?e ?a ?v ?added :where [(tx-data $ 268435459) [[?e ?a ?v _ ?added]]]]
 ```
 
-This shows that:
-1. "Alice Smith" was asserted at tx 1001
-2. "Alice Smith" was retracted at tx 1050
-3. "Alice Johnson" was asserted at tx 1050 (a name change)
-
-## Transaction Range
-
-View all datoms across a range of transactions:
-
-```sql
-SELECT mentat_tx_range('default', 1000, 1100);
+```
+| ?e         | ?a     | ?v                              | ?added  |
+| 268435459  | 3      | 2026-12-12 07:08:00.113155 UTC  | true    |
+| 65539      | 65537  | 31                              | true    |
+| 65539      | 65537  | 30                              | false   |
 ```
 
-**Returns:** All datoms (assertions and retractions) in transactions 1000 through 1100.
+## Pull
 
-## Transaction Log
+A `(pull ?e ...)` in the find spec reads the query's basis:
 
-Get structured transaction log entries with metadata:
-
-```sql
-SELECT mentat.log('default', 1000, 1010);
+```
+.q [:find (pull ?e [:person/age]) . :where [?e :person/name "Alice"]] {"asOf": 268435458}
 ```
 
-**Returns:** Array of transaction objects, each containing:
-- `tx` -- transaction ID
-- `tx_instant` -- timestamp
-- `datoms` -- array of `[e, a, v, tx, added]` tuples
+gives `{:person/age 30}`.
 
-## Diff
+## From Rust
 
-Compare two points in time:
+`Store::q_once_as_of(query, inputs, tx)` and `Store::q_once_since(query,
+inputs, tx)` are the Rust forms of `asOf` and `since`. The SQLite
+extension's `edn_q` and the browser build's `query` take the same options
+object as the CLI.
 
-```sql
-SELECT mentat.diff('default', 1000, 1050);
-```
+## How it works
 
-**Returns:** Object with `added` and `retracted` arrays showing the net changes between the two transactions.
-
-## How Time Travel Works Internally
-
-### As-Of Implementation
-
-As-of queries add a `tx <= ?target_tx` filter to every pattern in the generated SQL. The query compiler:
-1. Adds `AND d.tx <= $as_of` to each table join
-2. Applies retraction filtering: excludes an assertion when a retraction of the
-   same entity, attribute and value exists with a later `tx <= target`. This
-   hides a value retracted at or before the target whether or not a new value
-   replaced it. (Before 1.18.0 pg hid only a cardinality-one value replaced by
-   a newer one, so a plainly retracted value, or a retracted cardinality-many
-   value, still showed as of a later transaction.)
-
-### Since Implementation
-
-Since queries add `AND d.tx > $since_tx` and the same retraction filtering
-(any later retraction, no upper bound), so they return the current datoms
-asserted after `since_tx`. A history pattern gets only the tx bound and sees
-retractions too.
-
-### History Implementation
-
-History queries bypass the current-value filter entirely, returning all datoms (both assertions and retractions) for the specified entity-attribute pair, ordered by transaction ID.
-
-## Combining Time Travel with Other Features
-
-### Pull with As-Of
-
-`edn_pull` takes the same temporal options as `edn_q` as a third argument
-(since 1.18.0):
-
-```sql
--- Alice as of transaction 1000: the values asserted at or before 1000 and
--- not retracted at or before 1000.
-SELECT edn_pull('[:person/name :person/age {:person/friend [:person/name]}]',
-                10001, '{"asOf": 1000}');
-
--- Only the current datoms transacted after 1000.
-SELECT edn_pull('[*]', 10001, '{"since": 1000}');
-```
-
-A pull in the `:find` of a historical query reads the query's basis:
-
-```sql
-SELECT edn_q('[:find (pull ?e [:person/age]) :where [?e :person/name "Alice"]]',
-             '{"asOf": 1000}');
-```
-
-Before 1.18.0 `edn_pull` had no options argument and a find-pull under `asOf`
-or `since` returned current values.
-
-### Subscriptions with Since
-
-Subscriptions notify on new transactions. Combine with `since` to process missed changes after reconnection:
-
-```sql
--- On reconnect, catch up from last known tx
-SELECT edn_q(
-  '[:find ?e ?name :where [?e :person/name ?name]]',
-  '{"since": 1050}'
-);
-```
+Current datoms live in `datoms`; the log lives in `transactions`. A query
+with no options and no history pattern reads `datoms`. With `asOf`, each
+pattern reads `transactions` instead, keeps assertions with `tx <= T`, and
+drops an assertion when the log has a retraction of the same entity,
+attribute and value with a later `tx <= T`. That hides a value retracted at
+or before `T`, whether or not a new value replaced it. `since` adds
+`tx > S` and the same retraction rule with no upper bound. A history pattern
+gets only the tx bounds, and sees retractions.
 
 ## Excision
 
-Excision is the only operation that breaks the immutability guarantee. It permanently removes entities and all their history from the database. See [SQL Function Reference](./sql-functions.md#excision-functions) for details.
-
-Excision is gated by a per-partition flag (`allow_excision`) and protected against accidentally excising schema entities (entid < 10000).
+Not implemented. The bootstrap schema reserves `:db/excise` and a
+per-partition `allow_excision` flag, but the transactor does not act on
+them, so history is never removed.

@@ -1,7 +1,6 @@
 //! Re-asserting an existing `:db/ident` (#415). `:db/ident` is
 //! `:db.unique/identity`, so a map that names an existing ident upserts into
-//! the entity that has it: the ident never moves to a new entity. pg_mentat's
-//! ident_upsert_tests.rs runs the same cases.
+//! the entity that has it: the ident never moves to a new entity.
 
 extern crate mentat;
 

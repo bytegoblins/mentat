@@ -15,6 +15,7 @@ extern crate edn; // TODO we only want to import a *_traits here, this is a smel
 extern crate mentat_query_algebrizer;
 extern crate mentat_query_sql;
 extern crate query_pull_traits;
+#[cfg(feature = "sqlite")]
 extern crate rusqlite;
 
 pub mod aggregates;

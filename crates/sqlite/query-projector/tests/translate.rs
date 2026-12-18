@@ -143,10 +143,10 @@ fn prepopulated_schema() -> Schema {
     prepopulated_typed_schema(ValueType::String)
 }
 
-fn make_arg(name: &'static str, value: &'static str) -> (String, Rc<rusqlite::types::Value>) {
+fn make_arg(name: &'static str, value: &'static str) -> (String, Rc<mentat_sql::SqlValue>) {
     (
         name.to_string(),
-        Rc::new(rusqlite::types::Value::Text(value.to_string())),
+        Rc::new(mentat_sql::SqlValue::Text(value.to_string())),
     )
 }
 
@@ -248,6 +248,79 @@ fn test_bound_variable_limit_affects_distinct() {
     let SQLQuery { sql, args } = translate_with_inputs(&schema, query, inputs);
     assert_eq!(sql, "SELECT `datoms00`.e AS `?x` FROM `datoms` AS `datoms00` WHERE `datoms00`.a = 99 AND `datoms00`.v = $v0 LIMIT 1");
     assert_eq!(args, vec![make_arg("$v0", "yyy")]);
+}
+
+#[test]
+fn test_offset() {
+    let schema = prepopulated_schema();
+
+    // SQLite needs a LIMIT before OFFSET; -1 is "no limit".
+    let query = r#"[:find ?x :where [?x :foo/bar "yyy"] :offset 3]"#;
+    let SQLQuery { sql, .. } = translate(&schema, query);
+    assert_eq!(sql, "SELECT DISTINCT `datoms00`.e AS `?x` FROM `datoms` AS `datoms00` WHERE `datoms00`.a = 99 AND `datoms00`.v = $v0 LIMIT -1 OFFSET 3");
+
+    let query = r#"[:find ?x :where [?x :foo/bar "yyy"] :limit 5 :offset 3]"#;
+    let SQLQuery { sql, .. } = translate(&schema, query);
+    assert!(sql.ends_with(" LIMIT 5 OFFSET 3"), "{}", sql);
+
+    // An offset of zero renders nothing.
+    let query = r#"[:find ?x :where [?x :foo/bar "yyy"] :offset 0]"#;
+    let SQLQuery { sql, .. } = translate(&schema, query);
+    assert!(!sql.contains("OFFSET") && !sql.contains("LIMIT"), "{}", sql);
+}
+
+#[test]
+fn test_variable_offset() {
+    let schema = prepopulated_schema();
+    let query = r#"[:find ?x :in ?skip :where [?x :foo/bar "yyy"] :offset ?skip]"#;
+
+    // Unbound: an SQL parameter.
+    let SQLQuery { sql, .. } = translate_with_inputs(&schema, query, QueryInputs::default());
+    assert!(sql.ends_with(" LIMIT -1 OFFSET $iskip"), "{}", sql);
+
+    // Bound: substituted.
+    let inputs = QueryInputs::with_value_sequence(vec![(var!(?skip), TypedValue::Long(4))]);
+    let SQLQuery { sql, .. } = translate_with_inputs(&schema, query, inputs);
+    assert!(sql.ends_with(" LIMIT -1 OFFSET 4"), "{}", sql);
+}
+
+#[test]
+fn test_offset_keeps_distinct() {
+    let schema = prepopulated_schema();
+
+    // `:limit 1` alone drops DISTINCT, but with an offset the skipped rows
+    // must be distinct ones.
+    let query = r#"[:find ?x :where [?x :foo/bar "yyy"] :limit 1 :offset 2]"#;
+    let SQLQuery { sql, .. } = translate(&schema, query);
+    assert!(sql.starts_with("SELECT DISTINCT "), "{}", sql);
+    assert!(sql.ends_with(" LIMIT 1 OFFSET 2"), "{}", sql);
+
+    // Scalar finds are LIMIT 1 and normally not DISTINCT.
+    let query = r#"[:find ?x . :where [?x :foo/bar "yyy"] :offset 2]"#;
+    let SQLQuery { sql, .. } = translate(&schema, query);
+    assert!(sql.starts_with("SELECT DISTINCT "), "{}", sql);
+    assert!(sql.ends_with(" LIMIT 1 OFFSET 2"), "{}", sql);
+}
+
+#[test]
+fn test_offset_on_constant_query() {
+    let schema = prepopulated_schema();
+    // Fully bound: answered without SQL. Its one row is skipped by any offset.
+    let query = r#"[:find ?x :where [(ground 7) ?x] :offset 1]"#;
+    let constant = translate_to_constant(&schema, query);
+    let results = constant.project_without_rows().expect("constant run");
+    assert!(results.results.is_empty());
+
+    let query = r#"[:find ?x :where [(ground 7) ?x] :offset 0]"#;
+    let constant = translate_to_constant(&schema, query);
+    let results = constant.project_without_rows().expect("constant run");
+    assert!(!results.results.is_empty());
+}
+
+#[test]
+fn test_offset_var_must_be_input() {
+    let query = r#"[:find ?x :where [?x :foo/bar "yyy"] :offset ?skip]"#;
+    assert!(parse_find_string(query).is_err());
 }
 
 #[test]

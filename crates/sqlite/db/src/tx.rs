@@ -96,8 +96,7 @@ pub struct Tx<'conn, 'a, W>
 where
     W: TransactWatcher,
 {
-    /// The storage to apply against: SQLite for the library, DuckDB tables for
-    /// the DuckDB extension.
+    /// The storage to apply against (SQLite for the library).
     store: &'conn dyn MentatStoring,
 
     /// The partition map to allocate entids from.
@@ -276,7 +275,7 @@ where
     /// Resolve a transaction-function argument in the entity position to a
     /// concrete, already-allocated entid. Accepts a plain integer entid, a
     /// namespaced `:db/ident` keyword, or a lookup ref `[:unique/attr value]`
-    /// naming an existing entity (as pg_mentat does); tempids are rejected.
+    /// naming an existing entity; tempids are rejected.
     fn resolve_tx_fn_entid<V: TransactableValue>(&self, v: ValuePlace<V>) -> Result<Entid> {
         let e = match v {
             ValuePlace::Entid(entmod::EntidOrIdent::Entid(x)) => x,
@@ -285,7 +284,7 @@ where
             }
             // Issue #327: a lookup ref `[:unique/attr value]` names an existing
             // entity by a unique attribute, as Datomic allows anywhere an
-            // entity id is expected (and as pg_mentat already does). The EDN
+            // entity id is expected. The EDN
             // parser reads it as a 2-vector here (`(lookup-ref a v)` is the
             // other spelling).
             ValuePlace::LookupRef(ref lr) => self.resolve_tx_fn_lookup_ref(lr)?,
@@ -402,8 +401,8 @@ where
     /// Expand `:db/retractEntity e` into retractions of every live datom with
     /// `e` in the entity (subject) position, recursing into `:db/isComponent`
     /// ref children, plus every live datom whose *value* is a ref to `e`
-    /// (inbound references, issue #326) -- as Datomic does, and as pg_mentat
-    /// does. Only the referring datom is retracted; the referrer survives.
+    /// (inbound references, issue #326) -- as Datomic does.
+    /// Only the referring datom is retracted; the referrer survives.
     fn expand_retract_entity(
         &self,
         e: Entid,
@@ -478,8 +477,7 @@ where
         if held.is_empty() {
             return Ok(());
         }
-        // One value type per resolve_avs call: DuckDB's VALUES list can't mix
-        // types in one column.
+        // One value type per resolve_avs call.
         let mut holders = HashMap::new();
         let mut by_type: BTreeMap<ValueType, Vec<&AVPair>> = BTreeMap::new();
         for (av, _, _) in &held {
@@ -777,8 +775,8 @@ where
                     // Built-in transaction functions expand to plain add/retract
                     // Terms *before* upsert resolution and cardinality checks, so we
                     // push directly into `terms`. We only support concrete entids /
-                    // idents in the entity and attribute positions (matching
-                    // pg_mentat); tempids and lookup-refs are rejected.
+                    // idents in the entity and attribute positions; tempids and
+                    // lookup-refs are rejected.
                     match fun {
                         BuiltinTxFn::Cas => {
                             if args.len() != 4 {
@@ -820,7 +818,7 @@ where
                             };
 
                             // Read the current committed value(s) inside this write
-                            // transaction. Matching pg_mentat, we read live state and do
+                            // transaction. We read live state and do
                             // not fold in earlier same-tx assertions.
                             let current = self.read_current_values(e, a)?;
                             let matches = match old_val {

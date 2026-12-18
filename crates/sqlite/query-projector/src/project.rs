@@ -388,7 +388,7 @@ pub(crate) fn project_elements<'a, I: IntoIterator<Item = &'a Element>>(
 
                     // We might regret using the type tag here instead of the `ValueType`.
                     // A double result is a double even when SQLite returns an integer (the
-                    // max of 40 and 2.5), as on DuckDB and pg.
+                    // max of 40 and 2.5), as in Datomic.
                     templates.push(if return_type == ValueType::Double {
                         TypedIndex::Double(i)
                     } else {

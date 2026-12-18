@@ -44,7 +44,7 @@ SELECT 'schema=' || (json_extract(edn_t('$DB', '[{:db/ident :person/name :db/val
                                                  {:db/ident :person/age  :db/valueType :db.type/long   :db/cardinality :db.cardinality/one}]'), '\$.tx_id') > 0);
 SELECT 'data=' || (edn_t('$DB', '[{:person/name "Alice"} {:person/name "Bob" :person/age 25}]') LIKE '%"tx_id":%');
 
--- edn_q basic rows; the shape is pg_mentat's {"columns":[..],"results":[..]}.
+-- edn_q basic rows; the shape is {"columns":[..],"results":[..]}.
 SELECT 'cols=' || json_extract(edn_q('$DB', '[:find ?e ?name :where [?e :person/name ?name]]', '{}'), '\$.columns');
 SELECT 'q=' || group_concat(json_extract(value, '\$[1]'), ',')
   FROM (SELECT value FROM json_each(edn_q('$DB', '[:find ?e ?name :where [?e :person/name ?name]]', '{}'), '\$.results')
@@ -80,7 +80,7 @@ SELECT 'since=' || group_concat(json_extract(value, '\$[0]'), ',') FROM t1,
                   json_object('since', tx1)), '\$.results')
  WHERE json_extract(value, '\$[1]') = 1;
 
--- edn_pull: pg_mentat's JSON shape (":ns/attr" keys + ":db/id").
+-- edn_pull: JSON shape (":ns/attr" keys + ":db/id").
 SELECT 'pull=' || (edn_pull('$DB', '[*]', alice) LIKE '%":person/name":"Alice"%') FROM v;
 SELECT 'pull_id=' || (json_extract(edn_pull('$DB', '[*]', alice), '\$.":db/id"') = alice) FROM v;
 SELECT 'pull_attrs=' || json_extract(edn_pull('$DB', '[:person/age]', alice), '\$.":person/age"') FROM v;

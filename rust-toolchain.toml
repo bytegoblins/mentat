@@ -1,4 +1,4 @@
-# 1.96 is pgrx 0.19's minimum (rust-version), needed for PostgreSQL 19.
+# The build toolchain (the published crates' MSRV is rust-version in Cargo.toml).
 # Bump together with RUST_TOOLCHAIN in the CI workflows and flake.nix.
 [toolchain]
 channel = "1.96.0"

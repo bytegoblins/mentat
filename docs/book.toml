@@ -1,6 +1,6 @@
 [book]
 title = "mentat"
-description = "Datomic-like Datalog store: embedded on SQLite, and as a PostgreSQL extension"
+description = "Datomic-like Datalog store, embedded: on SQLite and Turso, and in the browser"
 authors = ["Gregory Burd"]
 language = "en"
 src = "src"

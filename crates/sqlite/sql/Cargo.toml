@@ -7,7 +7,10 @@ license = "Apache-2.0"
 repository = "https://codeberg.org/gregburd/mentat"
 
 [features]
-sqlcipher = ["rusqlite/sqlcipher"]
+default = ["sqlite"]
+# The rusqlite (C SQLite) connection. Off for browser builds, which run on Turso.
+sqlite = ["dep:rusqlite"]
+sqlcipher = ["sqlite", "rusqlite/sqlcipher"]
 
 [dependencies]
 ordered-float = "5.3"
@@ -15,6 +18,7 @@ ordered-float = "5.3"
 [dependencies.rusqlite]
 version = "~0.43"
 features = ["limits", "bundled"]
+optional = true
 
 [dependencies.core_traits]
 package = "mentat_core_traits"

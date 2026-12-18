@@ -61,6 +61,7 @@ use core_traits::TypedValue;
 
 use mentat_core::TxReport;
 
+#[cfg(feature = "sqlite")]
 use crate::InProgress;
 
 use public_traits::errors::Result;
@@ -225,11 +226,13 @@ where
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub struct InProgressBuilder<'a, 'c> {
     in_progress: InProgress<'a, 'c>,
     builder: TermBuilder,
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> InProgressBuilder<'a, 'c> {
     pub fn new(in_progress: InProgress<'a, 'c>) -> Self {
         InProgressBuilder {
@@ -263,6 +266,7 @@ impl<'a, 'c> InProgressBuilder<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> BuildTerms for InProgressBuilder<'a, 'c> {
     fn named_tempid<I>(&mut self, name: I) -> ValueRc<TempId>
     where
@@ -305,6 +309,7 @@ impl<'a, 'c> BuildTerms for InProgressBuilder<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> EntityBuilder<InProgressBuilder<'a, 'c>> {
     /// Build the terms from this builder and transact them against the current
     /// `InProgress`. This method _always_ returns the `InProgress` -- failure doesn't

@@ -14,6 +14,7 @@ use thiserror::Error;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "sqlite")]
 use rusqlite;
 
 use edn::entities::TempId;
@@ -189,6 +190,7 @@ impl From<sql_traits::conn::SqlError> for DbError {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for DbError {
     fn from(error: rusqlite::Error) -> Self {
         DbError {
@@ -330,7 +332,7 @@ pub enum DbErrorKind {
     TempIdNotAnEntity(TempId),
 
     /// A `:db/unique` value asserted for entity `e` that entity `holder` already has
-    /// (pg_mentat's message, word for word).
+    /// (the removed pg_mentat backend's message, word for word).
     #[error(
         ":db.error/unique-conflict Unique constraint violation for attribute '{attr}' \
          (unique type: :db.unique/{unique}). The asserted value {value} already exists on \

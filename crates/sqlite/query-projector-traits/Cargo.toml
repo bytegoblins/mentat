@@ -11,7 +11,10 @@ name = "query_projector_traits"
 path = "lib.rs"
 
 [features]
-sqlcipher = ["rusqlite/sqlcipher"]
+default = ["sqlite"]
+# The rusqlite (C SQLite) storage. Off for browser builds, which run on Turso.
+sqlite = ["dep:rusqlite", "db_traits/sqlite", "query_pull_traits/sqlite", "mentat_query_sql/sqlite"]
+sqlcipher = ["sqlite", "rusqlite/sqlcipher"]
 
 [dependencies]
 thiserror = "~2.0"
@@ -24,6 +27,7 @@ version = "=1.22.0"
 [dependencies.rusqlite]
 version = "~0.43"
 features = ["limits", "bundled"]
+optional = true
 
 [dependencies.edn]
 package = "mentat_edn"
@@ -39,11 +43,13 @@ version = "=1.22.0"
 package = "mentat_db_traits"
 path = "../db-traits"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.query_pull_traits]
 package = "mentat_query_pull_traits"
 path = "../query-pull-traits"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.mentat_query_algebrizer]
 path = "../query-algebrizer"
@@ -52,6 +58,7 @@ version = "=1.22.0"
 [dependencies.mentat_query_sql]
 path = "../query-sql"
 version = "=1.22.0"
+default-features = false
 
 [dev-dependencies.mentat_core]
 path = "../../core"

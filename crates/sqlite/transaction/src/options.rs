@@ -8,8 +8,8 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-//! The JSON query options every front end shares (pg_mentat's `edn_q`, the
-//! SQLite and DuckDB extensions, the CLI's `.q`):
+//! The JSON query options every front end shares (the SQLite extension, the
+//! CLI's `.q`):
 //!
 //! ```json
 //! {"inputs": [v1, v2, ...], "asOf": T, "since": T}
@@ -118,7 +118,7 @@ fn ref_vars(clauses: &[WhereClause], schema: &Schema, out: &mut Vec<Variable>) {
     }
 }
 
-/// JSON -> TypedValue, mirroring pg_mentat's `bind_input_value`: integer ->
+/// JSON -> TypedValue: integer ->
 /// Long (Ref for an entity var), float -> Double, bool -> Boolean, `":kw"` ->
 /// Keyword, other string -> String.
 fn json_to_typed(j: &Json, is_ref: bool) -> Result<TypedValue> {

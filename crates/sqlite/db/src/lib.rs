@@ -8,6 +8,9 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+// Without rusqlite (browser builds) the SQLite-only helpers' imports go unused.
+#![cfg_attr(not(feature = "sqlite"), allow(unused_imports, dead_code))]
+
 extern crate indexmap;
 extern crate itertools;
 #[macro_use]
@@ -16,9 +19,10 @@ extern crate lazy_static;
 extern crate log;
 
 extern crate petgraph;
+#[cfg(feature = "sqlite")]
 extern crate rusqlite;
+#[cfg(feature = "sqlite")]
 extern crate tabwriter;
-extern crate time;
 
 #[macro_use]
 extern crate edn;
@@ -33,6 +37,7 @@ use itertools::Itertools;
 
 use db_traits::errors::{DbErrorKind, Result};
 
+#[cfg(feature = "sqlite")]
 #[macro_use]
 pub mod debug;
 
@@ -44,6 +49,7 @@ pub mod entids;
 pub mod internal_types; // pub because we need them for building entities programmatically.
 mod metadata;
 mod schema;
+#[cfg(feature = "sqlite")]
 pub mod timelines;
 mod tx;
 mod tx_checking;
@@ -55,7 +61,7 @@ mod watcher;
 // Export these for reference from sync code and tests.
 pub use crate::bootstrap::{TX0, USER0, V1_PARTS};
 
-/// For storage backends other than SQLite (the DuckDB extension): the bootstrap
+/// For storage backends other than SQLite: the bootstrap
 /// transaction a new store starts from, and the schema-change report passed to
 /// `MentatStoring::update_metadata`.
 pub use crate::bootstrap::{bootstrap_entities, bootstrap_partition_map, bootstrap_schema};
@@ -72,7 +78,9 @@ use edn::symbols;
 
 pub use crate::entids::DB_SCHEMA_CORE;
 
-pub use crate::db::{new_connection, TypedSQLValue};
+#[cfg(feature = "sqlite")]
+pub use crate::db::new_connection;
+pub use crate::db::TypedSQLValue;
 
 #[cfg(feature = "sqlcipher")]
 pub use db::{change_encryption_key, new_connection_with_key};

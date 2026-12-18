@@ -1,7 +1,7 @@
-//! `get-else` and `missing?` on the embedded SQLite engine (issue #335). The
-//! same cases as pg_mentat's get_else_tests: several patterns, the entity
-//! bound by a middle pattern or as a ref value, two get-else in one query,
-//! predicates on the result, cardinality-many rejected, and missing?.
+//! `get-else` and `missing?` on the embedded SQLite engine (issue #335). Cases:
+//! several patterns, the entity bound by a middle pattern or as a ref value,
+//! two get-else in one query, predicates on the result, cardinality-many
+//! rejected, and missing?.
 
 extern crate mentat;
 

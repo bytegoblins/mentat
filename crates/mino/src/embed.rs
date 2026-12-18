@@ -1,7 +1,7 @@
 //! Host embedding API.
 //!
 //! A thin, documented facade over [`crate::eval::Interp`] for a host program
-//! (Mentat, pg_mentat) that wants to embed the interpreter. The natural ABI at
+//! (such as Mentat) that wants to embed the interpreter. The natural ABI at
 //! this boundary is EDN text: the host sends source strings and reads back
 //! `pr-str` output, so both sides speak the same printed representation the
 //! language uses internally.

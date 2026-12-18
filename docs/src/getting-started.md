@@ -1,190 +1,200 @@
 # Getting Started
 
-## Installation
+## Build
 
-### From Source
+You need a Rust toolchain; the repository pins its version in
+`rust-toolchain.toml`. Nothing else is required: the library bundles SQLite.
 
-Prerequisites:
-- Rust 1.90+ (install via [rustup](https://rustup.rs/))
-- PostgreSQL 15-17 with development headers
-- LLVM/Clang development libraries (for pgrx bindgen)
-- `pkg-config`, `build-essential` (or equivalent)
-
-On Debian/Ubuntu:
-
-```bash
-sudo apt-get install -y postgresql-16 postgresql-server-dev-16 \
-    libpq-dev build-essential pkg-config libclang-dev clang
+```sh
+git clone https://codeberg.org/gregburd/mentat
+cd mentat
+cargo build
+cargo test
 ```
 
-On Fedora/RHEL:
+With [Nix](https://nixos.org/), `nix develop` opens a shell with the pinned
+toolchain, and `nix build .#mentat-cli` builds the CLI.
 
-```bash
-sudo dnf install -y postgresql16-server postgresql16-devel \
-    clang-devel llvm-devel pkg-config
+## A first session in the CLI
+
+```sh
+cargo run -p mentat_cli -- -d people.db
 ```
 
-On macOS (Homebrew):
+The commands below are typed at the CLI prompt. Each one can also be passed
+with `-e '...'` to run without a prompt.
 
-```bash
-brew install postgresql@16 llvm pkg-config
+### 1. Define schema
+
+Every attribute needs an ident (a namespaced keyword), a value type and a
+cardinality. A `:db/unique` attribute also needs `:db/index true`.
+
+```
+.t [{:db/ident :person/name :db/valueType :db.type/string
+     :db/cardinality :db.cardinality/one
+     :db/unique :db.unique/identity :db/index true}
+    {:db/ident :person/age :db/valueType :db.type/long
+     :db/cardinality :db.cardinality/one}
+    {:db/ident :person/friend :db/valueType :db.type/ref
+     :db/cardinality :db.cardinality/many}]
 ```
 
-Then build and install:
+### 2. Transact data
 
-```bash
-git clone https://github.com/gburd/pg_mentat.git
-cd pg_mentat
+String `:db/id`s are tempids. They name new entities, and references between
+entities in the same transaction resolve to them.
 
-# Install cargo-pgrx (the PostgreSQL extension build tool)
-cargo install --locked cargo-pgrx --version 0.19.4
-
-# Tell pgrx where your PostgreSQL is installed
-cargo pgrx init --pg16 $(which pg_config)
-
-# Build and install the extension into your PostgreSQL
-cd pg_mentat
-cargo pgrx install --release --no-default-features --features pg16
+```
+.t [{:db/id "a" :person/name "Alice" :person/age 30}
+    {:db/id "b" :person/name "Bob" :person/age 25 :person/friend "a"}]
 ```
 
-### Docker
+The report lists the transaction id and the entid each tempid got:
 
-```bash
-docker build -t pg_mentat .
-docker run -d --name pg_mentat \
-  -e POSTGRES_PASSWORD=secret \
-  -p 5432:5432 \
-  pg_mentat
+```
+TxReport { tx_id: 268435458, ..., tempids: {"a": 65539, "b": 65540}, ... }
 ```
 
-Or use Docker Compose for the full stack (pg_mentat + mentatd + Prometheus + Grafana):
+### 3. Query
 
-```bash
-docker compose -f docker/docker-compose.yml up -d
+```
+.q [:find ?name ?age :where [?e :person/name ?name] [?e :person/age ?age]]
 ```
 
-### From Source (Nix)
-
-If you use Nix, the provided flake handles all dependencies:
-
-```bash
-git clone https://github.com/gburd/pg_mentat.git
-cd pg_mentat
-nix develop
-
-# Everything is pre-configured — just build
-cd pg_mentat
-cargo pgrx install --release --no-default-features --features pg16
+```
+| ?name    | ?age  |
+| "Alice"  | 30    |
+| "Bob"    | 25    |
 ```
 
-## Quick Start
+Inputs bind the query's `:in` forms, in order, from a JSON object:
 
-### 1. Create the Extension
+```
+.q [:find ?fname . :in ?n :where [?e :person/name ?n] [?e :person/friend ?f] [?f :person/name ?fname]] {"inputs": ["Bob"]}
+```
+
+### 4. Pull
+
+```
+.q [:find (pull ?e [:person/name {:person/friend [:person/name]}]) . :where [?e :person/name "Bob"]]
+```
+
+```
+{:person/name "Bob" :person/friend [{:db/id 65539 :person/name "Alice"}]}
+```
+
+`.pull PATTERN ENTID` pulls one entity by its entid or ident.
+
+### 5. Time travel
+
+Change Alice's age. `:person/name` is a unique identity, so this updates the
+existing entity rather than making a new one:
+
+```
+.t [{:person/name "Alice" :person/age 31}]
+```
+
+The current value is 31, but the database as of the earlier transaction still
+says 30:
+
+```
+.q [:find ?age . :where [?e :person/name "Alice"] [?e :person/age ?age]]
+.q [:find ?age . :where [?e :person/name "Alice"] [?e :person/age ?age]] {"asOf": 268435458}
+```
+
+A pattern with five places reads the history: every assertion and retraction.
+
+```
+.q [:find ?age ?tx ?added :where [?e :person/name "Alice"] [?e :person/age ?age ?tx ?added]]
+```
+
+```
+| ?age  | ?tx        | ?added  |
+| 30    | 268435459  | false   |
+| 30    | 268435458  | true    |
+| 31    | 268435459  | true    |
+```
+
+`.help` lists the other commands. See `crates/sqlite/cli/README.md` for
+batch mode.
+
+## From Rust
+
+```toml
+[dependencies]
+mentatdb = "1.22"   # the package is mentatdb; the crate is mentat
+```
+
+```rust
+use mentat::{QueryResults, Queryable, Store};
+
+fn main() -> mentat::Result<()> {
+    // A file path, or "" for an in-memory store.
+    let mut store = Store::open("people.db")?;
+    store.transact(r#"[{:db/ident :person/name
+                        :db/valueType :db.type/string
+                        :db/cardinality :db.cardinality/one}]"#)?;
+    store.transact(r#"[{:person/name "Alice"}]"#)?;
+
+    let results = store
+        .q_once(r#"[:find ?name :where [?e :person/name ?name]]"#, None)?
+        .into();
+    if let QueryResults::Rel(rows) = results {
+        for row in rows.into_iter() {
+            println!("{:?}", row);
+        }
+    }
+    Ok(())
+}
+```
+
+The [embedded tutorial](embedded/tutorial.md) covers the Rust API in depth.
+
+## From SQL (the SQLite extension)
+
+```sh
+cargo build --release -p mentat_sqlite_ext   # target/release/libmentat_sqlite.so
+```
 
 ```sql
-CREATE EXTENSION pg_mentat;
+.load ./target/release/libmentat_sqlite
+SELECT edn_t('/tmp/people.mentat', '[{:db/ident :person/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one}]');
+SELECT edn_t('/tmp/people.mentat', '[{:person/name "Alice"} {:person/name "Bob"}]');
+SELECT edn_q('/tmp/people.mentat', '[:find ?name :where [_ :person/name ?name]]', '{}');
 ```
 
-This creates the `mentat` schema with all required tables, types, indexes, and functions.
-A superuser or (since 1.17.0) any role with `CREATE` on the database can run it;
-see [multi-tenancy](multi-tenancy.md#installing-as-a-non-superuser) for the
-privileges a non-superuser installer gets and how to grant them to others.
+The first argument is the path of mentat's own store file, which must not be
+the host's database. `crates/sqlite/ext/README.md` documents the functions
+and their JSON.
 
-### 2. Define Schema Attributes
+## In the browser
 
-Schema attributes describe the shape of your data. Every attribute needs an ident (namespaced keyword), a value type, and a cardinality.
+`crates/wasm` compiles the Turso store to WebAssembly. Build the playground
+and serve it (browsers will not load wasm from `file://`):
 
-```sql
-SELECT mentat.t('[
-  {:db/ident       :person/name
-   :db/valueType   :db.type/string
-   :db/cardinality :db.cardinality/one
-   :db/unique      :db.unique/identity}
-
-  {:db/ident       :person/age
-   :db/valueType   :db.type/long
-   :db/cardinality :db.cardinality/one}
-
-  {:db/ident       :person/email
-   :db/valueType   :db.type/string
-   :db/cardinality :db.cardinality/many}
-
-  {:db/ident       :person/friends
-   :db/valueType   :db.type/ref
-   :db/cardinality :db.cardinality/many}
-]');
+```sh
+scripts/build-wasm.sh
+python3 -m http.server -d web 8000   # open http://localhost:8000
 ```
 
-### 3. Transact Data
+From JavaScript:
 
-Use tempids (string identifiers) to create new entities. References between entities in the same transaction resolve automatically.
+```js
+import init, { Mentat } from "./pkg/mentat_wasm.js";
 
-```sql
-SELECT mentat.t('[
-  {:db/id "alice"
-   :person/name "Alice"
-   :person/age 30
-   :person/email "alice@example.com"}
-
-  {:db/id "bob"
-   :person/name "Bob"
-   :person/age 25
-   :person/friends "alice"}
-]');
+await init();
+const db = new Mentat();   // an in-memory store
+db.transact('[{:db/ident :person/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one}]');
+db.transact('[{:person/name "Alice"}]');
+JSON.parse(db.query('[:find ?name :where [_ :person/name ?name]]'));
 ```
 
-The return value is a JSON report containing the transaction ID, timestamp, and tempid resolution map.
+`transact` and `query` return JSON text; `query` takes the same options
+object as the CLI (`{"inputs": [...], "asOf": tx, "since": tx}`).
 
-### 4. Query with Datalog
+## Next steps
 
-```sql
--- Find all people over 25
-SELECT mentat.q('
-  [:find ?name ?age
-   :where [?e :person/name ?name]
-          [?e :person/age ?age]
-          [(> ?age 25)]]
-');
-
--- Find friends-of-friends (with input binding)
-SELECT mentat.q('
-  [:find ?friend-name
-   :in $ ?name
-   :where [?e :person/name ?name]
-          [?e :person/friends ?f]
-          [?f :person/name ?friend-name]]
-', '["Alice"]');
-```
-
-### 5. Pull Entity Data
-
-```sql
--- Pull all attributes for entity 10001
-SELECT mentat.pull('[*]', 10001);
-
--- Pull specific attributes with nested navigation
-SELECT mentat.pull(
-  '[:person/name :person/age {:person/friends [:person/name]}]',
-  10001
-);
-```
-
-### 6. Time Travel
-
-```sql
--- Query the database as it was at transaction 1000
-SELECT mentat.q('[:find ?name :where [?e :person/name ?name]]', '[]', 1000, NULL);
-
--- View transaction log
-SELECT mentat.log('default', 1000, 1010);
-
--- What changed between two transactions?
-SELECT mentat.diff('default', 1000, 1005);
-```
-
-## Next Steps
-
-- [Architecture](./architecture.md) -- understand how pg_mentat stores and queries data
-- [Datalog Query Language](./datalog.md) -- complete query syntax reference
-- [SQL Function Reference](./sql-functions.md) -- all available SQL functions
-- [Schema Reference](./schema.md) -- attribute definitions and value types
+- [Architecture](architecture.md): how the front end compiles Datalog and
+  where storage plugs in.
+- [Datalog Query Language](datalog.md): the full query syntax.
+- [Schema Reference](schema.md): attributes and value types.

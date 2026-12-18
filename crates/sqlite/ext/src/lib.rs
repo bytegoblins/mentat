@@ -3,8 +3,8 @@
 //! ```sql
 //! .load ./libmentat_sqlite            -- entrypoint sqlite3_mentatsqlite_init
 //! SELECT edn_t(db_path, edn);           -- JSON tx-report
-//! SELECT edn_q(db_path, query, opts);   -- JSON result (pg_mentat's edn_q shape)
-//! SELECT edn_pull(db_path, pattern, e); -- JSON map (pg_mentat's edn_pull shape)
+//! SELECT edn_q(db_path, query, opts);   -- JSON result
+//! SELECT edn_pull(db_path, pattern, e); -- JSON map
 //! SELECT edn_eval(db_path, script);     -- EDN text (sandboxed mino)
 //! ```
 //!
@@ -295,9 +295,8 @@ pub unsafe extern "C" fn sqlite3_mentatsqlite_init(
 // Stores come from `store_cache` (reused per path, checked for staleness);
 // `edn_eval` opens its own through the interpreter.
 //
-// ponytail: the JSON encoders and the inputs contract below are shared in
-// spirit with crates/duckdb/src/lib.rs (a cdylib, so not a dependency). Hoist
-// both into `mentat` when a third consumer appears.
+// ponytail: hoist the JSON encoders and the inputs contract below into
+// `mentat` when another consumer appears.
 // ---------------------------------------------------------------------------
 
 /// Prefix an error with the SQL function name, once.
@@ -316,7 +315,7 @@ fn transact_json(db: &str, edn: &str) -> Res<String> {
     Ok(tx_report_json(&report))
 }
 
-/// Same as the DuckDB extension's `edn_t`.
+/// The JSON tx-report.
 fn tx_report_json(report: &TxReport) -> String {
     let tempids: serde_json::Map<String, Json> = report
         .tempids
@@ -364,11 +363,11 @@ fn pull_json(db: &str, pattern: &str, eid: i64) -> Res<String> {
         QueryResults::Scalar(Some(Binding::Map(sm))) => map_json(&sm),
         _ => serde_json::Map::new(),
     };
-    m.insert(":db/id".into(), json!(eid)); // always, as pg_mentat does
+    m.insert(":db/id".into(), json!(eid)); // always
     Ok(Json::Object(m).to_string())
 }
 
-/// pg_mentat's pull value encoding (`decode_row_typed_value`): refs
+/// Pull value encoding: refs
 /// `{":db/id": n}`, keywords `":ns/name"`, instants epoch micros, bytes hex.
 fn pull_value(tv: &TypedValue) -> Json {
     match tv {
@@ -399,8 +398,7 @@ fn map_json(m: &StructuredMap) -> serde_json::Map<String, Json> {
         .collect()
 }
 
-/// pg_mentat's query value encoding (`build_value_decode_expr` +
-/// `decode_text_result`): refs are plain integers, instants ISO-8601 UTC.
+/// Query value encoding: refs are plain integers, instants ISO-8601 UTC.
 fn query_value(tv: &TypedValue) -> Json {
     match tv {
         TypedValue::Ref(r) => json!(r),
@@ -424,7 +422,7 @@ fn query_binding(b: &Binding) -> Json {
     }
 }
 
-/// pg_mentat's `format_find_response` shapes.
+/// The JSON shape of each find spec.
 fn results_json(spec: &FindSpec, results: QueryResults) -> Json {
     let row = |r: &[Binding]| Json::Array(r.iter().map(query_binding).collect());
     match results {
@@ -465,7 +463,7 @@ fn query_json(db: &str, query: &str, opts: Option<&str>) -> Res<String> {
 
 // ---------------------------------------------------------------------------
 // edn_q options: {"inputs": [...], "asOf": T, "since": T}; {} / NULL / '' = none.
-// Parsed by mentat::options_from_json, shared with the DuckDB extension and CLI.
+// Parsed by mentat::options_from_json, shared with the CLI.
 // ---------------------------------------------------------------------------
 
 fn parse_opts(text: Option<&str>) -> Res<Json> {
@@ -613,7 +611,7 @@ mod tests {
         assert!(eval_edn(db, r#"(slurp "/etc/passwd")"#).is_err());
     }
 
-    /// edn_pull with a map spec: pg_mentat's JSON shape, nested maps keyed by
+    /// edn_pull with a map spec: nested maps keyed by
     /// idents with a plain-integer `:db/id`.
     #[test]
     fn nested_pull_json_matches_pg_shape() {

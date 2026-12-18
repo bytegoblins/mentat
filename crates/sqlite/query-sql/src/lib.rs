@@ -22,19 +22,16 @@ use core_traits::{Entid, TypedValue, ValueType};
 
 use mentat_core::SQLTypeAffinity;
 
-use edn::query::{Direction, Limit, Variable};
+use edn::query::{Direction, Limit, Offset, Variable};
 
 use mentat_query_algebrizer::{
-    Column, DatomsColumn, DatomsTable, FulltextColumn, OrderBy, QualifiedAlias, QueryValue,
-    SourceAlias, StringMatchOp, TableAlias, TransactionsColumn, VariableColumn,
+    Column, OrderBy, QualifiedAlias, QueryValue, SourceAlias, StringMatchOp, TableAlias,
+    VariableColumn,
 };
 
 use sql_traits::errors::{BuildQueryResult, SQLError};
 
 use mentat_sql::{Dialect, QueryBuilder, QueryFragment, SQLQuery, SQLiteQueryBuilder};
-
-mod fts;
-mod fts_unicode61;
 
 //---------------------------------------------------------
 // A Mentat-focused representation of a SQL query.
@@ -59,14 +56,12 @@ pub enum ColumnOrExpression {
     Expression(Box<Expression>, ValueType),        // Track the return type.
     /// A value's storage class, to key a set on with the value: SQLite compares a long and
     /// a double as numbers (5 = 5.0), so DISTINCT, GROUP BY and UNION would merge them,
-    /// and Datomic keeps both (#391). DuckDB's `v` UNION compares by member already, so
-    /// there it is a constant.
+    /// and Datomic keeps both (#391).
     TypeOf(Box<ColumnOrExpression>),
     /// A value of several types as one key, for `count(DISTINCT ...)`: the inner query's
     /// value column and, if the value can be of several type tags, its type tag column.
     /// SQLite: `tag || ':' || quote(value)` (quote keeps storage classes apart and prints
-    /// a double exactly). DuckDB: the row `(value, tag)` (`v` is a UNION, which keeps a
-    /// long and a double apart, but not a ref and a long).
+    /// a double exactly).
     TypedKey(Name, Option<Name>),
 }
 
@@ -211,6 +206,16 @@ pub enum TableOrSubquery {
     Union(Vec<SelectQuery>, TableAlias),
     Subquery(Box<SelectQuery>),
     Values(Values, TableAlias),
+    /// `(WITH RECURSIVE name(columns) AS (arm UNION arm ...) SELECT * FROM name) AS alias`.
+    /// Arms that don't read `name` must come first.
+    Recursive {
+        name: String,
+        columns: Vec<String>,
+        arms: Vec<SelectQuery>,
+        alias: TableAlias,
+    },
+    /// The table of an enclosing `Recursive`, read by one of its arms.
+    RecursiveRef(String, TableAlias),
 }
 
 pub enum Values {
@@ -238,6 +243,7 @@ pub struct SelectQuery {
     pub group_by: Vec<GroupBy>,
     pub order: Vec<OrderBy>,
     pub limit: Limit,
+    pub offset: Offset,
 }
 
 fn push_variable_column(qb: &mut dyn QueryBuilder, vc: &VariableColumn) -> BuildQueryResult {
@@ -290,40 +296,22 @@ impl QueryFragment for ColumnOrExpression {
             }
             Value(ref v) => out.push_typed_value(v),
             TypeOf(ref c) => {
-                if out.dialect() == Dialect::DuckDb {
-                    out.push_sql("0");
-                    return Ok(());
-                }
                 out.push_sql("typeof(");
                 c.push_sql(out)?;
                 out.push_sql(")");
                 Ok(())
             }
             TypedKey(ref value, ref tag) => {
-                let duck = out.dialect() == Dialect::DuckDb;
-                out.push_sql(if duck { "(" } else { "" });
-                if !duck {
-                    if let Some(tag) = tag {
-                        out.push_identifier(tag)?;
-                        out.push_sql(" || ':' || ");
-                    }
-                    out.push_sql("quote(");
-                }
-                out.push_identifier(value)?;
-                if let (true, Some(tag)) = (duck, tag) {
-                    out.push_sql(", ");
+                if let Some(tag) = tag {
                     out.push_identifier(tag)?;
+                    out.push_sql(" || ':' || ");
                 }
+                out.push_sql("quote(");
+                out.push_identifier(value)?;
                 out.push_sql(")");
                 Ok(())
             }
-            NullableAggregate(ref e, ref t) | &Expression(ref e, ref t) => {
-                if out.dialect() == Dialect::DuckDb {
-                    push_duckdb_aggregate(out, e, *t)
-                } else {
-                    e.push_sql(out)
-                }
-            }
+            NullableAggregate(ref e, _) | &Expression(ref e, _) => e.push_sql(out),
         }
     }
 }
@@ -340,55 +328,6 @@ impl QueryFragment for Expression {
             }
         }
     }
-}
-
-/// An aggregate on DuckDB. Its argument names a projected column that holds a
-/// `v` (a UNION), which DuckDB's aggregates don't accept, so unwrap it to the
-/// member the result type implies (SQLite's aggregates work on its storage
-/// classes directly):
-/// - doubles, and `avg` of anything: long or double, as DOUBLE;
-/// - longs, instants, booleans, refs: the `i` member; strings, keywords: `s`;
-/// - `count`, and anything else: the value as is.
-///
-/// `count(DISTINCT(x))` (the projector's rewrite of `(count ?x)`) is `count`
-/// over a `DISTINCT` expression. That DISTINCT is typed as count's Long, so
-/// it must not be unwrapped: its `i` member is NULL for a double, a string or
-/// a keyword, which `count` skips (#392).
-fn push_duckdb_aggregate(
-    out: &mut dyn QueryBuilder,
-    e: &Expression,
-    t: ValueType,
-) -> BuildQueryResult {
-    let Expression::Unary { sql_op, ref arg } = e;
-    // The argument is an inner query's column (`"?x"`), whose type is the
-    // store's UNION; a constant is cast to it first.
-    let union = "UNION(i BIGINT, d DOUBLE, s VARCHAR, b BLOB)";
-    out.push_sql(sql_op);
-    out.push_sql("(");
-    let member = match (*sql_op, t) {
-        ("count" | "DISTINCT", _) => None,
-        ("avg", _) | (_, ValueType::Double) => Some("num"),
-        (_, ValueType::Long | ValueType::Instant | ValueType::Boolean | ValueType::Ref) => {
-            Some("i")
-        }
-        (_, ValueType::String | ValueType::Keyword) => Some("s"),
-        _ => None,
-    };
-    match member {
-        None => arg.push_sql(out)?,
-        Some("num") => {
-            out.push_sql("mentat_num(CAST(");
-            arg.push_sql(out)?;
-            out.push_sql(&format!(" AS {union}))"));
-        }
-        Some(m) => {
-            out.push_sql("union_extract(CAST(");
-            arg.push_sql(out)?;
-            out.push_sql(&format!(" AS {union}), '{m}')"));
-        }
-    }
-    out.push_sql(")");
-    Ok(())
 }
 
 impl QueryFragment for Projection {
@@ -432,78 +371,11 @@ impl QueryFragment for Constraint {
                 ref left,
                 ref right,
             } => {
-                // DuckDB stores `v` as a UNION, which orders within one member
-                // only. SQLite orders INTEGER and REAL together (5 < 9.5 < 10),
-                // and mentat's numeric predicates rely on it, so on DuckDB an
-                // ordering comparison against `v` goes through `mentat_num`.
-                //
-                // And a join of an entity/tx column (BIGINT) with `v` (a ref
-                // value) would cast `e` to the UNION, which DuckDB can't use as
-                // a join key early: it builds every other side first (q2 at
-                // 100k datoms: 12 ms). Compare against `v`'s integer member
-                // instead -- NULL for a non-integer value, so no match, as on
-                // SQLite.
-                let duck = out.dialect() == Dialect::DuckDb;
-                if duck && op.0 == "MATCH" {
-                    return fts::push_duckdb_match(out, left, right);
-                }
-                let numeric = duck && matches!(op.0, "<" | "<=" | ">" | ">=");
-                let int_join = duck
-                    && matches!(op.0, "=" | "<>")
-                    && (is_value_column(left) != is_value_column(right))
-                    && (is_integer_column(left) || is_integer_column(right));
-                // `v = <constant>`: compare the constant's own typed column
-                // (a plain column DuckDB filters in the scan).
-                let typed_eq = |c: &ColumnOrExpression| match c {
-                    ColumnOrExpression::Value(tv) => duck_member(tv),
-                    ColumnOrExpression::Entid(_) | ColumnOrExpression::Long(_) => Some("v_i"),
-                    _ => None,
-                };
-                let eq_member = if duck && matches!(op.0, "=" | "<>") {
-                    if is_value_column(left) {
-                        typed_eq(right)
-                    } else if is_value_column(right) {
-                        typed_eq(left)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                // A fulltext value joins its text (DuckDB's `fulltext_values`
-                // view keys each text by itself).
-                let fts_join =
-                    duck && op.0 == "=" && (is_fulltext_rowid(left) || is_fulltext_rowid(right));
-                let mode = if numeric {
-                    Comparand::Numeric
-                } else if fts_join {
-                    Comparand::Member("v_s")
-                } else if int_join {
-                    Comparand::Member("v_i")
-                } else if let Some(m) = eq_member {
-                    Comparand::Member(m)
-                } else {
-                    Comparand::AsIs
-                };
-                push_comparand(out, left, mode)?;
+                left.push_sql(out)?;
                 out.push_sql(" ");
                 op.push_sql(out)?;
                 out.push_sql(" ");
-                push_comparand(out, right, mode)?;
-                if fts_join {
-                    // And the same attribute, so DuckDB reads only its texts.
-                    if let (
-                        ColumnOrExpression::Column(QualifiedAlias(l, _)),
-                        ColumnOrExpression::Column(QualifiedAlias(r, _)),
-                    ) = (left, right)
-                    {
-                        out.push_sql(" AND ");
-                        out.push_identifier(l.as_str())?;
-                        out.push_sql(".a = ");
-                        out.push_identifier(r.as_str())?;
-                        out.push_sql(".a");
-                    }
-                }
+                right.push_sql(out)?;
                 Ok(())
             }
 
@@ -613,23 +485,6 @@ fn like_to_glob(pattern: &str) -> String {
     out
 }
 
-/// A string operand: on DuckDB, a `v` column is read through its VARCHAR copy `v_s` (NULL for
-/// non-strings), and any other column is cast to VARCHAR.
-fn push_string_operand(out: &mut dyn QueryBuilder, c: &ColumnOrExpression) -> BuildQueryResult {
-    if out.dialect() == Dialect::DuckDb {
-        if is_value_column(c) {
-            return push_comparand(out, c, Comparand::Member("v_s"));
-        }
-        if let ColumnOrExpression::Column(_) | ColumnOrExpression::ExistingColumn(_) = c {
-            out.push_sql("CAST(");
-            c.push_sql(out)?;
-            out.push_sql(" AS VARCHAR)");
-            return Ok(());
-        }
-    }
-    c.push_sql(out)
-}
-
 fn push_string_match(
     out: &mut dyn QueryBuilder,
     op: StringMatchOp,
@@ -638,26 +493,20 @@ fn push_string_match(
     pattern: &ColumnOrExpression,
 ) -> BuildQueryResult {
     use StringMatchOp::*;
-    let duck = out.dialect() == Dialect::DuckDb;
-    // A keyword is stored as `:ns/name`; match on `ns/name`, as pg_mentat does.
+    // A keyword is stored as `:ns/name`; match on `ns/name`.
     let push_value = |out: &mut dyn QueryBuilder| -> BuildQueryResult {
         if keyword {
             out.push_sql("substr(");
-            push_string_operand(out, value)?;
+            value.push_sql(out)?;
             out.push_sql(", 2)");
             Ok(())
         } else {
-            push_string_operand(out, value)
+            value.push_sql(out)
         }
     };
     // `pre value mid pattern post`.
-    let (pre, mid, post) = match (op, duck) {
-        (Like, true) => ("(", " LIKE ", " ESCAPE '\\')"),
-        (ILike, true) => ("(", " ILIKE ", " ESCAPE '\\')"),
-        (StartsWith, true) => ("starts_with(", ", ", ")"),
-        (EndsWith, true) => ("ends_with(", ", ", ")"),
-        (Includes, true) => ("contains(", ", ", ")"),
-        (Like, false) => {
+    let (pre, mid, post) = match op {
+        Like => {
             if let ColumnOrExpression::Value(TypedValue::String(p)) = pattern {
                 out.push_sql("(");
                 push_value(out)?;
@@ -671,10 +520,10 @@ fn push_string_match(
             ("(", " LIKE ", " ESCAPE '\\')")
         }
         // shortcut: SQLite's LIKE folds ASCII letters only (no Unicode case folding without
-        // ICU), so `ilike` on SQLite is ASCII-case-insensitive; PostgreSQL and DuckDB fold all
-        // of Unicode. Register a Unicode lower() if users need it.
-        (ILike, false) => ("(", " LIKE ", " ESCAPE '\\')"),
-        (StartsWith, false) => {
+        // ICU), so `ilike` on SQLite is ASCII-case-insensitive, where Datomic folds all of
+        // Unicode. Register a Unicode lower() if users need it.
+        ILike => ("(", " LIKE ", " ESCAPE '\\')"),
+        StartsWith => {
             out.push_sql("(substr(");
             push_value(out)?;
             out.push_sql(", 1, length(");
@@ -682,7 +531,7 @@ fn push_string_match(
             out.push_sql(")) = ");
             return push_then(out, pattern, ")");
         }
-        (EndsWith, false) => {
+        EndsWith => {
             // substr(v, -0) is all of v, so test the empty suffix separately.
             out.push_sql("(length(");
             pattern.push_sql(out)?;
@@ -693,12 +542,12 @@ fn push_string_match(
             out.push_sql(")) = ");
             return push_then(out, pattern, ")");
         }
-        (Includes, false) => ("(instr(", ", ", ") > 0)"),
+        Includes => ("(instr(", ", ", ") > 0)"),
     };
     out.push_sql(pre);
     push_value(out)?;
     out.push_sql(mid);
-    push_string_operand(out, pattern)?;
+    pattern.push_sql(out)?;
     out.push_sql(post);
     Ok(())
 }
@@ -707,91 +556,6 @@ fn push_then(out: &mut dyn QueryBuilder, c: &ColumnOrExpression, tail: &str) -> 
     c.push_sql(out)?;
     out.push_sql(tail);
     Ok(())
-}
-
-/// True if `c` is a `v` column (datoms, transactions, or fulltext).
-fn is_value_column(c: &ColumnOrExpression) -> bool {
-    match c {
-        ColumnOrExpression::Column(QualifiedAlias(_, col)) => matches!(
-            col,
-            Column::Fixed(DatomsColumn::Value) | Column::Transactions(TransactionsColumn::Value)
-        ),
-        _ => false,
-    }
-}
-
-fn is_fulltext_rowid(c: &ColumnOrExpression) -> bool {
-    matches!(
-        c,
-        ColumnOrExpression::Column(QualifiedAlias(_, Column::Fulltext(FulltextColumn::Rowid)))
-    )
-}
-
-/// True if `c` is one of the BIGINT columns: entity, attribute or tx.
-fn is_integer_column(c: &ColumnOrExpression) -> bool {
-    match c {
-        ColumnOrExpression::Column(QualifiedAlias(_, col)) => matches!(
-            col,
-            Column::Fixed(DatomsColumn::Entity | DatomsColumn::Attribute | DatomsColumn::Tx)
-                | Column::Transactions(
-                    TransactionsColumn::Entity
-                        | TransactionsColumn::Attribute
-                        | TransactionsColumn::Tx
-                )
-        ),
-        _ => false,
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Comparand {
-    AsIs,
-    /// `v` as a number (DuckDB ordering comparisons): its plain long or double
-    /// copy, as DOUBLE.
-    Numeric,
-    /// One of `v`'s plain typed copies (`v_i`, `v_d`, `v_s`; DuckDB).
-    Member(&'static str),
-}
-
-/// The DuckDB store's plain column holding a value of `tv`'s storage class,
-/// or None for blobs (uuid, bytes), which are compared on `v` itself.
-fn duck_member(tv: &TypedValue) -> Option<&'static str> {
-    use TypedValue::*;
-    match tv {
-        Ref(_) | Boolean(_) | Long(_) | Instant(_) => Some("v_i"),
-        Double(_) => Some("v_d"),
-        String(_) | Keyword(_) => Some("v_s"),
-        Uuid(_) | Bytes(_) => None,
-    }
-}
-
-fn push_comparand(
-    out: &mut dyn QueryBuilder,
-    c: &ColumnOrExpression,
-    mode: Comparand,
-) -> BuildQueryResult {
-    if let ColumnOrExpression::Column(QualifiedAlias(alias, _)) = c {
-        if is_value_column(c) {
-            match mode {
-                Comparand::Numeric => {
-                    out.push_sql("coalesce(");
-                    out.push_identifier(alias.as_str())?;
-                    out.push_sql(".v_i::DOUBLE, ");
-                    out.push_identifier(alias.as_str())?;
-                    out.push_sql(".v_d)");
-                    return Ok(());
-                }
-                Comparand::Member(m) => {
-                    out.push_identifier(alias.as_str())?;
-                    out.push_sql(".");
-                    out.push_sql(m);
-                    return Ok(());
-                }
-                Comparand::AsIs => {}
-            }
-        }
-    }
-    c.push_sql(out)
 }
 
 impl QueryFragment for JoinOp {
@@ -811,17 +575,6 @@ fn qualified_alias_push_sql(out: &mut dyn QueryBuilder, qa: &QualifiedAlias) -> 
 // We don't own SourceAlias or QueryFragment, so we can't implement the trait.
 fn source_alias_push_sql(out: &mut dyn QueryBuilder, sa: &SourceAlias) -> BuildQueryResult {
     let SourceAlias(table, alias) = sa;
-    if out.dialect() == Dialect::DuckDb && *table == DatomsTable::FulltextValues {
-        // A DuckDB store keeps fulltext values as plain strings in `datoms`:
-        // each distinct text is keyed by itself. Read from `datoms` here, not
-        // the store's `fulltext_values` view, so a store from before 1.18
-        // (an empty table of that name) matches too, even read-only.
-        out.push_sql(
-            "(SELECT DISTINCT a, v_s AS rowid, v_s AS text FROM datoms WHERE index_fulltext)",
-        );
-        out.push_sql(" AS ");
-        return out.push_identifier(alias.as_str());
-    }
     out.push_identifier(table.name())?;
     out.push_sql(" AS ");
     out.push_identifier(alias.as_str())
@@ -864,6 +617,33 @@ impl QueryFragment for TableOrSubquery {
                 subquery.push_sql(out)?;
                 out.push_sql(")");
                 Ok(())
+            }
+            Recursive {
+                ref name,
+                ref columns,
+                ref arms,
+                ref alias,
+            } => {
+                out.push_sql("(WITH RECURSIVE ");
+                out.push_identifier(name)?;
+                out.push_sql("(");
+                interpose!(column, columns, { out.push_identifier(column)? }, {
+                    out.push_sql(", ")
+                });
+                // UNION, not UNION ALL: a cycle stops adding rows.
+                out.push_sql(") AS (");
+                interpose!(arm, arms, { arm.push_sql(out)? }, {
+                    out.push_sql(" UNION ")
+                });
+                out.push_sql(") SELECT * FROM ");
+                out.push_identifier(name)?;
+                out.push_sql(") AS ");
+                out.push_identifier(alias.as_str())
+            }
+            RecursiveRef(ref name, ref alias) => {
+                out.push_identifier(name)?;
+                out.push_sql(" AS ");
+                out.push_identifier(alias.as_str())
             }
             Values(ref values, ref table_alias) => {
                 // XXX: does this work for Values::Unnamed?
@@ -1032,6 +812,23 @@ impl QueryFragment for SelectQuery {
             }
         }
 
+        let has_offset = match self.offset {
+            Offset::Unlimited | Offset::Fixed(0) => false,
+            Offset::Fixed(_) | Offset::Variable(_) => true,
+        };
+        if has_offset {
+            // SQLite only accepts OFFSET after a LIMIT; -1 means no limit there.
+            if self.limit == Limit::Unlimited {
+                out.push_sql(" LIMIT -1");
+            }
+            out.push_sql(" OFFSET ");
+            match self.offset {
+                Offset::Fixed(n) => out.push_sql(n.to_string().as_str()),
+                Offset::Variable(ref var) => self.push_variable_param(var, out)?,
+                Offset::Unlimited => unreachable!("checked above"),
+            }
+        }
+
         Ok(())
     }
 }
@@ -1042,7 +839,7 @@ impl SelectQuery {
         self.push_sql(&mut builder).map(|_| builder.finish())
     }
 
-    /// The SQL for `dialect`: SQLite's, or DuckDB's (`"..."` identifiers).
+    /// The SQL for `dialect`.
     pub fn to_sql_query_for(&self, dialect: Dialect) -> Result<SQLQuery, SQLError> {
         let mut builder = SQLiteQueryBuilder::new();
         builder.set_dialect(dialect);
@@ -1053,6 +850,7 @@ impl SelectQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mentat_query_algebrizer::{DatomsColumn, DatomsTable, FulltextColumn};
     use std::rc::Rc;
 
     fn build_query(c: &dyn QueryFragment) -> SQLQuery {
@@ -1200,7 +998,7 @@ mod tests {
         assert_eq!(
             vec![(
                 "$v0".to_string(),
-                Rc::new(rusqlite::types::Value::Text("needle".to_string()))
+                Rc::new(mentat_sql::SqlValue::Text("needle".to_string()))
             )],
             q.args
         );
@@ -1272,6 +1070,7 @@ mod tests {
             group_by: vec![],
             order: vec![],
             limit: Limit::Unlimited,
+            offset: Offset::Unlimited,
         };
 
         let SQLQuery { sql, args } = query.to_sql_query().unwrap();

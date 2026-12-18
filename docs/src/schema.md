@@ -1,27 +1,30 @@
 # Schema Reference
 
-In pg_mentat, schema is data. Attributes are defined by transacting schema entities with special built-in attributes. There is no DDL -- all schema changes are regular transactions.
+In mentat, schema is data. Attributes are defined by transacting schema entities with special built-in attributes. There is no DDL: all schema changes are regular transactions.
+
+The examples are CLI commands (`.t` transacts).
 
 ## Defining Attributes
 
 An attribute is defined by transacting a map with `:db/ident` and at minimum `:db/valueType` and `:db/cardinality`:
 
-```sql
-SELECT edn_t('[
+```
+.t [
   {:db/ident       :person/name
    :db/valueType   :db.type/string
    :db/cardinality :db.cardinality/one}
-]');
+]
 ```
 
 Multiple attributes can be defined in a single transaction:
 
-```sql
-SELECT edn_t('[
+```
+.t [
   {:db/ident       :person/name
    :db/valueType   :db.type/string
    :db/cardinality :db.cardinality/one
    :db/unique      :db.unique/identity
+   :db/index       true
    :db/doc         "A persons full name"}
 
   {:db/ident       :person/age
@@ -32,7 +35,8 @@ SELECT edn_t('[
   {:db/ident       :person/email
    :db/valueType   :db.type/string
    :db/cardinality :db.cardinality/many
-   :db/unique      :db.unique/value}
+   :db/unique      :db.unique/value
+   :db/index       true}
 
   {:db/ident       :person/friends
    :db/valueType   :db.type/ref
@@ -42,7 +46,7 @@ SELECT edn_t('[
    :db/valueType   :db.type/ref
    :db/cardinality :db.cardinality/many
    :db/isComponent true}
-]');
+]
 ```
 
 ## Schema Attributes
@@ -59,33 +63,35 @@ SELECT edn_t('[
 
 | Attribute | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `:db/unique` | ref | none | Uniqueness constraint |
+| `:db/unique` | ref | none | Uniqueness constraint; requires `:db/index true` |
 | `:db/index` | boolean | false | Whether to maintain an AVET index for this attribute |
-| `:db/fulltext` | boolean | false | Enable full-text search (BM25 scoring) |
-| `:db/isComponent` | boolean | false | Component semantics (cascade retract, auto-expand in pull) |
-| `:db/noHistory` | boolean | false | Do not retain history for this attribute |
+| `:db/fulltext` | boolean | false | Index string values for `(fulltext ...)` search (SQLite FTS4; not on the Turso store yet) |
+| `:db/isComponent` | boolean | false | Component semantics: `:db/retractEntity` also retracts the components |
+| `:db/noHistory` | boolean | false | Recorded in the schema, but not acted on: history is kept |
 | `:db/doc` | string | none | Documentation string |
 
 ## Value Types
 
-pg_mentat supports nine value types, each stored in a dedicated narrow table with native PostgreSQL types:
+mentat supports nine value types. All are stored in the one `datoms` table;
+`value_type_tag` records the type of each value, and `v` holds it in the
+SQLite storage class below:
 
-| Value Type | PostgreSQL Type | Storage Table | Description |
-|------------|----------------|---------------|-------------|
-| `:db.type/boolean` | `BOOLEAN` | `datoms_boolean_new` | true/false |
-| `:db.type/long` | `BIGINT` | `datoms_long_new` | 64-bit integer |
-| `:db.type/double` | `DOUBLE PRECISION` | `datoms_double_new` | IEEE 754 double |
-| `:db.type/string` | `TEXT` | `datoms_text_new` | UTF-8 text |
-| `:db.type/keyword` | `TEXT` | `datoms_keyword_new` | Namespaced keywords (stored as text) |
-| `:db.type/ref` | `BIGINT` | `datoms_ref_new` | Reference to another entity |
-| `:db.type/instant` | `TIMESTAMPTZ` | `datoms_instant_new` | Timestamp with timezone |
-| `:db.type/uuid` | `UUID` | `datoms_uuid_new` | 128-bit UUID |
-| `:db.type/bytes` | `BYTEA` | `datoms_bytes_new` | Binary data |
+| Value Type | Stored as | Description |
+|------------|-----------|-------------|
+| `:db.type/boolean` | integer 0/1 | true/false |
+| `:db.type/long` | integer | 64-bit integer |
+| `:db.type/double` | real | IEEE 754 double |
+| `:db.type/string` | text | UTF-8 text |
+| `:db.type/keyword` | text | Namespaced keyword |
+| `:db.type/ref` | integer | Reference to another entity (its entid) |
+| `:db.type/instant` | integer | Microseconds since the Unix epoch, UTC |
+| `:db.type/uuid` | blob | 128-bit UUID |
+| `:db.type/bytes` | blob | Binary data |
 
 ### Type Examples
 
-```sql
-SELECT edn_t('[
+```
+.t [
   ;; Boolean
   {:db/ident :user/active :db/valueType :db.type/boolean :db/cardinality :db.cardinality/one}
 
@@ -112,7 +118,7 @@ SELECT edn_t('[
 
   ;; Bytes
   {:db/ident :file/content :db/valueType :db.type/bytes :db/cardinality :db.cardinality/one}
-]');
+]
 ```
 
 ## Cardinality
@@ -121,23 +127,23 @@ SELECT edn_t('[
 
 The attribute holds at most one value per entity. Asserting a new value for an entity implicitly retracts the old value.
 
-```sql
--- Sets name to "Alice"
-SELECT edn_t('[[:db/add 10001 :person/name "Alice"]]');
--- Implicitly retracts "Alice", asserts "Alicia"
-SELECT edn_t('[[:db/add 10001 :person/name "Alicia"]]');
+```
+;; Sets name to "Alice"
+.t [[:db/add 65539 :person/name "Alice"]]
+;; Implicitly retracts "Alice", asserts "Alicia"
+.t [[:db/add 65539 :person/name "Alicia"]]
 ```
 
 ### `:db.cardinality/many`
 
 The attribute holds a set of values per entity. Asserting a value adds to the set; explicit retraction is required to remove values.
 
-```sql
-SELECT edn_t('[
-  [:db/add 10001 :person/email "alice@work.com"]
-  [:db/add 10001 :person/email "alice@home.com"]
-]');
--- Entity 10001 now has both emails
+```
+.t [
+  [:db/add 65539 :person/email "alice@work.com"]
+  [:db/add 65539 :person/email "alice@home.com"]
+]
+;; Entity 65539 now has both emails
 ```
 
 ## Uniqueness
@@ -146,41 +152,44 @@ SELECT edn_t('[
 
 No two entities can have the same value for this attribute. Attempting to assert a duplicate value raises an error.
 
-```sql
+```clojure
 {:db/ident :person/ssn
  :db/valueType :db.type/string
  :db/cardinality :db.cardinality/one
- :db/unique :db.unique/value}
+ :db/unique :db.unique/value
+ :db/index true}
 ```
 
 ### `:db.unique/identity`
 
 Same uniqueness guarantee as `:db.unique/value`, but additionally enables **upsert** semantics: if a transaction asserts a value that already exists, the existing entity is reused instead of creating a new one.
 
-```sql
+```clojure
 {:db/ident :person/email
  :db/valueType :db.type/string
  :db/cardinality :db.cardinality/one
- :db/unique :db.unique/identity}
+ :db/unique :db.unique/identity
+ :db/index true}
 ```
 
-```sql
--- Creates entity if email is new; updates existing entity if email exists
-SELECT edn_t('[
+```
+;; Creates entity if email is new; updates existing entity if email exists
+.t [
   {:person/email "alice@example.com"
    :person/name "Alice Updated"}
-]');
+]
 ```
 
 ## Component Attributes
 
 When `:db/isComponent` is true on a ref attribute:
 
-1. **Cascade retraction** -- retracting the parent entity also retracts all component children (recursively)
-2. **Pull auto-expansion** -- `[*]` pull patterns automatically expand component references
-3. **Ownership semantics** -- the referenced entity is logically "owned" by the referencing entity
+1. **Cascade retraction**: `:db/retractEntity` on the parent also retracts its components, recursively.
+2. **Ownership**: the referenced entity is logically owned by the referencing entity.
 
-```sql
+Pull does not expand components on its own: follow them with a map spec.
+
+```clojure
 {:db/ident :order/line-items
  :db/valueType :db.type/ref
  :db/cardinality :db.cardinality/many
@@ -189,20 +198,30 @@ When `:db/isComponent` is true on a ref attribute:
 
 ## Fulltext Attributes
 
-Attributes with `:db/fulltext true` support full-text search with BM25 relevance scoring:
+Attributes with `:db/fulltext true` are indexed for the `fulltext` where
+function. They need `:db/index true` too. The index is a SQLite FTS4 table, so
+the query syntax is FTS4's; scores are always 0 (no ranking). The Turso store
+refuses fulltext attributes until its own index is wired in.
 
-```sql
+```clojure
 {:db/ident :article/body
  :db/valueType :db.type/string
  :db/cardinality :db.cardinality/one
- :db/fulltext true}
+ :db/fulltext true
+ :db/index true}
+```
+
+```
+.q [:find ?e ?text :where [(fulltext $ :article/body "fox") [[?e ?text _ _]]]]
 ```
 
 ## No-History Attributes
 
-Attributes with `:db/noHistory true` do not retain historical values. Only the current assertion is kept; past values are not available via time-travel queries. Use this for high-churn data where history is not valuable (e.g., session tokens, ephemeral state).
+`:db/noHistory true` is accepted and recorded in the schema, but the
+transactor does not act on it yet: history is kept for these attributes like
+any other.
 
-```sql
+```clojure
 {:db/ident :user/last-seen
  :db/valueType :db.type/instant
  :db/cardinality :db.cardinality/one
@@ -213,12 +232,12 @@ Attributes with `:db/noHistory true` do not retain historical values. Only the c
 
 Existing attribute properties can be modified by transacting against the attribute's entity ID:
 
-```sql
--- Add an index to an existing attribute
-SELECT edn_t('[
+```
+;; Add an index to an existing attribute
+.t [
   {:db/id :person/age
    :db/index true}
-]');
+]
 ```
 
 **Restrictions:**
@@ -227,18 +246,14 @@ SELECT edn_t('[
 
 ## Inspecting Schema
 
-```sql
--- View the entire schema
-SELECT mentat_schema();
+`.schema` in the CLI prints every attribute. Schema is also data you can
+query:
 
--- Query schema as data
-SELECT edn_q(
-  '[:find ?ident ?type
-    :where
-    [?a :db/ident ?ident]
-    [?a :db/valueType ?type]]',
-  '{}'
-);
+```
+.q [:find ?ident ?type
+    :where [?a :db/ident ?ident]
+           [?a :db/valueType ?t]
+           [?t :db/ident ?type]]
 ```
 
 ## Namespacing Conventions
@@ -253,17 +268,20 @@ Namespaces are purely organizational -- they have no runtime semantics. Use them
 
 ## Built-in Attributes
 
-pg_mentat bootstraps these system attributes (entid < 100):
+mentat bootstraps these system attributes (in the `:db.part/db` partition):
 
 | Ident | Entid | Purpose |
 |-------|-------|---------|
-| `:db/ident` | 1 | Attribute naming |
-| `:db/valueType` | 2 | Type declaration |
-| `:db/cardinality` | 3 | One/many declaration |
-| `:db/unique` | 4 | Uniqueness constraint |
-| `:db/index` | 5 | Index hint |
-| `:db/fulltext` | 6 | Fulltext flag |
-| `:db/isComponent` | 7 | Component flag |
-| `:db/noHistory` | 8 | No-history flag |
-| `:db/doc` | 9 | Documentation |
-| `:db/txInstant` | 10 | Transaction timestamp |
+| `:db/ident` | 1 | Naming |
+| `:db/txInstant` | 3 | Transaction timestamp |
+| `:db/valueType` | 7 | Type declaration |
+| `:db/cardinality` | 8 | One/many declaration |
+| `:db/unique` | 9 | Uniqueness constraint |
+| `:db/isComponent` | 10 | Component flag |
+| `:db/index` | 11 | Index flag |
+| `:db/fulltext` | 12 | Fulltext flag |
+| `:db/noHistory` | 13 | No-history flag |
+| `:db/doc` | 37 | Documentation |
+
+User entities start at 65536 (`:db.part/user`) and transactions at
+268435456 (`:db.part/tx`).

@@ -1,12 +1,8 @@
 //! Per-thread cache of open `Store`s, keyed by canonical path.
 //!
-//! Shared verbatim by the SQLite and DuckDB extensions (the DuckDB crate
-//! includes this file with `#[path]`; both are cdylibs, so neither can depend
-//! on the other).
-//!
 //! Each host thread keeps its own stores, so calls never contend on a lock and
 //! threads run in parallel on their own connections. A global `Mutex` pool
-//! (stores checked out and returned) measured 1.4x slower at 8 and 24 DuckDB
+//! (stores checked out and returned) measured 1.4x slower at 8 and 24 host
 //! threads (135K vs 193K, 236K vs 329K `edn_pull`/s; equal at 1 thread).
 //! `MENTAT_STORE_CACHE` = stores kept per thread (default 16; 0 = open per
 //! call); least recently used are dropped first. A store is removed from the

@@ -1,5 +1,5 @@
 //! The JSON query options (`{"inputs": [...], "asOf": T, "since": T}`) live in
-//! `mentat_transaction::options`, shared with the DuckDB backend; re-exported
+//! `mentat_transaction::options`; re-exported
 //! here as `mentat::options_from_json`.
 
 pub use mentat_transaction::options::options_from_json;

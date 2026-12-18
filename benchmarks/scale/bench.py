@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
-"""benchmarks/scale helper: correctness checks, sqlite-ext/duckdb load+bench,
-pgbench log parsing, rep medians.
+"""benchmarks/scale helper: correctness checks, sqlite-ext load+bench, rep medians.
 
   bench.py check    BACKEND DATA TARGET [--post-write]   exit 1 on any wrong answer
   bench.py load     BACKEND DATA STORE                   bulk load through the extension
   bench.py run      BACKEND DATA STORE SCALE REPS CLIENTS,.. SCEN,.. MIN_S MAX_S MIN_N PROBE_S
   bench.py mixed    BACKEND DATA STORE SCALE REPS READERS SECS [SCENARIO=write_mixed]
-  bench.py pglog    SCEN SCALE N_DATOMS CLIENTS OP REP WALL_S LOGPREFIX...
-  bench.py pgwindows OUT_CSV READ_LOGPREFIX WRITE_LOGPREFIX
   bench.py medians  RAW_CSV OUT_CSV
 
-BACKEND is embedded | sqlite-ext | duckdb | duckdb-quack | pg. TARGET is the
-store file for all but pg (psql uses PG* env). EXT is the extension path
-($SQLITE_EXT / $DUCKDB_EXT). duckdb-quack sends the duckdb backend's SQL to a
-long-lived Quack server ($QUACK_URI, token $MENTAT_QUACK_TOKEN) that has the
-mentat extension loaded; the store path is opened by the server. The embedded backend shells out to
-$RUNNER (the mentat-scale binary) for checks.
+BACKEND is embedded | sqlite-ext. TARGET is the store file. sqlite-ext loads
+the extension at $SQLITE_EXT into Python's sqlite3. The embedded backend shells
+out to $RUNNER (the mentat-scale binary) for checks.
 """
 import glob
 import json
@@ -64,49 +58,23 @@ def email(u):
 # Backends: one query -> list of rows (python values). Same argument meaning
 # for every backend: users/issues are the generator's 0-based indexes.
 # --------------------------------------------------------------------------
-_DUCK = {}  # DuckDB database file -> this process's connection to it
-
-
 class Ext:
-    """sqlite-ext / duckdb / duckdb-quack: all take the store path first."""
+    """sqlite-ext: the mentat SQLite extension in Python's sqlite3. Every SQL
+    function takes the store path first."""
 
     def __init__(self, backend, store, meta):
+        if backend != "sqlite-ext":
+            raise SystemExit(f"unknown extension backend {backend}")
         self.backend, self.store, self.meta = backend, store, meta
         self.load = jload(store + ".load.json") if os.path.exists(store + ".load.json") else {}
         self.entids = None
-        if backend == "sqlite-ext":
-            import sqlite3
-            self.db = sqlite3.connect(":memory:", isolation_level=None)
-            self.db.enable_load_extension(True)
-            self.db.load_extension(os.environ["SQLITE_EXT"])
-        elif backend == "duckdb-quack":
-            import duckdb
-            self.db = duckdb.connect()
-            self.db.execute("LOAD quack")
-            self.uri, self.token = os.environ["QUACK_URI"], os.environ["MENTAT_QUACK_TOKEN"]
-        else:
-            import duckdb
-            # Since 1.11 the duckdb backend stores datoms IN the DuckDB database:
-            # open a persistent one (`DUCKDB_DB`, default <store>.duckdb) and use
-            # the store path as the store's name. Before 1.11 (or with
-            # DUCKDB_DB=:memory:) the path was a SQLite file the extension opened.
-            # One connection per database file per process: DuckDB locks the
-            # file, so a second connect() in this process would fail.
-            dbf = os.environ.get("DUCKDB_DB", store + ".duckdb")
-            if dbf not in _DUCK:
-                _DUCK[dbf] = duckdb.connect(dbf, config={"allow_unsigned_extensions": "true"})
-                _DUCK[dbf].load_extension(os.environ["DUCKDB_EXT"])
-            self.db = _DUCK[dbf].cursor()
+        import sqlite3
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self.db.enable_load_extension(True)
+        self.db.load_extension(os.environ["SQLITE_EXT"])
 
     def sql(self, sql, args):
-        """Run `sql` (? placeholders) here, or on the Quack server with the
-        arguments inlined as literals (quack_query takes SQL text)."""
-        if self.backend != "duckdb-quack":
-            return self.db.execute(sql, args)
-        lit = lambda v: str(v) if isinstance(v, int) else "'" + str(v).replace("'", "''") + "'"  # noqa: E731
-        inner = sql.replace("?", "{}").format(*map(lit, args))
-        return self.db.execute("SELECT * FROM quack_query(?, ?, token => ?, disable_ssl => true)",
-                               [self.uri, inner, self.token])
+        return self.db.execute(sql, args)
 
     def entid(self, idx):
         if self.entids is None:
@@ -122,35 +90,12 @@ class Ext:
 
     def q(self, query, opts):
         o = json.dumps(opts)
-        if self.backend in ("duckdb", "duckdb-quack"):
-            return [list(r) for r in self.sql(
-                "SELECT * FROM edn_q(?, ?, ?)", [self.store, query, o]).fetchall()]
         r = json.loads(self.sql("SELECT edn_q(?, ?, ?)", [self.store, query, o]).fetchone()[0])
         return r.get("results", r.get("result"))
 
     def pull(self, idx):
         s = self.sql("SELECT edn_pull(?, '[*]', ?)", [self.store, self.entid(idx)]).fetchone()[0]
         return json.loads(s)
-
-
-class Pg:
-    def __init__(self, meta):
-        self.meta = meta
-        self.load = {"t_mid": int(self.sql("SELECT value FROM bench.kv WHERE key='t_mid'")),
-                     "t_since": int(self.sql("SELECT value FROM bench.kv WHERE key='t_since'"))}
-
-    @staticmethod
-    def sql(s):
-        return subprocess.run(["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", s],
-                              check=True, capture_output=True, text=True).stdout.strip()
-
-    def q(self, query, opts):
-        s = "SELECT edn_q($q$" + query + "$q$, $j$" + json.dumps(opts) + "$j$::jsonb)::text"
-        r = json.loads(self.sql(s))
-        return r.get("results", r.get("result"))
-
-    def pull(self, idx):
-        return json.loads(self.sql(f"SELECT edn_pull('[*]', {self.meta['I0'] + idx})::text"))
 
 
 class Embedded:
@@ -207,16 +152,8 @@ def _one_fresh(a):
 def timed_one(backend, data, target, scen, arg, timeout):
     """one() in a fresh (spawned) process, killed after `timeout` s.
     Returns (rows, ms), or (None, ms) on timeout. The embedded and extension
-    calls cannot be cancelled from Python, and PG gets a statement_timeout."""
+    calls cannot be cancelled from Python."""
     t = time.perf_counter()
-    if backend == "pg":
-        os.environ["PGOPTIONS"] = os.environ.get("PGOPTIONS", "") + f" -c statement_timeout={int(timeout * 1000)}"
-        try:
-            return _one_fresh((backend, data, target, scen, arg)), (time.perf_counter() - t) * 1e3
-        except subprocess.CalledProcessError:
-            return None, (time.perf_counter() - t) * 1e3
-        finally:
-            os.environ["PGOPTIONS"] = os.environ["PGOPTIONS"].rsplit(" -c statement_timeout", 1)[0]
     pool = mp.get_context("spawn").Pool(1)
     try:
         r = pool.apply_async(_one_fresh, [(backend, data, target, scen, arg)]).get(timeout)
@@ -272,25 +209,11 @@ def check(b, meta, post_write, backend=None, data=None, target=None):
     users = [1, 2, meta["n_users"] - 1]
     r = one(b, "input_bindings", users)
     expect("input_bindings", sorted(x[1] for x in r) == sorted(f"User {u}" for u in users), r)
-    def limited(name, scen, arg=None):
-        """A backend's hard result-size limit (pg: a jsonb value <= 256 MB)
-        is a SKIP with a reason (the bench records the ceiling), not a FAIL."""
-        try:
-            return one(b, scen, arg)
-        except subprocess.CalledProcessError as e:
-            msg = (e.stderr or "").strip().splitlines()[-1:] or [str(e)]
-            if "exceeds the maximum" in msg[0] or "exceeds temp_file_limit" in msg[0]:
-                print(f"check {name}: SKIP (backend limit: {msg[0][:160]})")
-                return None
-            raise
-
     if not post_write:
-        r = limited("predicate_scan", "predicate_scan", 4)
-        if r is not None:
-            expect("predicate_scan", len(r) == t["open_p_ge"]["4"], (len(r), t["open_p_ge"]["4"]))
-        r = limited("since", "since")
-        if r is not None:
-            expect("since", len({x[0] for x in r}) == t["since_hist"], (len(r), t["since_hist"]))
+        r = one(b, "predicate_scan", 4)
+        expect("predicate_scan", len(r) == t["open_p_ge"]["4"], (len(r), t["open_p_ge"]["4"]))
+        r = one(b, "since")
+        expect("since", len({x[0] for x in r}) == t["since_hist"], (len(r), t["since_hist"]))
         for idx, (title, _s0, s1, prio) in list(t["titles"].items())[:4]:
             p = one(b, "pull", int(idx))
             ok = p.get(":issue/title") == title and p.get(":issue/state") == s1 and p.get(":issue/priority") == prio
@@ -299,8 +222,6 @@ def check(b, meta, post_write, backend=None, data=None, target=None):
 
 
 def mk(backend, data, target, meta):
-    if backend == "pg":
-        return Pg(meta)
     if backend == "embedded":
         return Embedded(target, data, meta)
     return Ext(backend, target, meta)
@@ -314,7 +235,7 @@ def ext_load(backend, data, store, max_s=float("inf")):
     Exits 3 after max_s seconds, leaving a ceiling record in STORE.load.json."""
     meta = jload(f"{data}/meta.json")
     per_tx = meta["batch"] * meta["n_datoms_initial"] / meta["n_issues"]
-    for suf in ("", "-wal", "-shm", ".entids", ".load.json", ".duckdb", ".duckdb.wal"):
+    for suf in ("", "-wal", "-shm", ".entids", ".load.json"):
         if os.path.exists(store + suf):
             os.remove(store + suf)
     b = Ext(backend, store, meta)
@@ -357,7 +278,7 @@ def ext_load(backend, data, store, max_s=float("inf")):
         entids.tofile(f)
     info = {"t_mid": t_mid, "t_since": t_since, "load_s": load_s, "initial_load_s": t_initial,
             "txs": txs, "n_datoms": meta["n_datoms"],
-            "store_bytes": sum(os.path.getsize(store + s) for s in ("", ".duckdb", ".duckdb.wal")
+            "store_bytes": sum(os.path.getsize(store + s) for s in ("", "-wal")
                                if os.path.exists(store + s))}
     json.dump(info, open(store + ".load.json", "w"))
     print(json.dumps(info))
@@ -498,52 +419,6 @@ def ext_mixed_once(backend, data, store, scale, rep, readers, secs, scen="write_
     print(row(scen, backend, scale, meta["n_datoms"], 1, "write", wl, ww, we, rep), flush=True)
 
 
-
-# --------------------------------------------------------------------------
-# pgbench per-transaction logs -> one CSV row
-# --------------------------------------------------------------------------
-def pglog(scen, scale, n_datoms, clients, op, rep, wall, prefixes):
-    lat, errors = [], 0
-    for pre in prefixes:
-        for f in glob.glob(pre + "*"):
-            for line in open(f):
-                p = line.split()
-                # client_id transaction_no time script_no time_epoch time_us [schedule_lag]
-                if len(p) >= 3:
-                    if p[2] == "failed" or p[2] == "skipped":
-                        errors += 1
-                    else:
-                        lat.append(int(p[2]) / 1e3)
-    if not lat and not errors:
-        print(f"pglog: no samples for {scen} {scale} c={clients} rep={rep}; row dropped", file=sys.stderr)
-        return
-    print(row(scen, "pg", scale, n_datoms, clients, op, lat, float(wall), errors, rep))
-
-
-def pgwindows(out, read_prefix, write_prefix):
-    """pgbench per-tx logs -> 10 s windows (same shape as the embedded runner's)."""
-    rows = []
-    for op, pre in (("read", read_prefix), ("write", write_prefix)):
-        by = {}
-        t0 = None
-        recs = []
-        for f in glob.glob(pre + "*"):
-            for line in open(f):
-                p = line.split()
-                if len(p) >= 6 and p[2] not in ("failed", "skipped"):
-                    recs.append((int(p[4]) + int(p[5]) / 1e6, int(p[2]) / 1e3))
-        if not recs:
-            continue
-        t0 = min(r[0] for r in recs)
-        for t, l in recs:
-            by.setdefault(int((t - t0) // 10), []).append(l)
-        for w in sorted(by):
-            l = sorted(by[w])
-            rows.append(f"{w * 10},{op},{len(l)},{pct(l, 50):.3f},{pct(l, 99):.3f},{len(l) / 10:.2f}")
-    with open(out, "w") as f:
-        f.write("t_s,op,count,p50_ms,p99_ms,throughput_ops_s\n" + "\n".join(rows) + "\n")
-
-
 def medians(raw, out):
     groups = {}
     for line in open(raw):
@@ -584,10 +459,6 @@ def main():
                 float(a[8]), float(a[9]), int(a[10]), float(a[11]))
     elif cmd == "mixed":
         ext_mixed(a[1], a[2], a[3], a[4], int(a[5]), int(a[6]), float(a[7]), *a[8:9])
-    elif cmd == "pglog":
-        pglog(a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8:])
-    elif cmd == "pgwindows":
-        pgwindows(a[1], a[2], a[3])
     elif cmd == "medians":
         medians(a[1], a[2])
     else:

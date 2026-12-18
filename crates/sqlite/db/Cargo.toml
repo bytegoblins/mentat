@@ -7,16 +7,16 @@ license = "Apache-2.0"
 repository = "https://codeberg.org/gregburd/mentat"
 
 [features]
-default = []
-sqlcipher = ["rusqlite/sqlcipher"]
+default = ["sqlite"]
+# The rusqlite (C SQLite) storage. Off for browser builds, which run on Turso.
+sqlite = ["dep:rusqlite", "dep:tabwriter", "mentat_sql/sqlite", "db_traits/sqlite"]
+sqlcipher = ["sqlite", "rusqlite/sqlcipher", "mentat_sql/sqlcipher"]
 
 [dependencies]
 indexmap = "~2.14"
 itertools = "~0.15"
 lazy_static = "~1.5"
 log = "~0.4"
-ordered-float = "5.3"
-time = "~0.3"
 petgraph = "~0.8"
 serde = { version = "~1.0", optional = true }
 serde_json = { version = "~1.0", optional = true }
@@ -25,6 +25,7 @@ serde_derive = { version = "~1.0", optional = true }
 [dependencies.rusqlite]
 version = "~0.43"
 features = ["limits", "bundled"]
+optional = true
 
 [dependencies.edn]
 package = "mentat_edn"
@@ -44,18 +45,23 @@ version = "=1.22.0"
 package = "mentat_db_traits"
 path = "../db-traits"
 version = "=1.22.0"
+default-features = false
 
 [dependencies.mentat_sql]
 path = "../sql"
 version = "=1.22.0"
 
 # TODO: This should be in dev-dependencies.
+default-features = false
+
+# Only the SQLite debug helpers (debug.rs) use it.
 [dependencies.tabwriter]
 version = "~1.4"
+optional = true
 
 [dev-dependencies]
 env_logger = "0.11"
-#tabwriter = "1.4"
+ordered-float = "5.3"
 
 [lints]
 workspace = true

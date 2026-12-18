@@ -1,227 +1,142 @@
 # Pull API
 
-The Pull API provides a declarative way to retrieve structured data from entities. Instead of writing Datalog queries, you specify a pattern describing which attributes to retrieve and how to navigate references.
+The Pull API retrieves structured data about entities. Instead of writing
+Datalog, you give a pattern that names the attributes to retrieve and the
+references to follow.
 
-## Basic Usage
+A pattern is used two ways:
 
-```sql
--- Pull specific attributes
-SELECT edn_pull('[:person/name :person/age]', 10001);
--- {"person/name": "Alice", "person/age": 30}
+- inside a query's find spec, `(pull ?e PATTERN)`, once per result row;
+- for one entity: `.pull PATTERN ENTID` in the CLI, or `edn_pull(db_path,
+  pattern, entity)` in the SQLite extension. (From Rust, put
+  `(pull ...)` in a query; `Pullable` pulls attribute entids, not patterns.)
 
--- Pull all attributes
-SELECT edn_pull('[*]', 10001);
--- {"db/id": 10001, "person/name": "Alice", "person/age": 30, "person/email": ["a@b.com"]}
+## Basic usage
+
+The examples use three people: Alice (65543) and Bob (65544) are friends, and
+both have Carol (65545) as their manager.
+
 ```
-
-## Pattern Syntax
-
-A pull pattern is an EDN vector containing attribute specs:
+.pull [:person/name :person/age] 65543
+```
 
 ```clojure
-[<attr-spec> ...]
+{:person/name "Alice" :person/age 30}
 ```
 
-Where each `<attr-spec>` can be:
+```
+.q [:find (pull ?e [:person/name :person/age]) . :where [?e :person/name "Alice"]]
+```
+
+gives the same map.
+
+## Pattern syntax
+
+A pull pattern is an EDN vector of attribute specs:
 
 | Form | Description |
 |------|-------------|
-| `:keyword` | Simple attribute |
-| `[*]` | Wildcard (all attributes) |
-| `{:ref-attr <sub-pattern>}` | Map spec (navigate ref) |
-| `{:ref-attr N}` | Bounded recursion (N levels deep) |
-| `{:ref-attr ...}` | Unbounded recursion (with cycle detection) |
-| `(:attr :as :alias)` | Rename in output |
-| `(default :attr value)` | Default for missing attribute |
-| `(limit :attr N)` | Limit cardinality-many results |
-| `:_ref-attr` | Reverse reference lookup |
+| `:ns/attr` | One attribute |
+| `*` | Every attribute of the entity |
+| `{:ns/ref [...]}` | Follow a ref attribute and pull the sub-pattern on each entity it reaches |
+| `:ns/_ref` | Reverse reference: the entities whose `:ns/ref` points here |
+| `:ns/attr :as :alias` | Name the attribute `:alias` in the result |
 
-## Attribute Selection
-
-### Simple Attributes
-
-```sql
-SELECT edn_pull('[:person/name :person/age :person/email]', 10001);
-```
-
-Returns only the specified attributes. Missing attributes are omitted from the result.
+Attributes the entity lacks are left out of the result.
 
 ### Wildcard
 
-```sql
-SELECT edn_pull('[*]', 10001);
+```
+.pull [*] 65543
 ```
 
-Returns all attributes for the entity, including `:db/id`. Reference attributes return entity IDs (not expanded).
-
-### Wildcard with Overrides
-
-Combine wildcard with specific navigation for refs:
-
-```sql
-SELECT edn_pull('[* {:person/friends [:person/name]}]', 10001);
+```clojure
+{:person/name "Alice" :person/age 30
+ :person/email ["a@example.com" "alice@example.com"]
+ :person/friends [65544] :person/manager 65545}
 ```
 
-## Reference Navigation
+Cardinality-many attributes are vectors. References are entids, not
+expanded, unless a map spec follows them. A wildcard can be combined with
+map specs:
 
-### Forward References (Map Specs)
-
-Navigate a reference attribute and pull sub-attributes from the referenced entity:
-
-```sql
-SELECT edn_pull(
-  '[{:person/friends [:person/name :person/age]}]',
-  10001
-);
--- {"person/friends": [{"person/name": "Bob", "person/age": 25}]}
+```
+.pull [* {:person/friends [:person/name]}] 65543
 ```
 
-Map specs can be nested arbitrarily deep:
-
-```sql
-SELECT edn_pull(
-  '[{:person/friends [:person/name {:person/friends [:person/name]}]}]',
-  10001
-);
+```clojure
+{:person/name "Alice" ... :person/friends [{:db/id 65544 :person/name "Bob"}] ...}
 ```
 
-### Reverse References
+### Following references
 
-Use the `_` prefix on a reference attribute to find entities that reference the target entity:
+A map spec pulls its sub-pattern on each referenced entity, and adds that
+entity's `:db/id`. Map specs nest:
 
-```sql
--- Find who has entity 10001 as a friend
-SELECT edn_pull('[:person/name :person/_friends]', 10001);
--- {"person/name": "Alice", "person/_friends": [{"db/id": 10002}]}
+```
+.pull [{:person/friends [:person/name {:person/friends [:person/name]}]}] 65543
 ```
 
-Reverse references can also use map specs:
-
-```sql
-SELECT edn_pull('[{:person/_friends [:person/name]}]', 10001);
+```clojure
+{:person/friends [{:db/id 65544 :person/name "Bob"
+                   :person/friends [{:db/id 65543 :person/name "Alice"}]}]}
 ```
 
-## Recursion
+### Reverse references
 
-### Unbounded Recursion
+Prefix the attribute's name with `_` to find the entities that point at this
+one:
 
-Use `...` to traverse a reference attribute to arbitrary depth. Cycle detection prevents infinite loops.
-
-```sql
-SELECT edn_pull(
-  '[:person/name {:person/manager ...}]',
-  10001
-);
--- Returns the full management chain up to the root
+```
+.pull [:person/name {:person/_manager [:person/name]}] 65545
 ```
 
-### Bounded Recursion
-
-Specify a maximum depth as an integer:
-
-```sql
-SELECT edn_pull(
-  '[:person/name {:person/friends 2}]',
-  10001
-);
--- Navigates friends-of-friends (2 levels) then stops
+```clojure
+{:person/name "Carol"
+ :person/_manager [{:db/id 65543 :person/name "Alice"}
+                   {:db/id 65544 :person/name "Bob"}]}
 ```
 
-### Cycle Detection
+Without a map spec, a reverse reference gives entids:
+`[:person/name :person/_friends]` on Alice is
+`{:person/name "Alice" :person/_friends [65544]}`.
 
-When traversing cyclic graphs (e.g., mutual friendships), pg_mentat tracks visited entity IDs and stops when a cycle is detected. Cyclic references appear as `{:db/id <id>}` without further expansion.
+### Renaming
 
-## Modifiers
-
-### Default Values
-
-Provide a fallback value when an attribute is missing:
-
-```sql
-SELECT edn_pull(
-  '[(default :person/nickname "N/A") :person/name]',
-  10001
-);
--- {"person/nickname": "N/A", "person/name": "Alice"}
+```
+.q [:find (pull ?e [:person/name :as :name]) . :where [?e :person/name "Alice"]]
 ```
 
-### Rename (`:as`)
-
-Rename an attribute in the output:
-
-```sql
-SELECT edn_pull(
-  '[(:person/name :as :name) (:person/age :as :years)]',
-  10001
-);
--- {"name": "Alice", "years": 30}
+```clojure
+{:name "Alice"}
 ```
 
-### Limit
+## Time travel
 
-Cap the number of values returned for cardinality-many attributes:
+Pull reads the same basis as the query it is in: inside an as-of or since
+query, `(pull ?e ...)` sees the database as of, or since, that transaction.
+See [Time Travel](time-travel.md).
 
-```sql
-SELECT edn_pull(
-  '[(limit :person/email 3)]',
-  10001
-);
--- Returns at most 3 email addresses
-```
+## Not supported
 
-## Component Auto-Expansion
+These parts of Datomic's pull syntax are not implemented, and are rejected as
+parse errors:
 
-Attributes marked with `:db/isComponent true` in the schema are automatically expanded (pulled recursively) without needing an explicit map spec:
+- recursion: `{:person/manager ...}` and `{:person/friends 2}`;
+- `(default :attr value)` and `(limit :attr n)`;
+- the list form of renaming, `(:attr :as :alias)`;
+- automatic expansion of `:db/isComponent` attributes (a component ref is
+  an entid unless a map spec follows it).
 
-```sql
--- If :order/line-items is a component attribute:
-SELECT edn_pull('[*]', 20001);
--- Line items are fully expanded, not just entity IDs
-```
+## Performance
 
-## Pull Many
-
-Pull the same pattern for multiple entities:
-
-```sql
-SELECT mentat_pull_many(
-  '[:person/name :person/age]',
-  ARRAY[10001, 10002, 10003]
-);
--- [{"person/name":"Alice","person/age":30}, {"person/name":"Bob","person/age":25}, ...]
-```
-
-Entities that do not exist return empty maps `{}` in their position.
-
-## Pull in Queries
-
-While pg_mentat does not currently support pull expressions directly inside `:find` clauses (as Datomic does), you can compose queries and pulls:
-
-```sql
--- First, find entity IDs
-WITH people AS (
-  SELECT jsonb_array_elements(
-    (SELECT edn_q('[:find [?e ...] :where [?e :person/age ?a] [(> ?a 21)]]', '{}'))->'results'
-  )::bigint AS eid
-)
--- Then pull full details
-SELECT edn_pull('[:person/name :person/age :person/email]', eid)
-FROM people;
-```
-
-## Performance Considerations
-
-- **Wildcard** queries scan all nine type tables for the entity -- use specific attributes when you know what you need.
-- **Deep recursion** can generate many SPI calls. Use bounded recursion in production.
-- **Pull many** is more efficient than calling `edn_pull` in a loop because it batches schema lookups.
-- The pull implementation uses the schema cache, so the first call after a schema change may be slightly slower.
-- **Reverse references on a historical basis (embedded SQLite and DuckDB).**
-  On the current basis and under `since`, a reverse lookup (`:ns/_ref`) uses
-  the value index on `datoms` (since 1.18.0; before, it searched every datom
-  of the attribute). As of T it reads the transaction log, whose index is
-  ordered by attribute then entity, so each pulled entity's lookup searches
-  every log row of that ref attribute: about 10 ms per entity for a
-  200,000-row attribute on SQLite. A covering `(a, v, e, tx, added)` index
-  on the log would make it 0.1 ms, but would add about 26 bytes per ref log
-  row (12% on a measured store), so mentat does not create one. pg_mentat
-  indexes the log by value (`idx_datoms_ref_new_vaet`) and is not affected.
+- A wildcard reads every datom of the entity; name the attributes you need
+  when you know them.
+- A reverse lookup (`:ns/_ref`) on the current basis, or under `since`,
+  uses the value index on `datoms`. As of a past transaction it reads the
+  transaction log, whose index is ordered by attribute then entity, so each
+  pulled entity's lookup searches every log row of that ref attribute: about
+  10 ms per entity for a 200,000-row attribute. A covering
+  `(a, v, e, tx, added)` index on the log would make it 0.1 ms, but would add
+  about 26 bytes per ref log row (12% on a measured store), so mentat does
+  not create one.

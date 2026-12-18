@@ -3,10 +3,8 @@
 //!
 //! Each function takes a `&mut mino_rs::Interpreter` that already has the store
 //! prims installed (via [`crate::install`]) over some backend. The `mentat`
-//! crate and `pg_mentat` each build such an interpreter over their real
-//! storage and call these; `crates/script/tests/model.rs` runs them against an
-//! in-memory fake. One suite, three backends — so the two real backends stop
-//! drifting.
+//! crate builds such an interpreter over its real storage and calls these;
+//! `crates/script/tests/model.rs` runs them against an in-memory fake.
 //!
 //! This module is compiled into the library (not gated) so downstream test
 //! crates can depend on it without a dev-dependency dance; it pulls in nothing

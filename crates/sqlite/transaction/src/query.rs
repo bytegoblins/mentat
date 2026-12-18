@@ -8,8 +8,11 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#[cfg(feature = "sqlite")]
 use rusqlite;
+#[cfg(feature = "sqlite")]
 use rusqlite::params_from_iter;
+#[cfg(feature = "sqlite")]
 use rusqlite::types::ToSql;
 
 use std::rc::Rc;
@@ -37,7 +40,9 @@ use mentat_query_projector::translate::{query_to_select, ProjectedSelect};
 
 use mentat_sql::{SQLQuery, SqlConn, SqlValue};
 
-use mentat_query_projector::{RusqliteRows, VecRows};
+#[cfg(feature = "sqlite")]
+use mentat_query_projector::RusqliteRows;
+use mentat_query_projector::VecRows;
 
 pub use mentat_query_algebrizer::Known;
 
@@ -50,8 +55,10 @@ pub use mentat_query_projector::{
 use public_traits::errors::{MentatError, Result};
 
 pub type QueryExecutionResult = Result<QueryOutput>;
+#[cfg(feature = "sqlite")]
 pub type PreparedResult<'sqlite> = Result<PreparedQuery<'sqlite>>;
 
+#[cfg(feature = "sqlite")]
 pub enum PreparedQuery<'sqlite> {
     Empty {
         find_spec: Rc<FindSpec>,
@@ -63,11 +70,12 @@ pub enum PreparedQuery<'sqlite> {
         statement: rusqlite::Statement<'sqlite>,
         schema: Schema,
         connection: &'sqlite rusqlite::Connection,
-        args: Vec<(String, Rc<rusqlite::types::Value>)>,
+        args: Vec<(String, Rc<SqlValue>)>,
         projector: Box<dyn Projector>,
     },
 }
 
+#[cfg(feature = "sqlite")]
 impl<'sqlite> PreparedQuery<'sqlite> {
     pub fn run<T>(&mut self, _inputs: T) -> QueryExecutionResult
     where
@@ -162,6 +170,7 @@ where
     Ok(algebrized)
 }
 
+#[cfg(feature = "sqlite")]
 fn fetch_values(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -205,6 +214,7 @@ fn lookup_attribute(schema: &Schema, attribute: &Keyword) -> Result<KnownEntid> 
 /// If no value is present for that entity, `None` is returned.
 /// If `attribute` isn't an attribute, `None` is returned.
 #[allow(clippy::extra_unused_lifetimes)]
+#[cfg(feature = "sqlite")]
 pub fn lookup_value<'schema, 'cache, E, A>(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -230,6 +240,7 @@ where
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub fn lookup_values<E, A>(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -260,6 +271,7 @@ where
 /// If the attribute is multi-valued, an arbitrary value is returned.
 /// If no value is present for that entity, `None` is returned.
 /// If `attribute` doesn't name an attribute, an error is returned.
+#[cfg(feature = "sqlite")]
 pub fn lookup_value_for_attribute<E>(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -273,6 +285,7 @@ where
     lookup_value(sqlite, known, entity.into(), attribute)
 }
 
+#[cfg(feature = "sqlite")]
 pub fn lookup_values_for_attribute<E>(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -286,26 +299,28 @@ where
     lookup_values(sqlite, known, entity.into(), attribute)
 }
 
+#[cfg(feature = "sqlite")]
 fn run_statement<'sqlite, 'stmt, 'bound>(
     statement: &'stmt mut rusqlite::Statement<'sqlite>,
-    bindings: &'bound [(String, Rc<rusqlite::types::Value>)],
+    bindings: &'bound [(String, Rc<SqlValue>)],
 ) -> Result<rusqlite::Rows<'stmt>> {
     let rows = if bindings.is_empty() {
         statement.query(rusqlite::params![])?
     } else {
-        let params: Vec<&dyn ToSql> = bindings
+        let params: Vec<mentat_sql::Param> = bindings
             .iter()
-            .map(|(_, v)| v.as_ref() as &dyn ToSql)
+            .map(|(_, v)| mentat_sql::Param(v.as_ref()))
             .collect();
-        statement.query(params_from_iter(params.iter()))?
+        statement.query(params_from_iter(params.iter().map(|p| p as &dyn ToSql)))?
     };
     Ok(rows)
 }
 
+#[cfg(feature = "sqlite")]
 fn run_sql_query<T, F>(
     sqlite: &rusqlite::Connection,
     sql: &str,
-    bindings: &[(String, Rc<rusqlite::types::Value>)],
+    bindings: &[(String, Rc<SqlValue>)],
     mut mapper: F,
 ) -> Result<Vec<T>>
 where
@@ -328,6 +343,7 @@ where
     algebrize_query(known, parsed, inputs)
 }
 
+#[cfg(feature = "sqlite")]
 fn run_algebrized_query(
     known: Known,
     sqlite: &rusqlite::Connection,
@@ -362,7 +378,7 @@ fn run_algebrized_query(
 
 /// `run_algebrized_query` for any engine behind the storage seam: the SQL is
 /// built for `conn.dialect()`, run with named parameters, and the rows are
-/// projected exactly as on SQLite. The DuckDB extension queries through this.
+/// projected exactly as on SQLite.
 pub fn run_algebrized_query_on(
     known: Known,
     conn: &dyn SqlConn,
@@ -388,7 +404,7 @@ pub fn run_algebrized_query_on(
             let SQLQuery { sql, args } = query.to_sql_query_for(conn.dialect())?;
             let params: Vec<(&str, SqlValue)> = args
                 .iter()
-                .map(|(name, v)| (name.as_str(), mentat_sql::from_rusqlite(v.as_ref().clone())))
+                .map(|(name, v)| (name.as_str(), v.as_ref().clone()))
                 .collect();
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             conn.query_named(&sql, &params, &mut |row| {
@@ -437,6 +453,7 @@ where
 /// instances.
 /// The caller is responsible for ensuring that the SQLite connection has an open transaction if
 /// isolation is required.
+#[cfg(feature = "sqlite")]
 pub fn q_once<T>(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -452,6 +469,7 @@ where
 
 /// `q_once`, also returning the attributes the query filtered by value
 /// (`ConjoiningClauses::value_filtered_attributes`), for index advice.
+#[cfg(feature = "sqlite")]
 pub fn q_once_value_filtered<T>(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -470,6 +488,7 @@ where
 /// reconstructs the state at transaction `T`, `since T` sees the current
 /// datoms transacted after `T`. This is the SQLite engine's historical-`q`
 /// entry point.
+#[cfg(feature = "sqlite")]
 pub fn q_once_temporal<T>(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -498,6 +517,7 @@ where
 }
 
 /// Just like `q_once`, but doesn't use any cached values.
+#[cfg(feature = "sqlite")]
 pub fn q_uncached<T>(
     sqlite: &rusqlite::Connection,
     schema: &Schema,
@@ -513,6 +533,7 @@ where
     run_algebrized_query(known, sqlite, algebrized)
 }
 
+#[cfg(feature = "sqlite")]
 pub fn q_prepare<'sqlite, 'schema, 'cache, 'query, T>(
     sqlite: &'sqlite rusqlite::Connection,
     known: Known<'schema, 'cache>,
@@ -558,6 +579,7 @@ where
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub fn q_explain<T>(
     sqlite: &rusqlite::Connection,
     known: Known,
@@ -571,6 +593,7 @@ where
 }
 
 /// `q_explain` for a query run against a historical basis (`as-of`/`since`).
+#[cfg(feature = "sqlite")]
 pub fn q_explain_temporal<T>(
     sqlite: &rusqlite::Connection,
     known: Known,

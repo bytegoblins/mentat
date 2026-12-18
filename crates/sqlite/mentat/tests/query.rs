@@ -2083,9 +2083,8 @@ fn test_named_rule_expansion() {
 }
 
 // Rule head variables bound to non-ref values, and rule invocations sharing
-// a variable (the pg_mentat rule cases fixed in 1.18.0): the inlined rule
-// gives the same rows as the hand-inlined query. pg_mentat's
-// rule_value_tests use these as its expected values.
+// a variable (rule cases fixed in 1.18.0): the inlined rule gives the same rows
+// as the hand-inlined query.
 #[test]
 fn test_rule_values_and_shared_variables() {
     let mut store = Store::open("").expect("opened");
@@ -2150,18 +2149,18 @@ fn test_rule_values_and_shared_variables() {
     );
 }
 
-// A recursive rule must produce a clear error (not a panic), pending WITH
-// RECURSIVE support in the SQL IR.
+// Recursive rules compile to WITH RECURSIVE (more in tests/recursive_rules.rs).
+// Here the attribute doesn't exist, so the answer is empty, not an error.
 #[test]
-fn test_recursive_rule_errors_cleanly() {
+fn test_recursive_rule_on_unknown_attribute() {
     let mut store = Store::open("").expect("opened");
     let q = r#"[:find ?a ?d
                 :where (ancestor ?a ?d)
                 :rules [[(ancestor ?a ?d) [?a :fam/parent ?d]]
                         [(ancestor ?a ?d) [?a :fam/parent ?x] (ancestor ?x ?d)]]]"#;
     let res = store.begin_read().expect("read").q_once(q, None);
-    // Multi-clause (and recursive) => rejected, but as an error, not a panic.
-    assert!(res.is_err(), "recursive/multi-clause rule should error");
+    let results = res.expect("recursive rules are supported").results;
+    assert!(results.is_empty(), "{:?}", results);
 }
 
 // A plain (non-namespaced) keyword in a pattern's value place is a keyword

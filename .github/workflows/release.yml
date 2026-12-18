@@ -1,8 +1,8 @@
 # .github/workflows/release.yml
 #
 # Build and publish release artifacts when a version tag (v*) is pushed.
-# Produces per-PG-version tarballs containing the compiled extension
-# (.so, .control, .sql) and attaches them to a GitHub Release.
+# Produces tarballs of the CLI and the SQLite loadable extension
+# and attaches them to a GitHub Release.
 
 name: release
 
@@ -17,11 +17,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  PGRX_VERSION: "0.19.4"
   RUST_TOOLCHAIN: "1.96.0"
 
 jobs:
-  # The mirror will replay v0.14.0 and pg_mentat's old v1.2.1..v1.6.1 tags to
+  # The mirror will replay v0.14.0 and the old pg_mentat v1.2.1..v1.6.1 tags to
   # GitHub; each would otherwise start a release build. Gate: only tags
   # >= v1.7.0 (the first merged-repo release) proceed.
   gate:
@@ -47,159 +46,17 @@ jobs:
           fi
           echo "${TAG} >= ${MIN}: proceeding."
       - uses: actions/checkout@v4
-      # Every place a release version lives must say the tag's version: the
-      # Cargo workspace (which the Nix flake's cargoVersion reads), the
-      # pg_mentat control file (the flake's extVersion and CREATE EXTENSION),
-      # pg_mentat's Cargo.toml and META.json (PGXN). A half-bumped release
-      # fails here, before anything is built or published.
-      - name: Check every version matches the tag
+      # The Cargo workspace version (which the Nix flake's cargoVersion reads)
+      # must say the tag's version. A half-bumped release fails here, before
+      # anything is built or published.
+      - name: Check the version matches the tag
         run: |
           set -eu
           VER="${GITHUB_REF_NAME#v}"
           ws=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          ctl=$(sed -n "s/^default_version = '\(.*\)'/\1/p" crates/pg/pg_mentat/pg_mentat.control)
-          pgc=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/pg/pg_mentat/Cargo.toml | head -1)
-          meta=$(python3 -c "import json; print(json.load(open('META.json'))['version'])")
-          bad=0
-          for pair in "Cargo.toml:$ws" "pg_mentat.control:$ctl" "pg_mentat/Cargo.toml:$pgc" "META.json:$meta"; do
-            v="${pair#*:}"
-            echo "${pair%%:*} = $v"
-            [ "$v" = "$VER" ] || { echo "::error::${pair%%:*} is $v, tag is $VER"; bad=1; }
-          done
-          exit $bad
+          echo "Cargo.toml = $ws"
+          [ "$ws" = "$VER" ] || { echo "::error::Cargo.toml is $ws, tag is $VER"; exit 1; }
 
-  build:
-    name: Build pg${{ matrix.pg_version }}
-    needs: gate
-    runs-on: ubuntu-latest
-    # Build on Debian 12 (glibc 2.36), not the runner's Ubuntu 24.04 (glibc
-    # 2.39). Linking on a 2.39 host made the 1.16.0 .so require GLIBC_2.38/2.39
-    # (Rust std's pidfd_spawnp, and an inline sscanf from PostgreSQL's
-    # xlog_internal.h that glibc 2.38+ redirects to __isoc23_sscanf), so it would
-    # not load on Debian 12, Ubuntu 22.04 or RHEL 9. Built here it needs 2.34;
-    # the "glibc floor" step enforces that.
-    container: debian:bookworm
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        pg_version: [15, 16, 17, 18, 19]
-
-    steps:
-      - name: Install build tools (container)
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git curl ca-certificates gnupg lsb-release \
-              build-essential pkg-config libclang-dev clang binutils
-
-      - uses: actions/checkout@v4
-
-      - name: Install PostgreSQL ${{ matrix.pg_version }}
-        run: |
-          # Debian's own repos carry one PG major; add PGDG so pg15..pg19 are
-          # all installable from its main component.
-          install -d /usr/share/postgresql-common/pgdg
-          curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-            --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
-            > /etc/apt/sources.list.d/pgdg.list
-          apt-get update
-          apt-get install -y --no-install-recommends \
-              postgresql-${{ matrix.pg_version }} \
-              postgresql-server-dev-${{ matrix.pg_version }} \
-              postgresql-client-${{ matrix.pg_version }} \
-              libpq-dev
-          # pgrx 0.19.4 compiles the CVE-2026-6460 composite-datum check in only
-          # when the headers have it: refuse to package against older ones.
-          grep -q HeapTupleHeaderIsVersionedDatum \
-            "$(/usr/lib/postgresql/${{ matrix.pg_version }}/bin/pg_config --includedir-server)/access/htup_details.h" \
-            || { echo "::error::PG${{ matrix.pg_version }} headers predate the CVE-2026-6460 fix"; exit 1; }
-
-      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          # rust-toolchain.toml lists these; installing them here keeps cargo
-          # from adding them mid-build (a rustup race there failed v1.10.1's
-          # DuckDB build: "detected conflict: bin/cargo-fmt").
-          components: rustfmt, clippy
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: release-pg${{ matrix.pg_version }}-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: release-pg${{ matrix.pg_version }}-${{ runner.os }}-
-
-      - name: Install cargo-pgrx ${{ env.PGRX_VERSION }}
-        run: cargo install --locked cargo-pgrx --version "${PGRX_VERSION}"
-
-      - name: pgrx init (system PG${{ matrix.pg_version }})
-        run: |
-          cargo pgrx init --pg${{ matrix.pg_version }} \
-            $(command -v /usr/lib/postgresql/${{ matrix.pg_version }}/bin/pg_config || which pg_config)
-
-      - name: cargo pgrx package
-        working-directory: crates/pg/pg_mentat
-        run: |
-          cargo pgrx package --no-default-features \
-            --features pg${{ matrix.pg_version }} \
-            --pg-config /usr/lib/postgresql/${{ matrix.pg_version }}/bin/pg_config
-
-      - name: Create release tarball
-        run: |
-          # cargo pgrx package writes to the WORKSPACE target dir, which is at
-          # the repo root (target/), not pg_mentat/target/, even though the
-          # package command runs with working-directory: pg_mentat.
-          STAGING="pg_mentat-pg${{ matrix.pg_version }}"
-          mkdir -p "${STAGING}"
-
-          # Copy the compiled extension files from the pgrx package output.
-          find target -name "pg_mentat.so" -path "*release*" -exec cp {} "${STAGING}/" \;
-          find target -name "pg_mentat--*.sql" -exec cp {} "${STAGING}/" \; 2>/dev/null || true
-          find target -name "pg_mentat.control" -exec cp {} "${STAGING}/" \; 2>/dev/null || true
-
-          # Fall back to the source control file if the packaged one wasn't found.
-          if [ ! -f "${STAGING}/pg_mentat.control" ]; then
-            cp crates/pg/pg_mentat/pg_mentat.control "${STAGING}/"
-          fi
-
-          # The control file is trusted (superuser = true + trusted = true, #331);
-          # fail if a packaged one lost that.
-          grep -q '^trusted = true' "${STAGING}/pg_mentat.control" \
-            || { echo "ERROR: packaged pg_mentat.control is not trusted" >&2; exit 1; }
-
-          # Fail loud if the shared library is missing (empty tarball is useless).
-          if [ ! -f "${STAGING}/pg_mentat.so" ]; then
-            echo "ERROR: pg_mentat.so not found under target/ after packaging" >&2
-            find target -name 'pg_mentat.so' 2>/dev/null || true
-            exit 1
-          fi
-
-          # glibc floor: the .so must load on glibc 2.34 (RHEL 9, Ubuntu 22.04,
-          # Debian 12, Amazon Linux 2023), as releases up to 1.15.0 did.
-          MAXG=$(objdump -T "${STAGING}/pg_mentat.so" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -V | tail -1)
-          echo "pg_mentat.so needs ${MAXG}"
-          if [ "$(printf '%s\nGLIBC_2.34\n' "${MAXG}" | sort -V | tail -1)" != "GLIBC_2.34" ]; then
-            echo "ERROR: pg_mentat.so requires ${MAXG} (> GLIBC_2.34)" >&2
-            objdump -T "${STAGING}/pg_mentat.so" | grep -E 'GLIBC_2\.(3[5-9]|[4-9][0-9])' >&2 || true
-            exit 1
-          fi
-
-          tar czf "pg_mentat-pg${{ matrix.pg_version }}.tar.gz" "${STAGING}"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: pg_mentat-pg${{ matrix.pg_version }}
-          path: pg_mentat-pg${{ matrix.pg_version }}.tar.gz
-          retention-days: 5
-
-  # Build the embedded SQLite CLI (crates/sqlite/cli) as a plain Linux binary,
-  # attached to the release alongside the per-PG extension tarballs.
   build-cli:
     name: Build mentat-cli (Linux x86_64)
     needs: gate
@@ -220,7 +77,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           # rust-toolchain.toml lists these; installing them here keeps cargo
           # from adding them mid-build (a rustup race there failed v1.10.1's
-          # DuckDB build: "detected conflict: bin/cargo-fmt").
+          # release build: "detected conflict: bin/cargo-fmt").
           components: rustfmt, clippy
 
       - name: Cache cargo
@@ -270,7 +127,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           # rust-toolchain.toml lists these; installing them here keeps cargo
           # from adding them mid-build (a rustup race there failed v1.10.1's
-          # DuckDB build: "detected conflict: bin/cargo-fmt").
+          # release build: "detected conflict: bin/cargo-fmt").
           components: rustfmt, clippy
       - name: Build + smoke test
         run: |
@@ -288,61 +145,9 @@ jobs:
           path: mentat-sqlite-ext-linux-x86_64.tar.gz
           retention-days: 5
 
-  # DuckDB loadable extension (crates/duckdb) -> mentat.duckdb_extension
-  # (unsigned; the signed build comes from the DuckDB Community Extensions
-  # registry once the descriptor PR is merged).
-  # Stable C API (floor v1.5.6): the one binary is tested in DuckDB v1.5.6
-  # and v2.0.0 (d54cbbe3) before it ships (crates/duckdb/README.md "Pinned
-  # versions"). The asset keeps its old name; v1.5.6 is the floor now.
-  build-duckdb-ext:
-    name: Build DuckDB extension (Linux x86_64, DuckDB v1.5.6 and v2.0)
-    needs: gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev unzip python3 python3-venv cmake ninja-build
-      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          # rust-toolchain.toml lists these; installing them here keeps cargo
-          # from adding them mid-build (a rustup race there failed v1.10.1's
-          # DuckDB build: "detected conflict: bin/cargo-fmt").
-          components: rustfmt, clippy
-      - name: Cache the DuckDB CLIs
-        uses: actions/cache@v4
-        with:
-          path: duckdb-cli
-          key: duckdb-cli-v1.5.6-d54cbbe3df-${{ runner.os }}
-      - name: DuckDB CLIs (v1.5.6 + v2.0.0 @d54cbbe3)
-        run: scripts/duckdb-clis.sh "$GITHUB_WORKSPACE/duckdb-cli"
-      - name: Build (release) + test in DuckDB v1.5.6 and v2.0
-        working-directory: crates/duckdb
-        run: |
-          make configure
-          make release
-          EXT=build/release/mentat.duckdb_extension CLIS="$GITHUB_WORKSPACE/duckdb-cli" bash test/cross-version.sh
-      - name: Package
-        run: |
-          STAGING="mentat-duckdb-v1.5.6-linux_amd64"
-          mkdir -p "${STAGING}"
-          cp crates/duckdb/build/release/mentat.duckdb_extension crates/duckdb/README.md "${STAGING}/"
-          tar czf "${STAGING}.tar.gz" "${STAGING}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mentat-duckdb-v1.5.6-linux_amd64
-          path: mentat-duckdb-v1.5.6-linux_amd64.tar.gz
-          retention-days: 5
-
   release:
     name: Create GitHub Release
-    needs: [build, build-cli, build-sqlite-ext, build-duckdb-ext]
+    needs: [build-cli, build-sqlite-ext]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -366,126 +171,3 @@ jobs:
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # ------------------------------------------------------------------------
-  # Registry publishing (see docs/registry-publishing.md).
-  # ------------------------------------------------------------------------
-
-  # PGXN: fully automated. Bundles the repo per META.json and uploads to the
-  # PGXN Manager. One-time setup: create + get a PGXN account approved and add
-  # the PGXN_USERNAME / PGXN_PASSWORD repo secrets. If the secrets are absent
-  # (e.g. before the account exists) the job no-ops instead of failing.
-  pgxn-release:
-    name: Publish to PGXN
-    needs: [gate, release]
-    runs-on: ubuntu-latest
-    container: pgxn/pgxn-tools
-    steps:
-      - name: Skip if PGXN secrets are not configured
-        id: check
-        env:
-          PGXN_USERNAME: ${{ secrets.PGXN_USERNAME }}
-          PGXN_PASSWORD: ${{ secrets.PGXN_PASSWORD }}
-        run: |
-          if [ -z "${PGXN_USERNAME}" ] || [ -z "${PGXN_PASSWORD}" ]; then
-            echo "::notice::PGXN_USERNAME/PGXN_PASSWORD not set; skipping PGXN release."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@v4
-        if: steps.check.outputs.skip != 'true'
-        with:
-          submodules: false
-      - name: Verify META.json version matches the tag
-        if: steps.check.outputs.skip != 'true'
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          MJSON_VER="$(perl -MJSON::PP -E 'say decode_json(join q{}, <>)->{version}' META.json)"
-          if [ "$MJSON_VER" != "$VER" ]; then
-            echo "ERROR: META.json version ($MJSON_VER) != tag ($VER). Bump META.json." >&2
-            exit 1
-          fi
-      - name: Bundle
-        if: steps.check.outputs.skip != 'true'
-        run: pgxn-bundle
-      - name: Release on PGXN
-        if: steps.check.outputs.skip != 'true'
-        env:
-          PGXN_USERNAME: ${{ secrets.PGXN_USERNAME }}
-          PGXN_PASSWORD: ${{ secrets.PGXN_PASSWORD }}
-        run: pgxn-release
-
-  # DuckDB Community Extensions: opens/updates a PR to
-  # duckdb/community-extensions bumping extensions/mentat/description.yml to
-  # this tag's version + commit SHA. The upstream merge is a human gate; the
-  # FIRST submission is done by hand (add the descriptor there once). One-time
-  # setup: a maintainer fork gburd/community-extensions and a COMMUNITY_EXT_PAT
-  # secret (repo + pull-requests scope). No-ops if the PAT is absent.
-  duckdb-registry-pr:
-    name: PR to duckdb/community-extensions
-    needs: [gate, release]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Skip if the community-extensions PAT is not configured
-        id: check
-        env:
-          COMMUNITY_EXT_PAT: ${{ secrets.COMMUNITY_EXT_PAT }}
-        run: |
-          if [ -z "${COMMUNITY_EXT_PAT}" ]; then
-            echo "::notice::COMMUNITY_EXT_PAT not set; skipping DuckDB registry PR."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@v4
-        if: steps.check.outputs.skip != 'true'
-        with:
-          path: mentat
-      - name: Check out the maintainer's fork of community-extensions
-        if: steps.check.outputs.skip != 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: gburd/community-extensions
-          token: ${{ secrets.COMMUNITY_EXT_PAT }}
-          path: community-extensions
-      - name: Update the mentat descriptor to this tag
-        if: steps.check.outputs.skip != 'true'
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          SHA="${GITHUB_SHA}"
-          mkdir -p community-extensions/extensions/mentat
-          sed -e "s/^  version:.*/  version: ${VER}/" \
-              -e "s/^  ref:.*/  ref: ${SHA}/" \
-              mentat/crates/duckdb/community-extensions/description.yml \
-              > community-extensions/extensions/mentat/description.yml
-      - name: Open/update the upstream PR
-        if: steps.check.outputs.skip != 'true'
-        uses: peter-evans/create-pull-request@v6
-        with:
-          token: ${{ secrets.COMMUNITY_EXT_PAT }}
-          path: community-extensions
-          push-to-fork: gburd/community-extensions
-          branch: mentat-${{ github.ref_name }}
-          commit-message: "mentat ${{ github.ref_name }}"
-          title: "Update mentat to ${{ github.ref_name }}"
-          body: |
-            Automated descriptor bump for mentat ${{ github.ref_name }}
-            (commit ${{ github.sha }}). Stable C API, floor DuckDB v1.5.6;
-            the same binary is tested in DuckDB v1.5.6 and v2.0.0 (d54cbbe3).
-
-  # Queue a postgresql.org news article for moderation (never auto-published;
-  # see ci/announce.sh). Patch releases are skipped by the script unless their
-  # changes carry a "### Security" section.
-  announce:
-    name: Announce to PostgreSQL news/announce
-    needs: [gate, pgxn-release]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Announce to PostgreSQL news/announce
-        env:
-          PGORG_USER: ${{ secrets.PGORG_USER }}
-          PGORG_PASSWORD: ${{ secrets.PGORG_PASSWORD }}
-          PGORG_ORG_ID: ${{ secrets.PGORG_ORG_ID }}
-          PGORG_EMAIL_ID: ${{ secrets.PGORG_EMAIL_ID }}
-          PGORG_TAGS: ${{ secrets.PGORG_TAGS }}
-        # Without the PGORG_* secrets the script prints the draft for the
-        # maintainer to paste in by hand, and exits 0.
-        run: bash ci/announce.sh "${GITHUB_REF_NAME#v}"

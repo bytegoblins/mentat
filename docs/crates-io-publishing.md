@@ -1,9 +1,9 @@
 # Publishing the embedded crates to crates.io
 
-The 22 crates of the SQLite engine are published to crates.io. `pg_mentat`,
-`mentatd`, the SQLite/DuckDB loadable extensions, `mentat_ffi` and the
-benchmark runner are **not** published (`publish = false`); they ship via PGXN
-and the DuckDB Community registry instead.
+The 22 crates of the SQLite engine are published to crates.io. The SQLite
+loadable extension, `mentat_ffi`, the Turso and wasm crates and the benchmark
+runner are **not** published (`publish = false`); the extension and the CLI
+ship as GitHub Release tarballs.
 
 ## Package names vs library names
 
@@ -35,7 +35,7 @@ mentatdb = "1.12"   # the crate is still imported as `mentat`
 ## Per-release publish
 
 1. Confirm the tag's tree is checked out and the version is bumped everywhere
-   (the release.yml gate checks Cargo.toml / pg_mentat.control / META.json).
+   (the release.yml gate checks Cargo.toml).
 2. Credentials live in `~/.cargo/credentials.toml`. On this host `CARGO_HOME`
    is set to the repo's `.cargo/` (which has **no** credentials), so publish
    with it unset and the token passed explicitly:

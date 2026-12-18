@@ -1,11 +1,8 @@
 # mentat documentation
 
-This directory is an [mdBook](https://rust-lang.github.io/mdBook/). It documents
-both storage backends of the merged repository:
-
-- the **`pg_mentat` PostgreSQL extension** (getting started, Datalog, pull API,
-  time travel, the cookbook, SQL/GUC reference, deployment), and
-- the **embedded (SQLite) `mentat`** store (`src/embedded/`).
+This directory is an [mdBook](https://rust-lang.github.io/mdBook/) for the
+embedded mentat store: getting started, architecture, the Datalog language,
+the pull API, time travel, schema and scripting.
 
 Build it:
 
@@ -14,6 +11,8 @@ mdbook build docs      # output in docs/book/
 mdbook serve docs      # live preview
 ```
 
-Preserved alongside the book (not part of it): `superpowers/` (merge plans),
-`RESUME-CHECKPOINT.md`, `mino-integration-plan.md`, `pg_mentat-port-inventory.md`,
-and `CONTRIBUTING.md`.
+Kept alongside the book (not part of it): design notes and plans
+(`design/`, `superpowers/`, `*-plan.md`, `turso-backend.md`,
+`datalog-planner.md`), benchmark write-ups (`benchmarks/`),
+`RESUME-CHECKPOINT.md`, `crates-io-publishing.md` and `CONTRIBUTING.md`. Some of these describe the PostgreSQL and DuckDB backends,
+which were removed in December 2026; they are history.

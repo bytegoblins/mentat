@@ -8,6 +8,9 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+// Without rusqlite (browser builds) the SQLite-only helpers' imports go unused.
+#![cfg_attr(not(feature = "sqlite"), allow(unused_imports, dead_code))]
+
 /// Return early with an error, converting via `From`. Replaces `failure::bail!`.
 macro_rules! bail {
     ($e:expr) => {
@@ -15,6 +18,7 @@ macro_rules! bail {
     };
 }
 
+#[cfg(feature = "sqlite")]
 extern crate rusqlite;
 
 extern crate core_traits;
@@ -51,6 +55,7 @@ use mentat_core::{HasSchema, Schema, TxReport, ValueRc};
 
 use mentat_query_pull::{pull_attributes_for_entities, pull_attributes_for_entity};
 
+#[cfg(feature = "sqlite")]
 use mentat_db::{
     transact, transact_terms, InProgressObserverTransactWatcher, PartitionMap, TransactWatcher,
     TransactableValue, TxObservationService,
@@ -58,6 +63,7 @@ use mentat_db::{
 
 use mentat_db::internal_types::TermWithTempIds;
 
+#[cfg(feature = "sqlite")]
 use mentat_db::cache::{InProgressCacheTransactWatcher, InProgressSQLiteAttributeCache};
 
 pub mod entity_builder;
@@ -65,10 +71,12 @@ pub mod metadata;
 pub mod options;
 pub mod query;
 
+#[cfg(feature = "sqlite")]
 pub use crate::entity_builder::{InProgressBuilder, TermBuilder};
 
 pub use crate::metadata::Metadata;
 
+#[cfg(feature = "sqlite")]
 use crate::query::{
     lookup_value_for_attribute, lookup_values_for_attribute, q_explain, q_once, q_prepare,
     q_uncached, Known, PreparedResult, QueryExplanation, QueryInputs, QueryOutput,
@@ -91,6 +99,7 @@ pub enum CacheAction {
 /// Call `commit` to commit your changes, or `rollback` to discard them.
 /// A transaction is held open until you do so.
 /// Your changes will be implicitly dropped along with this struct.
+#[cfg(feature = "sqlite")]
 pub struct InProgress<'a, 'c> {
     pub transaction: rusqlite::Transaction<'c>,
     pub mutex: &'a Mutex<Metadata>,
@@ -105,10 +114,12 @@ pub struct InProgress<'a, 'c> {
 
 /// Represents an in-progress set of reads to the store. Just like `InProgress`,
 /// which is read-write, but only allows for reads.
+#[cfg(feature = "sqlite")]
 pub struct InProgressRead<'a, 'c> {
     pub in_progress: InProgress<'a, 'c>,
 }
 
+#[cfg(feature = "sqlite")]
 pub trait Queryable {
     fn q_explain<T>(&self, query: &str, inputs: T) -> Result<QueryExplanation>
     where
@@ -149,6 +160,7 @@ pub trait Pullable {
         A: IntoIterator<Item = Entid>;
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> InProgress<'a, 'c> {
     pub fn builder(self) -> InProgressBuilder<'a, 'c> {
         InProgressBuilder::new(self)
@@ -231,8 +243,8 @@ impl<'a, 'c> InProgress<'a, 'c> {
     }
 
     /// Speculatively apply an EDN transaction and return its `TxReport` WITHOUT
-    /// persisting any changes -- the equivalent of Datomic's `d/with` and
-    /// pg_mentat's `mentat.with`. Runs the transaction through the exact same
+    /// persisting any changes -- the equivalent of Datomic's `d/with`.
+    /// Runs the transaction through the exact same
     /// code path as a real transact (so tempid resolution, constraint checking
     /// and cardinality handling are identical), inside a SAVEPOINT, then rolls
     /// back both the SQLite writes and the in-memory `partition_map`/`schema`
@@ -409,12 +421,14 @@ impl<'a, 'c> InProgress<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> InProgressRead<'a, 'c> {
     pub fn last_tx_id(&self) -> Entid {
         self.in_progress.last_tx_id()
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> Queryable for InProgressRead<'a, 'c> {
     fn q_once<T>(&self, query: &str, inputs: T) -> Result<QueryOutput>
     where
@@ -462,6 +476,7 @@ impl<'a, 'c> Queryable for InProgressRead<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> Pullable for InProgressRead<'a, 'c> {
     fn pull_attributes_for_entities<E, A>(
         &self,
@@ -485,6 +500,7 @@ impl<'a, 'c> Pullable for InProgressRead<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> Queryable for InProgress<'a, 'c> {
     fn q_once<T>(&self, query: &str, inputs: T) -> Result<QueryOutput>
     where
@@ -539,6 +555,7 @@ impl<'a, 'c> Queryable for InProgress<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> Pullable for InProgress<'a, 'c> {
     fn pull_attributes_for_entities<E, A>(
         &self,
@@ -572,6 +589,7 @@ impl<'a, 'c> Pullable for InProgress<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> HasSchema for InProgressRead<'a, 'c> {
     fn entid_for_type(&self, t: ValueType) -> Option<KnownEntid> {
         self.in_progress.entid_for_type(t)
@@ -617,6 +635,7 @@ impl<'a, 'c> HasSchema for InProgressRead<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'c> HasSchema for InProgress<'a, 'c> {
     fn entid_for_type(&self, t: ValueType) -> Option<KnownEntid> {
         self.schema.entid_for_type(t)
@@ -662,12 +681,14 @@ impl<'a, 'c> HasSchema for InProgress<'a, 'c> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 struct InProgressTransactWatcher<'a, 'o> {
     cache_watcher: InProgressCacheTransactWatcher<'a>,
     observer_watcher: &'o mut InProgressObserverTransactWatcher,
     tx_id: Option<Entid>,
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'o> InProgressTransactWatcher<'a, 'o> {
     fn new(
         observer_watcher: &'o mut InProgressObserverTransactWatcher,
@@ -681,6 +702,7 @@ impl<'a, 'o> InProgressTransactWatcher<'a, 'o> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl<'a, 'o> TransactWatcher for InProgressTransactWatcher<'a, 'o> {
     fn datom(&mut self, op: OpType, e: Entid, a: Entid, v: &TypedValue) {
         self.cache_watcher.datom(op, e, a, v);

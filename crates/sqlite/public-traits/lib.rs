@@ -8,6 +8,10 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+// Without rusqlite (browser builds) the SQLite-only helpers' imports go unused.
+#![cfg_attr(not(feature = "sqlite"), allow(unused_imports, dead_code))]
+
+#[cfg(feature = "sqlite")]
 extern crate rusqlite;
 
 extern crate core_traits;

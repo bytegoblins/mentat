@@ -5,17 +5,16 @@ pure-Rust Clojure-dialect interpreter, and exposes a `mentat.store/*` primitive
 surface for scripting transactions and queries in a single evaluated program.
 Upstream mino is archived; this project maintains the interpreter from here on.
 
-The same surface is available on both backends:
+It is available three ways:
 
-- **Embedded** — `mentat::ScriptInterpreter` (in the `mentat` crate) runs mino
-  scripts against SQLite-backed `Store`s.
-- **PostgreSQL** — the SQL function `edn_eval(TEXT)` runs a script against the
-  current database. It is behind the optional `script` cargo feature (off by
-  default). `mentat_eval(TEXT)` is its deprecated pre-1.9.0 name.
-  `(mentat.store/open)` and `(mentat.store/open "default")` open the default
-  store; `(mentat.store/open "acme")` opens the named store `acme` (one made
-  with `create_store`), and every read and write through that conn goes to
-  `acme`. An unknown name is `:db.error/store-not-found`.
+- **Rust**: `mentat::ScriptInterpreter`, behind the `mentat` crate's `mino`
+  feature, runs scripts against `Store`s.
+- **CLI**: `.eval SCRIPT`, in a CLI built with `--features mino`;
+  `(mentat.store/open)` opens the CLI's current store.
+- **SQL**: the SQLite extension's `edn_eval(db_path, script)`, on by default;
+  `(mentat.store/open)` opens the store at `db_path`.
+
+The Turso store and the browser build have no scripting yet.
 
 ## The Datomic-style model
 
@@ -49,8 +48,7 @@ Datomic's split between a mutable connection and immutable database values:
 | `mentat.store/datoms` | read | raw datoms for a db value |
 | `mentat.store/entities` | read | entities matching a pattern |
 
-The embedded layer also registers `mentat.store/q-once`; the PostgreSQL layer
-registers `mentat.store/q-once` as an alias of `q`.
+`mentat.store/q-once` is an alias of `q`.
 
 ### Example
 
@@ -68,72 +66,51 @@ registers `mentat.store/q-once` as an alias of `q`.
 From SQL:
 
 ```sql
-SELECT edn_eval($$
+SELECT edn_eval('/tmp/people.mentat', '
   (let [conn (mentat.store/open)]
     (mentat.store/transact conn [{:person/name "Bob"}])
     (mentat.store/q (mentat.store/db conn)
-                    '[:find ?name :where [?e :person/name ?name]]))
-$$);
+                    (quote [:find ?name :where [?e :person/name ?name]])))');
 ```
 
+(`(quote ...)` rather than `'...`, which would end the SQL string.)
 `edn_eval` returns the result as EDN text (`pr-str`). A mino exception
-surfaces as a clean PostgreSQL `ERROR` carrying the mino message.
+becomes a SQLite error carrying the mino message.
 
-### Temporal reads across backends
+### Temporal reads
 
-The PostgreSQL query engine accepts `as-of`/`since` temporal inputs, so
-arbitrary Datalog `mentat.store/q` runs faithfully against a historical basis:
-an as-of/since db value forwards its bound into the query inputs.
+`q`, `pull`, `entity`, `read`, `entities` and `datoms` honor `as-of` and
+`since` db values. `pull` on an as-of T db returns the values as of T,
+including inside nested map specs and in a find-pull
+(`[:find (pull ?e [...]) ...]`).
 
-The embedded (SQLite) and DuckDB backends run the same temporal Datalog, so
-`q`, `pull`, `entity`, `read`, `entities` and `datoms` honor `as-of`/`since` on
-every backend. `pull` on an as-of T db returns the values as of T, including
-inside nested map specs and in a find-pull (`[:find (pull ?e [...]) ...]`).
-Before 1.18.0 the embedded backend refused `pull` and `entities` on a historical
-db, and pg and DuckDB returned current values.
+## Transaction functions
 
-## Security — `edn_eval`
+With the `mino` feature, an entity can carry a `:db/fn` attribute: mino source
+for a transaction function. Invoking it in tx-data (`[:my/fn arg ...]`)
+replaces the call with the tx-data the function returns. Calls may nest up to
+`MENTAT_TXFN_MAX_DEPTH` deep (default 16). A transaction function cannot
+transact on its own; it returns tx-data, which joins the invoking transaction.
 
-`edn_eval` is **callable by every role by design**. The extension issues no
-`REVOKE`, so PostgreSQL's default grants `EXECUTE` to `PUBLIC`. That makes the
-sandbox the entire defense, so it is built to hold against a hostile caller, not
-just a careless one.
+## Security: `edn_eval`
 
-- **Sandboxed — no host access.** The interpreter is built with
-  `mino_rs::Interpreter::sandboxed()`: the language, regex, bignum, atoms, and
-  the in-memory `mentat.store/*` surface are present, but every host-filesystem
-  primitive (`slurp`, `spit`, `rm-rf`, `mkdir-p`, `file-exists?`) and the
-  file-backed store are absent — unbound, not merely refused. A script cannot
-  reach the server's filesystem.
-- **Resource-limited.** Three GUCs bound every call. All are `PGC_SUSET`: a
-  superuser (or `ALTER SYSTEM`) sets them, and an ordinary role cannot raise
-  them for its own session.
+The SQLite extension runs scripts it receives as SQL, so the interpreter is
+built to hold against a hostile script:
 
-  | GUC | Default |
-  |---|---|
-  | `mentat.script_max_steps` | 10,000,000 |
-  | `mentat.script_max_heap_bytes` | 64 MiB |
-  | `mentat.script_max_depth` | 2,000 |
+- **Sandboxed: no host access.** The interpreter is built with
+  `mino_rs::Interpreter::sandboxed()`: the language, regex, bignum, atoms,
+  and the `mentat.store/*` surface are present, but every host-filesystem
+  primitive (`slurp`, `spit`, `rm-rf`, `mkdir-p`, `file-exists?`) is absent:
+  unbound, not merely refused. A script can read and write mentat stores, and
+  nothing else on disk.
+- **Resource-limited.** Fixed limits of 10,000,000 steps, 64 MiB heap and a
+  depth of 1,000. They guard against a runaway loop (`(loop [] (recur))`), a
+  single step that allocates without bound (`(range 1e11)`), and deep non-tail
+  recursion that would overflow the stack. Exceeding one throws an
+  `:eval/limit` error.
 
-  These guard, respectively, against a runaway loop (`(loop [] (recur))`), a
-  single step that allocates unboundedly (`(range 1e11)`), and deep non-tail
-  recursion that would otherwise overflow the stack and crash the backend.
-  Exceeding any of them throws an `:eval/limit` error. `statement_timeout` still
-  applies on top, via an interrupt check hook that also wires in
-  `pg_cancel_backend()` and `stack_is_too_deep()`.
-- **No privilege gain.** A script runs through SPI as the calling role, so it
-  reaches only the stores that role can already query with
-  `edn_q`/`edn_t` or `q`/`t`: opening a named store the role has no `USAGE`
-  on (schema `mentat_<name>`) fails with a permission error. It must **not**
-  be made `SECURITY DEFINER` — that would turn it into a privilege escalation.
-- **Transaction functions reach one store.** A `:db/fn` runs its author's
-  code with the privileges of the role that invokes it, so on PostgreSQL it
-  reads only the store it runs on (the store being transacted):
-  `(mentat.store/open)` and `(mentat.store/open "<that store>")` open it, and
-  any other name is `:db.error/txfn-store-scope`. It can't transact or call
-  `with` (`:db.error/txfn-transact`): it returns tx-data, which joins the
-  invoking transaction. An `edn_eval` script runs the caller's own code, so it
-  may open every store the caller can reach.
+The functions are registered `SQLITE_DIRECTONLY`, so a database schema you
+don't control cannot call them from a view or trigger.
 
-The embedded `ScriptInterpreter` uses the same sandboxed interpreter with
+The embedded `ScriptInterpreter` uses the same sandboxed interpreter, with
 step/heap/depth limits set by the host.

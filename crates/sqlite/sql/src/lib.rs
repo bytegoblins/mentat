@@ -9,6 +9,7 @@
 // specific language governing permissions and limitations under the License.
 
 extern crate ordered_float;
+#[cfg(feature = "sqlite")]
 extern crate rusqlite;
 
 extern crate core_traits;
@@ -27,7 +28,9 @@ use sql_traits::errors::{BuildQueryResult, SQLError};
 
 use mentat_core::{ToMicros, ValueRc};
 
+#[cfg(feature = "sqlite")]
 mod conn;
+#[cfg(feature = "sqlite")]
 pub use conn::{from_rusqlite, sql_error, sqlite, to_rusqlite, Param, RusqliteRow, SqliteConn};
 pub use sql_traits::conn::{Dialect, SqlConn, SqlConnExt, SqlError, SqlRow, SqlValue};
 
@@ -38,15 +41,15 @@ pub use sql_traits::conn::{Dialect, SqlConn, SqlConnExt, SqlError, SqlRow, SqlVa
 pub struct SQLQuery {
     pub sql: String,
 
-    /// These will eventually perhaps be rusqlite `ToSql` instances.
-    pub args: Vec<(String, Rc<rusqlite::types::Value>)>,
+    /// Named arguments (`$v0`…), in name order.
+    pub args: Vec<(String, Rc<SqlValue>)>,
 }
 
 /// Gratefully based on Diesel's QueryBuilder trait:
 /// https://github.com/diesel-rs/diesel/blob/4885f61b8205f7f3c2cfa03837ed6714831abe6b/diesel/src/query_builder/mod.rs#L56
 pub trait QueryBuilder {
     /// The SQL dialect being generated. SQLite unless the builder was told
-    /// otherwise; fragments branch on it only where DuckDB differs.
+    /// otherwise.
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
@@ -87,13 +90,13 @@ pub struct SQLiteQueryBuilder {
     arg_prefix: String,
     arg_counter: i64,
 
-    // We can't just use an InternSet on the rusqlite::types::Value instances, because that
+    // We can't just use an InternSet on the SqlValue instances, because that
     // includes f64, so it's not Hash or Eq.
     // Instead, we track the byte and String arguments separately, mapping them to their argument name,
     // in order to dedupe. We'll add these to the regular argument vector later.
     byte_args: HashMap<Vec<u8>, String>, // From value to argument name.
     string_args: HashMap<ValueRc<String>, String>, // From value to argument name.
-    args: Vec<(String, Rc<rusqlite::types::Value>)>, // (arg, value).
+    args: Vec<(String, Rc<SqlValue>)>,   // (arg, value).
 
     dialect: Option<Dialect>,
 }
@@ -128,7 +131,7 @@ impl SQLiteQueryBuilder {
         arg
     }
 
-    fn push_static_arg(&mut self, val: Rc<rusqlite::types::Value>) {
+    fn push_static_arg(&mut self, val: Rc<SqlValue>) {
         // TODO: intern these, too.
         let arg = self.next_argument_name();
         self.push_named_arg(arg.as_str());
@@ -150,13 +153,6 @@ impl QueryBuilder for SQLiteQueryBuilder {
     }
 
     fn push_identifier(&mut self, identifier: &str) -> BuildQueryResult {
-        if self.dialect() == Dialect::DuckDb {
-            // DuckDB rejects backticks; standard double quotes.
-            self.push_sql("\"");
-            self.push_sql(&identifier.replace('"', "\"\""));
-            self.push_sql("\"");
-            return Ok(());
-        }
         self.push_sql("`");
         self.push_sql(&identifier.replace("`", "``"));
         self.push_sql("`");
@@ -192,7 +188,7 @@ impl QueryBuilder for SQLiteQueryBuilder {
                 }
             }
             // These are both `Rc`. Unfortunately, we can't use that fact when
-            // turning these into rusqlite Values.
+            // turning these into values.
             // However, we can check to see whether there's an existing var that matches…
             String(ref s) => {
                 if let Some(arg) = self.string_args.get(s).cloned() {
@@ -205,7 +201,7 @@ impl QueryBuilder for SQLiteQueryBuilder {
             }
             Keyword(ref s) => {
                 // TODO: intern.
-                let v = Rc::new(rusqlite::types::Value::Text(s.as_ref().to_string()));
+                let v = Rc::new(SqlValue::Text(s.as_ref().to_string()));
                 self.push_static_arg(v);
             }
             Bytes(b) => {
@@ -252,18 +248,16 @@ impl QueryBuilder for SQLiteQueryBuilder {
 
     fn finish(self) -> SQLQuery {
         // We collected string and byte arguments into separate maps so that we could
-        // dedupe them. Now we need to turn them into rusqlite Values.
+        // dedupe them. Now we need to turn them into values.
         let mut args = self.args;
-        let string_args = self.string_args.into_iter().map(|(val, arg)| {
-            (
-                arg,
-                Rc::new(rusqlite::types::Value::Text(val.as_ref().clone())),
-            )
-        });
+        let string_args = self
+            .string_args
+            .into_iter()
+            .map(|(val, arg)| (arg, Rc::new(SqlValue::Text(val.as_ref().clone()))));
         let byte_args = self
             .byte_args
             .into_iter()
-            .map(|(val, arg)| (arg, Rc::new(rusqlite::types::Value::Blob(val))));
+            .map(|(val, arg)| (arg, Rc::new(SqlValue::Blob(val))));
 
         args.extend(string_args);
         args.extend(byte_args);
@@ -281,8 +275,8 @@ impl QueryBuilder for SQLiteQueryBuilder {
 mod tests {
     use super::*;
 
-    fn string_arg(s: &str) -> Rc<rusqlite::types::Value> {
-        Rc::new(rusqlite::types::Value::Text(s.to_string()))
+    fn string_arg(s: &str) -> Rc<SqlValue> {
+        Rc::new(SqlValue::Text(s.to_string()))
     }
 
     #[test]

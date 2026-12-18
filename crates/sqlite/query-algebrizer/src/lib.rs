@@ -37,8 +37,8 @@ use mentat_core::counter::RcCounter;
 
 use edn::query::{
     Element, FindSpec, FnArg, Limit, NotJoin, Offset, OrJoin, OrWhereClause, Order, ParsedQuery,
-    Pattern, PatternNonValuePlace, PatternValuePlace, PlainSymbol, Predicate, Rule, RuleInvocation,
-    SrcVar, Variable, WhereClause, WhereFn,
+    Pattern, PatternNonValuePlace, PatternValuePlace, PlainSymbol, Predicate, Rule, RuleClause,
+    RuleInvocation, SrcVar, UnifyVars, Variable, WhereClause, WhereFn,
 };
 
 use query_algebrizer_traits::errors::{AlgebrizerError, Result};
@@ -165,6 +165,8 @@ pub struct AlgebraicQuery {
     pub named_projection: BTreeSet<Variable>,
     pub order: Option<Vec<OrderBy>>,
     pub limit: Limit,
+    /// Rows to skip before `limit` applies. `Fixed(0)` and `Unlimited` both mean none.
+    pub offset: Offset,
     pub cc: clauses::ConjoiningClauses,
 }
 
@@ -306,6 +308,19 @@ fn simplify_limit(mut query: AlgebraicQuery) -> Result<AlgebraicQuery> {
     if let Some(lim) = refined_limit {
         query.limit = lim;
     }
+
+    // Same for an offset variable; zero is allowed.
+    if let Offset::Variable(ref v) = query.offset {
+        match query.cc.bound_value(v) {
+            Some(TypedValue::Long(n)) if n >= 0 => query.offset = Offset::Fixed(n as u64),
+            Some(val) => bail!(AlgebrizerError::InvalidOffset(
+                format!("{:?}", val),
+                val.value_type()
+            )),
+            // Bound when the query runs: passed through to `SelectQuery`, as for limit.
+            None => (),
+        }
+    }
     Ok(query)
 }
 
@@ -339,6 +354,7 @@ pub fn algebrize_with_inputs_and_temporal(
     let mut cc =
         ConjoiningClauses::with_inputs_and_alias_counter(parsed.in_vars, inputs, alias_counter);
     cc.temporal = temporal;
+    cc.rules = Rc::new(parsed.rules);
 
     // Materialize non-scalar `:in` inputs as VALUES joins *before* applying the
     // where-clauses, so pattern variables that reference them are already bound
@@ -352,6 +368,9 @@ pub fn algebrize_with_inputs_and_temporal(
 
     // Do we have a variable limit? If so, tell the CC that the var must be numeric.
     if let Limit::Variable(ref var) = parsed.limit {
+        cc.constrain_var_to_long(var.clone());
+    }
+    if let Offset::Variable(ref var) = parsed.offset {
         cc.constrain_var_to_long(var.clone());
     }
 
@@ -379,6 +398,7 @@ pub fn algebrize_with_inputs_and_temporal(
         named_projection: extra_vars,
         order,
         limit,
+        offset: parsed.offset,
         cc,
     };
 
@@ -392,7 +412,8 @@ pub use crate::clauses::TemporalBound;
 pub use crate::types::{
     Column, ColumnAlternation, ColumnConstraint, ColumnConstraintOrAlternation, ColumnIntersection,
     ColumnName, ComputedTable, DatomsColumn, DatomsTable, FulltextColumn, OrderBy, QualifiedAlias,
-    QueryValue, SourceAlias, StringMatchOp, TableAlias, TransactionsColumn, VariableColumn,
+    QueryValue, RecursiveArm, SourceAlias, StringMatchOp, TableAlias, TransactionsColumn,
+    VariableColumn,
 };
 
 impl FindQuery {
@@ -444,6 +465,11 @@ impl FindQuery {
                 bail!(AlgebrizerError::UnknownLimitVar(v.name()));
             }
         }
+        if let Offset::Variable(ref v) = parsed.offset {
+            if !in_vars.contains(v) {
+                bail!(AlgebrizerError::UnknownOffsetVar(v.name()));
+            }
+        }
 
         Ok(FindQuery {
             find_spec: parsed.find_spec,
@@ -476,12 +502,12 @@ pub fn parse_find_string(string: &str) -> Result<FindQuery> {
 // splicing in the rule body. Body-local variables are renamed to fresh gensyms
 // so distinct invocations of the same rule don't collide.
 //
-// Scope of this slice (deliberately bounded; see AlgebrizerError variants):
-//   * single-clause, non-recursive rules only.
+// Scope (see AlgebrizerError variants):
+//   * a multi-clause rule becomes an `or-join` on the invocation's arguments,
+//     one arm per clause.
+//   * a rule that invokes itself is left in place: the CC compiles it to a
+//     recursive table (`WITH RECURSIVE`; clauses/rules.rs).
 //   * variable arguments only (a rule invoked with a constant errs).
-// Multi-clause rules (OR alternatives) and recursive rules (self reference,
-// needing WITH RECURSIVE in the SQL IR) are rejected with a clear error and
-// remain future work.
 // ---------------------------------------------------------------------------
 
 use std::collections::BTreeMap;
@@ -496,7 +522,7 @@ fn gensym(base: &str) -> Variable {
 }
 
 /// Public entry point: expand every rule invocation in `clauses` using `rules`.
-fn expand_rules(clauses: Vec<WhereClause>, rules: &[Rule]) -> Result<Vec<WhereClause>> {
+pub(crate) fn expand_rules(clauses: Vec<WhereClause>, rules: &[Rule]) -> Result<Vec<WhereClause>> {
     if rules.is_empty() {
         // Fast path: no rules defined. Any `RuleExpr` present is an error, but
         // we only surface that if one is actually used (matching prior
@@ -586,21 +612,43 @@ fn expand_invocation(
     let rule = find_rule(rules, &inv.name)
         .ok_or_else(|| AlgebrizerError::UnknownRule(inv.name.clone()))?;
 
-    if rule.clauses.len() != 1 {
-        bail!(AlgebrizerError::MultiClauseRuleUnsupported(
-            inv.name.clone()
-        ));
-    }
-    let clause = &rule.clauses[0];
-
-    // Reject recursive rules (self reference anywhere in the body).
-    if body_references_rule(&clause.body, &inv.name) {
-        bail!(AlgebrizerError::RecursiveRuleUnsupported(inv.name.clone()));
+    // A rule that invokes itself becomes a recursive table in the CC.
+    if rule
+        .clauses
+        .iter()
+        .any(|c| body_references_rule(&c.body, &inv.name))
+    {
+        return Ok(vec![WhereClause::RuleExpr(inv.clone())]);
     }
 
+    let args = invocation_arg_vars(inv)?;
+    if rule.clauses.len() == 1 {
+        return expand_rule_clause(inv, &rule.clauses[0], &args, rules, depth);
+    }
+
+    // Alternatives: one `or-join` arm per clause, joined on the arguments.
+    let mut arms = Vec::with_capacity(rule.clauses.len());
+    for clause in &rule.clauses {
+        let body = expand_rule_clause(inv, clause, &args, rules, depth)?;
+        arms.push(OrWhereClause::And(body));
+    }
+    Ok(vec![WhereClause::OrJoin(OrJoin::new(
+        UnifyVars::Explicit(args.into_iter().collect()),
+        arms,
+    ))])
+}
+
+/// One clause of a rule, its head parameters replaced by `args` and its other
+/// variables by fresh ones.
+fn expand_rule_clause(
+    inv: &RuleInvocation,
+    clause: &RuleClause,
+    args: &[Variable],
+    rules: &[Rule],
+    depth: usize,
+) -> Result<Vec<WhereClause>> {
     // Head params must be variables; invocation args must be variables (safe slice).
     let params = head_param_vars(&clause.head, &inv.name)?;
-    let args = invocation_arg_vars(inv)?;
     if params.len() != args.len() {
         bail!(AlgebrizerError::RuleArgumentMismatch(
             inv.name.clone(),
@@ -665,7 +713,7 @@ fn body_references_rule(body: &[WhereClause], name: &PlainSymbol) -> bool {
     body.iter().any(|c| clause_references_rule(c, name))
 }
 
-fn clause_references_rule(c: &WhereClause, name: &PlainSymbol) -> bool {
+pub(crate) fn clause_references_rule(c: &WhereClause, name: &PlainSymbol) -> bool {
     match c {
         WhereClause::RuleExpr(inv) => &inv.name == name,
         WhereClause::OrJoin(o) => o.clauses.iter().any(|owc| match owc {

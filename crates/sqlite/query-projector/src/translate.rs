@@ -14,12 +14,12 @@ use mentat_core::{SQLTypeAffinity, SQLValueType, SQLValueTypeSet, Schema, ValueT
 
 use mentat_core::util::Either;
 
-use edn::query::{Element, Limit, Variable};
+use edn::query::{Element, Limit, Offset, Variable};
 
 use mentat_query_algebrizer::{
     AlgebraicQuery, Column, ColumnAlternation, ColumnConstraint, ColumnConstraintOrAlternation,
     ColumnIntersection, ColumnName, ComputedTable, ConjoiningClauses, DatomsColumn, DatomsTable,
-    OrderBy, QualifiedAlias, QueryValue, SourceAlias, TableAlias, VariableColumn,
+    OrderBy, QualifiedAlias, QueryValue, RecursiveArm, SourceAlias, TableAlias, VariableColumn,
 };
 
 use mentat_core::HasSchema;
@@ -343,6 +343,68 @@ fn table_for_computed(computed: ComputedTable, alias: TableAlias) -> TableOrSubq
         ComputedTable::Subquery(subquery) => {
             TableOrSubquery::Subquery(Box::new(cc_to_exists(*subquery)))
         }
+        ComputedTable::Recursive {
+            name,
+            columns,
+            type_extraction,
+            arms,
+        } => {
+            // Every arm projects each column under the column's name, plus a
+            // type tag column for the columns whose type isn't fixed.
+            let mut names = vec![];
+            for column in columns.iter() {
+                names.push(VariableColumn::Variable(column.clone()).column_name());
+                if type_extraction.contains(column) {
+                    names.push(VariableColumn::VariableTypeTag(column.clone()).column_name());
+                }
+            }
+            let arms = arms
+                .into_iter()
+                .map(|RecursiveArm { cc, head }| {
+                    let mut projected = vec![];
+                    for (column, var) in columns.iter().zip(&head) {
+                        let (ProjectedColumn(value, _), types) = projected_column_for_var(var, &cc)
+                            .expect(
+                                "the algebrizer checked that the arm binds every head variable",
+                            );
+                        projected.push(ProjectedColumn(
+                            value,
+                            VariableColumn::Variable(column.clone()).column_name(),
+                        ));
+                        if type_extraction.contains(column) {
+                            let tag = match types.unique_type_tag() {
+                                Some(tag) => ColumnOrExpression::Integer(tag),
+                                None => ColumnOrExpression::Column(
+                                    cc.extracted_types
+                                        .get(var)
+                                        .expect("a variable of unknown type has a type tag column")
+                                        .clone(),
+                                ),
+                            };
+                            projected.push(ProjectedColumn(
+                                tag,
+                                VariableColumn::VariableTypeTag(column.clone()).column_name(),
+                            ));
+                        }
+                    }
+                    cc_to_select_query(
+                        Projection::Columns(projected),
+                        cc,
+                        false,
+                        vec![],
+                        None,
+                        Limit::Unlimited,
+                    )
+                })
+                .collect();
+            TableOrSubquery::Recursive {
+                name,
+                columns: names,
+                arms,
+                alias,
+            }
+        }
+        ComputedTable::RecursiveRef { name } => TableOrSubquery::RecursiveRef(name, alias),
         ComputedTable::NamedValues { names, values } => {
             // We assume column homogeneity, so we won't have any type tag columns.
             TableOrSubquery::Values(Values::Named(names, values), alias)
@@ -359,6 +421,7 @@ fn empty_query() -> SelectQuery {
         constraints: vec![],
         order: vec![],
         limit: Limit::Unlimited,
+        offset: Offset::Unlimited,
     }
 }
 
@@ -409,6 +472,7 @@ fn cc_to_select_query(
         constraints: cc.wheres.into_iter().map(|c| c.to_constraint()).collect(),
         order,
         limit,
+        offset: Offset::Unlimited,
     }
 }
 
@@ -435,6 +499,7 @@ fn re_project(mut inner: SelectQuery, projection: Projection, inner_distinct: bo
     inner.order = vec![];
     let limit = inner.limit;
     inner.limit = Limit::Unlimited;
+    let offset = std::mem::replace(&mut inner.offset, Offset::Unlimited);
 
     use self::Projection::*;
 
@@ -467,6 +532,7 @@ fn re_project(mut inner: SelectQuery, projection: Projection, inner_distinct: bo
             group_by,
             order: order_by,
             limit,
+            offset,
         };
     }
 
@@ -481,11 +547,13 @@ fn re_project(mut inner: SelectQuery, projection: Projection, inner_distinct: bo
         from: FromClause::TableList(TableList(vec![TableOrSubquery::Subquery(Box::new(inner))])),
         constraints: vec![],
         group_by,
-        order: match &limit {
-            &Limit::Unlimited => vec![],
-            &Limit::Fixed(_) | &Limit::Variable(_) => order_by.clone(),
+        order: if limit == Limit::Unlimited && !crate::has_offset(&offset) {
+            vec![]
+        } else {
+            order_by.clone()
         },
         limit,
+        offset,
     };
 
     SelectQuery {
@@ -498,6 +566,7 @@ fn re_project(mut inner: SelectQuery, projection: Projection, inner_distinct: bo
         group_by: vec![],
         order: order_by,
         limit: Limit::Unlimited, // Any limiting comes from the internal query.
+        offset: Offset::Unlimited,
     }
 }
 
@@ -628,6 +697,7 @@ fn count_distinct(
 pub fn query_to_select(schema: &Schema, query: AlgebraicQuery) -> Result<ProjectedSelect> {
     // TODO: we can't pass `query.limit` here if we aggregate during projection.
     // SQL-based aggregation -- `SELECT SUM(datoms00.e)` -- is fine.
+    let offset = query.offset.clone();
     query_projection(schema, &query).map(|e| match e {
         Either::Left(constant) => ProjectedSelect::Constant(constant),
         Either::Right(CombinedProjection {
@@ -652,7 +722,7 @@ pub fn query_to_select(schema: &Schema, query: AlgebraicQuery) -> Result<Project
                         let mut sql_projection = sql_projection;
                         let inner_distinct = !projected_vars_are_a_key(schema, &query.cc, &vars)
                             && !count_distinct(&query, &vars, &mut sql_projection);
-                        let inner = cc_to_select_query(
+                        let mut inner = cc_to_select_query(
                             pre_aggregate,
                             query.cc,
                             distinct,
@@ -660,17 +730,22 @@ pub fn query_to_select(schema: &Schema, query: AlgebraicQuery) -> Result<Project
                             query.order,
                             query.limit,
                         );
+                        inner.offset = offset;
                         Box::new(re_project(inner, sql_projection, inner_distinct))
                         // outer
                     }
-                    None => Box::new(cc_to_select_query(
-                        sql_projection,
-                        query.cc,
-                        distinct,
-                        group_by_cols,
-                        query.order,
-                        query.limit,
-                    )),
+                    None => {
+                        let mut select = cc_to_select_query(
+                            sql_projection,
+                            query.cc,
+                            distinct,
+                            group_by_cols,
+                            query.order,
+                            query.limit,
+                        );
+                        select.offset = offset;
+                        Box::new(select)
+                    }
                 },
                 projector: datalog_projector,
             }

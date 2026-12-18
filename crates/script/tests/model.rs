@@ -5,9 +5,8 @@
 //!
 //! This proves the shared layer (arg parsing, db-value shape, prim dispatch,
 //! tx-report/with wrapping, as-of/since, inst/uuid builders) without any DB
-//! toolchain. The same behaviors are re-proven against the real SQLite and
-//! pg_mentat backends in their own crates (`script_model.rs` / a `#[pg_test]`
-//! module), so the two backends stop drifting: one suite, three backends.
+//! toolchain. The same behaviors are re-proven against the real SQLite
+//! backend in its own crate (`crates/sqlite/mentat/tests/script_model.rs`).
 //!
 //! The fake is a toy triple store, not a Datalog engine. It understands only
 //! the handful of query shapes these model tests use; that is enough to
@@ -410,7 +409,7 @@ fn q_takes_in_inputs() {
 // q_runs_against_as_of_and_since, pull_reads_the_as_of_and_since_basis and
 // pull_nested_map_specs and the as-of / since (#364) tests need a
 // real engine (Datalog joins, the log, tx fns, temporal Datalog): run on the
-// SQLite, DuckDB and pg backends only.
+// SQLite backend only.
 #[test]
 fn inst_and_uuid_builders_round_trip_through_the_reader() {
     m::inst_and_uuid_builders_round_trip_through_the_reader();

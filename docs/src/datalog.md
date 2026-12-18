@@ -1,6 +1,8 @@
 # Datalog Query Language
 
-pg_mentat implements the Datomic dialect of Datalog. Queries are written in EDN (Extensible Data Notation) and passed to `edn_q()` as text strings.
+mentat implements the Datomic dialect of Datalog. Queries are written in EDN (Extensible Data Notation).
+
+The examples below are typed at the CLI (`cargo run -p mentat_cli -- -d my.db`): `.q QUERY [OPTIONS]` runs a query. The same query text works with `Store::q_once` in Rust, `edn_q` in the SQLite extension, and `query` in the browser build.
 
 ## Query Structure
 
@@ -21,45 +23,48 @@ The `:find` clause determines the shape of the result.
 
 Returns a collection of tuples (array of arrays):
 
-```sql
-SELECT edn_q('[:find ?name ?age
-                      :where
-                      [?e :person/name ?name]
-                      [?e :person/age ?age]]', '{}');
--- Result: {"columns":["name","age"],"results":[["Alice",30],["Bob",25]]}
+```
+.q [:find ?name ?age
+    :where [?e :person/name ?name]
+           [?e :person/age ?age]]
+```
+
+```
+| ?name    | ?age  |
+| "Alice"  | 30    |
+| "Bob"    | 25    |
+| "Carol"  | 17    |
 ```
 
 ### Collection
 
 Returns a flat array of values (single variable, all matches):
 
-```sql
-SELECT edn_q('[:find [?name ...]
-                      :where [?e :person/name ?name]]', '{}');
--- Result: {"results":["Alice","Bob","Carol"]}
 ```
+.q [:find [?name ...] :where [?e :person/name ?name]]
+```
+
+The SQLite extension returns it as `{"result":["Alice","Bob","Carol"]}`.
 
 ### Tuple
 
 Returns a single tuple (first match only):
 
-```sql
-SELECT edn_q('[:find [?name ?age]
-                      :where
-                      [?e :person/name ?name]
-                      [?e :person/age ?age]]', '{}');
--- Result: {"results":["Alice",30]}
 ```
+.q [:find [?name ?age] :where [?e :person/name ?name] [?e :person/age ?age]]
+```
+
+The SQLite extension returns it as `{"result":["Alice",30]}`.
 
 ### Scalar
 
 Returns a single value (first match, first variable):
 
-```sql
-SELECT edn_q('[:find ?name .
-                      :where [?e :person/name ?name]]', '{}');
--- Result: {"results":"Alice"}
 ```
+.q [:find ?name . :where [?e :person/name ?name]]
+```
+
+The SQLite extension returns it as `{"result":"Alice"}`.
 
 ## Where Clauses
 
@@ -75,21 +80,18 @@ A pattern matches datoms against the EAV model:
 
 Each position can be a variable (`?x`), a literal, or blank (`_`).
 
-```sql
-SELECT edn_q('[:find ?e
-                      :where
-                      [?e :person/name "Alice"]]', '{}');
+```
+.q [:find ?e :where [?e :person/name "Alice"]]
 ```
 
 ### Multiple Patterns (Implicit AND)
 
 Multiple patterns in `:where` are joined -- a variable must unify across all patterns:
 
-```sql
-SELECT edn_q('[:find ?name ?email
-                      :where
-                      [?e :person/name ?name]
-                      [?e :person/email ?email]]', '{}');
+```
+.q [:find ?name ?email
+    :where [?e :person/name ?name]
+           [?e :person/email ?email]]
 ```
 
 ### NOT Clauses
@@ -175,8 +177,7 @@ Supported operators: `+`, `-`, `*`, `/`.
 
 ### String Predicates (Extension)
 
-Every backend (pg_mentat, the embedded engine, DuckDB) extends Datomic's
-predicate set with pattern matching and Clojure's string tests:
+mentat extends Datomic's predicate set with pattern matching and Clojure's string tests:
 
 ```clojure
 [(like ?name "Ali%")]               ; case-sensitive; % any run, _ one character
@@ -189,10 +190,9 @@ predicate set with pattern matching and Clojure's string tests:
 
 The first argument is a string value (a keyword value matches on its text
 without the leading `:`, e.g. `"k/alpha"`). The second is a string: a
-constant or a bound variable. On the embedded engine and DuckDB a `like` /
-`ilike` pattern must be a constant or an `:in` value. On the embedded engine
-`ilike` folds ASCII letters only (`"É"` does not match `"é"`); PostgreSQL and
-DuckDB fold all of Unicode.
+constant or a bound variable, except that a `like` / `ilike` pattern must be
+a constant or an `:in` value. `ilike` folds ASCII letters only (`"É"` does not
+match `"é"`).
 
 ### Type Safety
 
@@ -227,8 +227,7 @@ Compiles to a correlated `COALESCE((SELECT v ... WHERE e = ?e AND a = :attr), de
 so it works with any number of patterns. As in Datomic, it is an error on a
 cardinality-many attribute. As-of and since queries read the value at that
 basis. The result can be projected, aggregated, and used in predicates and
-arithmetic (`[(get-else $ ?e :a 0) ?x] [(> ?x 1)]`). The embedded SQLite and
-DuckDB backends support get-else and missing? too (1.17.0).
+arithmetic (`[(get-else $ ?e :a 0) ?x] [(> ?x 1)]`).
 
 ### missing?
 
@@ -267,7 +266,6 @@ Aggregate functions wrap find variables:
 | `(avg ?x)` | Average of numeric values |
 | `(min ?x)` | Minimum value |
 | `(max ?x)` | Maximum value |
-| `(sample N ?x)` | Random sample of N values |
 
 Non-aggregated variables in the find spec become the `GROUP BY` columns automatically.
 
@@ -275,38 +273,38 @@ Over no rows, `count` and `count-distinct` return 0 and the other aggregates ret
 
 ## Rules
 
-Rules are named, reusable query fragments. Define them in the `:in` clause with the `%` symbol and provide rule definitions as the corresponding input.
+Rules are named, reusable query fragments. Define them in the query's
+`:rules` clause. (Datomic's other way, rules passed as a `%` input, is not
+supported.)
 
 ### Basic Rules
 
-```sql
-SELECT edn_q(
-  '[:find ?name
-    :in $ %
+```
+.q [:find ?name
+    :rules [[(adult ?p) [?p :person/age ?a] [(>= ?a 18)]]]
     :where (adult ?e)
-           [?e :person/name ?name]]',
-  '{"inputs": [null, [["(adult ?person)", "[?person :person/age ?age]", "[(>= ?age 18)]"]]]}'
-);
+           [?e :person/name ?name]]
 ```
 
 ### Recursive Rules
 
 Rules can reference themselves for graph traversal:
 
-```sql
--- Find all ancestors (transitive parent-of)
-SELECT edn_q(
-  '[:find ?ancestor
-    :in $ % ?person
-    :where (ancestor ?person ?ancestor)]',
-  '{"inputs": [null, [
-    ["(ancestor ?p ?a)", "[?p :person/parent ?a]"],
-    ["(ancestor ?p ?a)", "[?p :person/parent ?mid]", "(ancestor ?mid ?a)"]
-  ], 10001]}'
-);
+```
+.q [:find ?ancestor
+    :in ?name
+    :rules [[(ancestor ?p ?a) [?p :person/parent ?a]]
+            [(ancestor ?p ?a) [?p :person/parent ?mid] (ancestor ?mid ?a)]]
+    :where [?p :person/name ?name]
+           (ancestor ?p ?x)
+           [?x :person/name ?ancestor]] {"inputs": ["Alice"]}
 ```
 
-Recursive rules compile to PostgreSQL `WITH RECURSIVE` CTEs with a depth limit controlled by the `mentat.max_recursion_depth` GUC (default 100).
+A recursive rule compiles to a SQL `WITH RECURSIVE` common table expression,
+with `UNION` rather than `UNION ALL`, so a cycle stops adding rows. The
+limits, each reported as an error: no mutual recursion between rules, at most
+one self call per clause and only at its top level (linear recursion), and
+variable arguments only in the recursive rule.
 
 ### Multi-head Rules
 
@@ -335,7 +333,9 @@ booleans, instants, uuids).
 
 ## Input Bindings
 
-The `:in` clause declares external parameters. The implicit first input is always `$` (the database).
+The `:in` clause declares external parameters. `$` (the database) may be
+written first or left out; it is not a binding form, so `"inputs"` has no
+entry for it.
 
 ### Scalar Binding
 
@@ -348,11 +348,8 @@ The `:in` clause declares external parameters. The implicit first input is alway
  [(>= ?age ?min-age)]]
 ```
 
-```sql
-SELECT edn_q(
-  '[:find ?name :in $ ?min-age :where [?e :person/name ?name] [?e :person/age ?age] [(>= ?age ?min-age)]]',
-  '{"inputs": [null, 21]}'
-);
+```
+.q [:find ?name :in $ ?min-age :where [?e :person/name ?name] [?e :person/age ?age] [(>= ?age ?min-age)]] {"inputs": [21]}
 ```
 
 ### Collection Binding
@@ -367,11 +364,8 @@ Match against a set of values:
  [?e :person/city ?city]]
 ```
 
-```sql
-SELECT edn_q(
-  '[:find ?name :in $ [?city ...] :where [?e :person/name ?name] [?e :person/city ?city]]',
-  '{"inputs": [null, ["NYC", "SF", "LA"]]}'
-);
+```
+.q [:find ?name :in $ [?city ...] :where [?e :person/name ?name] [?e :person/city ?city]] {"inputs": [["NYC", "SF", "LA"]]}
 ```
 
 Compiles to `IN (...)` or a values join.
@@ -401,11 +395,8 @@ Pass a table of values:
  [(> ?score 80)]]
 ```
 
-```sql
-SELECT edn_q(
-  '[:find ?name ?score :in $ [[?name ?score]] :where [?e :person/name ?name] [(> ?score 80)]]',
-  '{"inputs": [null, [["Alice", 95], ["Bob", 72], ["Carol", 88]]]}'
-);
+```
+.q [:find ?name ?score :in $ [[?name ?score]] :where [?e :person/name ?name] [(> ?score 80)]] {"inputs": [[["Alice", 95], ["Bob", 72], ["Carol", 88]]]}
 ```
 
 Compiles to a `VALUES` join.
@@ -422,24 +413,29 @@ The `:with` clause includes variables in grouping without including them in resu
 
 Without `:with ?e`, duplicate names would be counted once. With it, each entity contributes separately.
 
+## Limit and offset
+
+`:limit` and `:offset` go in the query:
+
+```clojure
+[:find ?name :where [?e :person/name ?name] :limit 10 :offset 20]
+```
+
+Either may be a variable bound through `:in`.
+
 ## Query Options
 
-Options are passed in the JSON `inputs` parameter:
+Options are a JSON object, passed after the query (`.q`), as `edn_q`'s third
+argument, or as `query`'s second argument in the browser:
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `"inputs"` | array | Positional input values (first is always `null` for `$`) |
+| `"inputs"` | array | Values for the `:in` binding forms, in order (`$` takes none) |
 | `"asOf"` | integer | The database as of this transaction: values retracted at or before it are hidden |
 | `"since"` | integer | The current datoms transacted after this transaction (Datomic's `since`); a history pattern `[?e ?a ?v ?tx ?added]` sees every datom after it, retractions too |
-| `"history"` | boolean | Every pattern reads the log, assertions and retractions |
-| `"limit"` | integer | Maximum result rows |
-| `"offset"` | integer | Skip this many result rows |
 
-`asOf` and `since` may be combined.
+`asOf` and `since` may be combined. Any other key is an error.
 
-```sql
-SELECT edn_q(
-  '[:find ?name :where [?e :person/name ?name]]',
-  '{"asOf": 1000, "limit": 10}'
-);
+```
+.q [:find ?name :where [?e :person/name ?name]] {"asOf": 268435458}
 ```

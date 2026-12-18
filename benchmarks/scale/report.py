@@ -37,19 +37,19 @@ def main():
     print("## Environment (abridged; full detail in env.txt)\n\n```")
     for line in env:
         if line.split(":")[0].strip() in ("instance_type", "cpu_model", "cpus", "sockets/numa", "mem_total_gib",
-                                          "kernel", "mentat_git", "postgres", "duckdb", "hugepages", "data_fs"):
+                                          "kernel", "mentat_git", "data_fs"):
             print(line)
     print("```\n")
     if os.path.exists(f"{out}/sizes.txt"):
-        print("## Dataset and PG size vs shared_buffers\n\n```\n" + open(f"{out}/sizes.txt").read().rstrip() + "\n```\n")
+        print("## Dataset sizes\n\n```\n" + open(f"{out}/sizes.txt").read().rstrip() + "\n```\n")
     print("## bulk_load\n")
-    print("| backend | scale | datoms | wall s | datoms/s | ANALYZE s | VACUUM s | store size | note |")
-    print("|---|---|---:|---:|---:|---:|---:|---:|---|")
+    print("| backend | scale | datoms | wall s | datoms/s | store size | note |")
+    print("|---|---|---:|---:|---:|---:|---|")
     for r in loads:
         size = f"{int(r['store_bytes']) / 2**30:.2f} GiB" if r.get("store_bytes") else ""
         note = r["note"] or ("CEILING" if r["ceiling"] == "1" else "")
-        print(f"| {r['backend']} | {r['scale']} | {int(r['n_datoms']):,} | {fmt(r['load_s'], 1)} | {fmt(r['datoms_per_s'], 0)} | "
-              f"{fmt(r['analyze_s'], 1)} | {fmt(r['vacuum_s'], 1)} | {size} | {note} |")
+        print(f"| {r['backend']} | {r['scale']} | {int(r['n_datoms']):,} | {fmt(r['load_s'], 1)} | "
+              f"{fmt(r['datoms_per_s'], 0)} | {size} | {note} |")
     print()
     scen_order = ["point_lookup", "ref_traversal", "aggregate", "predicate_scan", "pull", "as_of", "since",
                   "input_bindings", "write_mixed", "concurrency_sweep", "cold_vs_warm", "sustained"]

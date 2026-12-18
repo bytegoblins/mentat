@@ -1,37 +1,34 @@
 # Datomic Compatibility
 
-pg_mentat implements the core Datomic data model and query language as a PostgreSQL extension. This document reflects the actual implementation status of the current codebase.
-
-## Overview
-
-pg_mentat provides Datomic-compatible schema, transactions, and Datalog queries via SQL functions. The companion `mentatd` server exposes an HTTP API compatible with Datomic client libraries.
-
----
+mentat implements Datomic's data model, transaction language, Datalog and
+pull. This page lists what matches Datomic, what differs, and what is
+missing, for the `mentat` library (and so the CLI, the C ABI and the SQLite
+extension). The Turso store and the browser build share the same front end,
+minus fulltext, single-entity pull and scripting (see
+[Architecture](architecture.md#what-each-build-supports)).
 
 ## Transaction Operations
 
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| `:db/add` | Yes | Yes | **Complete** |
-| `:db/retract` | Yes | Yes | **Complete** |
-| `:db/retractEntity` | Yes | Yes | **Complete** -- cascades `:db/isComponent` children and retracts inbound refs (1.14.0); accepts a lookup ref |
-| `:db.fn/cas` | Yes | Yes | **Complete** -- compare-and-swap; accepts a lookup ref |
-| `with` (speculative) | Yes | Yes | **Complete** -- `mentat_with()` |
-| Map notation | Yes | Yes | **Complete** |
-| Tempids | Yes | Yes | **Complete** -- a tempid used only as a ref value, never as the entity of a datom and not upserting, fails with `:db.error/tempid-not-an-entity` naming it, as in Datomic (1.19.0; it used to make an entity with no datoms). The reserved tempid `"datomic.tx"` names the transaction being committed (1.19.0); see [The transaction tempid](#the-transaction-tempid-datomictx) |
-| Lookup refs | Yes | Yes | **Complete** -- `[:unique/attr v]` (or `(lookup-ref a v)`) in entity position, `:db/id`, and as the value of a ref attribute; in map form, for a cardinality-many ref, `[[:a/id 1] [:a/id 2]]` is a list of lookup refs (see [Lookup refs in a list of values](#lookup-refs-in-a-list-of-values)). The embedded engine and DuckDB accept the vector form since 1.18.0 |
-| Upsert (unique/identity) | Yes | Yes | **Complete** |
-| Tx metadata (:db/txInstant) | Yes | Yes | **Complete** -- annotate the transaction with `"datomic.tx"` (1.19.0) |
-| Negative tempids | Yes | No | N/A -- use string tempids |
-| `:db/fn` (database functions) | Yes (Clojure) | Yes (mino) | pg_mentat 1.14.0 (`script` builds); embedded SQLite (`mino` feature) and the DuckDB extension in 1.15.0 -- sandboxed mino `(fn [db & args] ...)` returning tx-data; see [Transaction functions](#transaction-functions) |
+| Feature | Status |
+|---------|--------|
+| `:db/add`, `:db/retract` | Complete |
+| `:db/retractEntity` | Complete: cascades `:db/isComponent` children and retracts inbound refs; accepts a lookup ref |
+| `:db.fn/cas` | Complete: compare-and-swap; accepts a lookup ref |
+| Speculative transactions (`with`) | Through mino's `mentat.store/with`, or an `InProgress` transaction rolled back in Rust |
+| Map notation | Complete |
+| Tempids | Complete: a tempid used only as a ref value fails with `:db.error/tempid-not-an-entity`, as in Datomic. `"datomic.tx"` names the transaction being committed; see [The transaction tempid](#the-transaction-tempid-datomictx) |
+| Lookup refs | Complete: `[:unique/attr v]` (or `(lookup-ref a v)`) in entity position, `:db/id`, and as a ref value; see [Lookup refs in a list of values](#lookup-refs-in-a-list-of-values) |
+| Upsert (`:db.unique/identity`) | Complete, for tempids only; see [Upsert and moving a unique value](#upsert-and-moving-a-unique-value) |
+| Transaction metadata | Complete: annotate `"datomic.tx"` |
+| Negative tempids | Not supported: use string tempids |
+| `:db/fn` (database functions) | In mino rather than Clojure, with the `mino` feature or in the SQLite extension; see [Transaction functions](#transaction-functions) |
 
 ### Lookup refs in a list of values
 
 A lookup ref `[:attr v]` names the entity whose `:attr` is `v`, for any
 `:db/unique` attribute (`:db.unique/identity` or `:db.unique/value`), in
-`:db/id`, entity position, and as the value of a cardinality-one ref. The
-embedded engine and DuckDB also take one in reverse notation
-(`{:a/_ref [:attr v]}`); pg_mentat has no reverse notation in transactions.
+`:db/id`, entity position, and as the value of a cardinality-one ref, and in
+reverse notation (`{:a/_ref [:attr v]}`).
 
 In list form, `[:db/add e a v]` takes one value, as in Datomic, so on a ref
 attribute (cardinality-one or -many) a vector `v` is always a lookup ref, and
@@ -40,7 +37,7 @@ or map form.
 
 The whole value of a cardinality-many ref attribute in map form is the one
 ambiguous place: a two-element vector there can be one lookup ref or a list
-of two values. Every backend reads it the way DataScript does: when the first
+of two values. mentat reads it the way DataScript does: when the first
 element is the ident of a `:db.unique/identity` attribute, the vector is one
 lookup ref. Otherwise it is a list of values, and each vector in that list is
 a lookup ref (any `:db/unique` attribute; one that doesn't resolve is an
@@ -61,7 +58,7 @@ error).
 
 A plain string in that list is a tempid, so `{:form/owners [:user/email "a@x"]}`
 is a ref to the `:user/email` attribute plus the tempid `"a@x"`, which is used
-only as a value and fails with `:db.error/tempid-not-an-entity` (since 1.19.0).
+only as a value and fails with `:db.error/tempid-not-an-entity`.
 Write `[[:user/email "a@x"]]` for the lookup ref.
 
 `:db/ident` is itself `:db.unique/identity`, so `[:db/ident :user/name]` is a
@@ -81,11 +78,7 @@ upserts: when it asserts a `:db.unique/identity` value another entity holds,
 it becomes that entity, as Datomic documents. An explicit entid never
 upserts. Asserting a `:db.unique/identity` or `:db.unique/value` value that
 another entity holds on an explicit entid is `:db.error/unique-conflict`,
-naming the attribute, the value and both entities, on every backend (since
-1.21.0). Before that, pg_mentat moved the assertion onto the holder, so
-`[[:db/add C :person/handle "jdoe"]]` with the value on another entity
-changed nothing and reported nothing, and the embedded engine failed with
-an internal error.
+naming the attribute, the value and both entities.
 
 Uniqueness is checked on the database the transaction leaves behind, as in
 Datomic: a value the transaction retracts from its holder is free for
@@ -104,9 +97,7 @@ one entity.
 ### Re-asserting and renaming an ident
 
 `:db/ident` is `:db.unique/identity`, so a map or list entity that names an
-existing ident upserts into that ident's entity (since 1.19.0 on pg_mentat;
-1.18.0 and earlier moved the ident to a new entity, see
-[Operations](operations.md#idents-moved-by-1180-and-earlier-415)). Re-running
+existing ident upserts into that ident's entity. Re-running
 a schema install or `[{:db/ident :color/red :db/doc "red"}]` changes
 nothing but the asserted values.
 
@@ -120,8 +111,8 @@ old ident, as Datomic documents:
 
 An attribute's schema is renamed with it. Unlike Datomic, the old ident is
 not kept: in Datomic "both the new ident and the old ident will refer to the
-entity" until the old one is given to another entity. On pg_mentat and the
-embedded engine the old ident is gone once the renaming transaction commits:
+entity" until the old one is given to another entity. In mentat the old
+ident is gone once the renaming transaction commits:
 a write that uses it fails with `ident-not-found`, and a query that uses it
 as a constant matches nothing. Move readers and writers to the new ident
 when you rename.
@@ -133,8 +124,7 @@ assert it on the other.
 ### The transaction tempid "datomic.tx"
 
 The reserved tempid `"datomic.tx"` names the transaction being committed, as
-in Datomic, on every backend (since 1.19.0; before, it was an ordinary tempid
-and made a new entity). Use it to put metadata on the transaction, in map or
+in Datomic. Use it to put metadata on the transaction, in map or
 list form, or as a ref value:
 
 ```clojure
@@ -147,8 +137,7 @@ list form, or as a ref value:
 ```
 
 The tempids map has `"datomic.tx"` (the tx id) only when the transaction used
-it. The embedded engine and DuckDB also accept `(transaction-tx)` for the same
-entity. A tx-function may return `{:db/id "datomic.tx" ...}`.
+it. `(transaction-tx)` names the same entity. A tx-function may return `{:db/id "datomic.tx" ...}`.
 
 Code written for 1.18 or earlier may rely on the old meaning. There,
 `tempids` mapped `"datomic.tx"` to a new entity of its own, separate from
@@ -157,256 +146,120 @@ element of each `tx-data` row. Code that takes it for a separate annotation
 entity must change. For example, code that counts a transaction's own rows
 (its `:db/txInstant` and its annotations) as "the rows whose entity is the
 transaction, plus the rows whose entity is `tempids->>'datomic.tx'`" now
-counts the `:db/txInstant` row twice. On pg_mentat the new meaning comes
-with the library: once the 1.19 `pg_mentat.so` is loaded (at the server's
-restart), `t()` reports it, before `ALTER EXTENSION pg_mentat UPDATE` runs.
+counts the `:db/txInstant` row twice.
 
 The transaction is a new entity and never upserts: asserting a
 `:db.unique/identity` or `:db.unique/value` value another entity holds is
 `:db.error/unique-conflict`, naming the attribute and value. An explicit
-`:db/txInstant` on it replaces the transaction's time (on pg_mentat in the
-log, the current state and `mentat.transactions`); neither backend checks it
-against earlier transactions or the clock, which Datomic does. On pg_mentat,
-`mentat.entid_collision_report()` does not count a transaction's own
-annotations as entid collisions (see [Operations](operations.md#pre-156-stores-overflow-and-collisions)).
+`:db/txInstant` on it replaces the transaction's time; mentat does not check
+it against earlier transactions or the clock, which Datomic does.
 
 ### Transaction functions
 
-On every backend with the scripting interpreter -- pg_mentat built with the
-`script` feature, the embedded store built with `mino`, the SQLite extension,
-and the DuckDB extension -- an ident carrying `:db/fn` is a transaction
-function. Its value is mino (a Clojure dialect) source for
-`(fn [db & args] ...)` returning tx-data, which is spliced into the calling
-transaction (and may itself invoke tx-functions, built-ins, or lookup refs):
+Where the scripting interpreter is (the `mentat` library built with `mino`,
+the CLI built with `--features mino`, and the SQLite extension), an ident
+carrying `:db/fn` is a transaction function. Its value is mino (a Clojure
+dialect) source for `(fn [db & args] ...)` returning tx-data, which is
+spliced into the calling transaction, and may itself invoke tx-functions,
+built-ins or lookup refs:
 
-```sql
-SELECT edn_t($$[{:db/ident :acct/deposit
-                 :db/fn "(fn [db id amt]
-                           (let [bal (ffirst (mentat.store/q db
-                                       '[:find ?b :in $ ?id :where [?e :acct/id ?id] [?e :acct/balance ?b]]
-                                       id))]
-                             [[:db/cas [:acct/id id] :acct/balance bal (+ bal amt)]]))"}]$$);
-
-SELECT edn_t('[[:acct/deposit "A-1" 50]]');
+```
+.t [{:db/ident :acct/deposit
+     :db/fn "(fn [db id amt]
+               (let [bal (ffirst (mentat.store/q db
+                           '[:find ?b :in $ ?id :where [?e :acct/id ?id] [?e :acct/balance ?b]]
+                           id))]
+                 [[:db/cas [:acct/id id] :acct/balance bal (+ bal amt)]]))"}]
+.t [[:acct/deposit "A-1" 50]]
 ```
 
-The function sees the database as of the start of the transaction (as in
-Datomic) and runs in the same sandbox as `edn_eval`: no filesystem or network,
-bounded by `mentat.script_max_steps` / `_heap_bytes` / `_depth`, and
-`mentat.txfn_max_depth` (default 16; `MENTAT_TXFN_MAX_DEPTH` on the embedded
-and DuckDB backends) bounds tx-functions calling tx-functions. On PostgreSQL it
-runs as the calling role. The embedded and DuckDB stores define the `:db/fn`
-attribute the first time a transaction installs a function; pg_mentat
-bootstraps it. Use `:db.fn/cas` in the returned tx-data for an
-atomic read-modify-write, as above. On pg_mentat a tx-function invoked on a
-named store (`t('acme', ...)`, `with('acme', ...)`) is looked up in that
-store, and its `db` reads that store (since 1.19.0; 1.18.0 refused it). On
-pg_mentat a tx-function can't open any other store or transact; see
-[Scripting](scripting.md#security--edn_eval).
+The function sees the database as of the start of the transaction, as in
+Datomic, and runs in the same sandbox as `edn_eval`: no filesystem or
+network, and bounded steps, heap and depth. `MENTAT_TXFN_MAX_DEPTH`
+(default 16) bounds tx-functions calling tx-functions. The store defines the
+`:db/fn` attribute the first time a transaction installs a function. Use
+`:db.fn/cas` in the returned tx-data for an atomic read-modify-write, as
+above. A tx-function can't transact on its own.
 
 ---
 
 ## Query Operations
 
-### Find Specifications
-
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| Relation `[:find ?x ?y]` | Yes | Yes | **Complete** |
-| Collection `[:find [?x ...]]` | Yes | Yes | **Complete** |
-| Tuple `[:find [?x ?y]]` | Yes | Yes | **Complete** |
-| Scalar `[:find ?x .]` | Yes | Yes | **Complete** |
-
-### Where Clauses
-
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| Basic patterns | Yes | Yes | **Complete** |
-| NOT clauses | Yes | Yes | **Complete** -- NOT EXISTS subquery |
-| NOT-JOIN | Yes | Yes | **Complete** |
-| OR clauses | Yes | Yes | **Complete** -- UNION |
-| OR-JOIN | Yes | Yes | **Complete** |
-
-### Input Bindings
-
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| Scalar `:in ?x` | Yes | Yes | **Complete** |
-| Collection `:in [?x ...]` | Yes | Yes | **Complete** |
-| Tuple `:in [?x ?y]` | Yes | Yes | **Complete** |
-| Relation `:in [[?x ?y]]` | Yes | Yes | **Complete** |
-
-### Query Functions
-
-| Function | Datomic | pg_mentat | Status |
-|----------|---------|-----------|--------|
-| `get-else` | Yes | Yes | **Complete** -- pg_mentat: a correlated subquery + COALESCE, usable in predicates; embedded SQLite/DuckDB: desugared to or-join (1.17.0). Rejects cardinality-many (as Datomic) |
-| `missing?` | Yes | Yes | **Complete** -- NOT EXISTS subquery (embedded: `not`, 1.17.0) |
-| `ground` | Yes | Yes | **Complete** -- constant binding |
-| `get-some` | Yes | No | Not implemented |
-| `tuple` | Yes | No | Not implemented |
-| `untuple` | Yes | No | Not implemented |
-
-### Predicates
-
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| `=`, `!=` | Yes | Yes | **Complete** |
-| `<`, `>`, `<=`, `>=` | Yes | Yes | **Complete** |
-| Arithmetic (`+`, `-`, `*`, `/`) | Yes | Yes | **Complete** |
-| `like` / `ilike` | N/A | Yes | **Extension** -- PostgreSQL LIKE/ILIKE |
-| Type-safety guard | Yes | Yes | **Complete** -- mismatched types produce empty set |
-
-### Aggregates
-
-| Aggregate | Datomic | pg_mentat | Status |
-|-----------|---------|-----------|--------|
-| `count` | Yes | Yes | **Complete** |
-| `count-distinct` | Yes | Yes | **Complete** |
-| `sum` | Yes | Yes | **Complete** |
-| `min` | Yes | Yes | **Complete** |
-| `max` | Yes | Yes | **Complete** |
-| `avg` | Yes | Yes | **Complete** |
-| `sample` | Yes | Yes | **Complete** |
-| `median` | Yes | No | Not implemented |
-| `variance` | Yes | No | Not implemented |
-| `stddev` | Yes | No | Not implemented |
-
-### Rules
-
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| Named rules | Yes | Yes | **Complete** |
-| Recursive rules | Yes | Yes | **Complete** -- WITH RECURSIVE CTE |
-| Rule sets (multiple heads) | Yes | Yes | **Complete** |
-| Rules with predicates | Yes | Yes | **Complete** |
+| Feature | Status |
+|---------|--------|
+| Find specs: relation, collection `[?x ...]`, tuple `[?x ?y]`, scalar `?x .` | Complete |
+| Patterns, `not`, `not-join`, `or`, `or-join` | Complete |
+| `:in` scalar, collection, tuple, relation | Complete |
+| `get-else`, `missing?`, `ground` | Complete; `get-else` rejects cardinality-many, as Datomic does |
+| `get-some`, `tuple`, `untuple` | Not implemented |
+| `=`, `!=`, `<`, `>`, `<=`, `>=`, `+`, `-`, `*`, `/` | Complete |
+| `like`, `ilike`, `starts-with?`, `ends-with?`, `includes?` | Extension (`ilike` folds ASCII only) |
+| Type-mismatched comparisons | An empty result, as in Datomic |
+| `count`, `count-distinct`, `sum`, `min`, `max`, `avg` | Complete |
+| `sample`, `median`, `variance`, `stddev` | Not implemented |
+| Rules in `:rules`, recursive rules, several heads | Complete; linear recursion only, no mutual recursion |
+| Rules passed as a `%` input | Not supported: use `:rules` |
+| `:limit`, `:offset` | Extension: in the query |
+| Fulltext (`fulltext` where function) | SQLite FTS4 syntax; scores are always 0 |
 
 ---
 
 ## Pull API
 
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| Attribute selection | Yes | Yes | **Complete** |
-| Wildcard `[*]` | Yes | Yes | **Complete** |
-| Reverse lookup `[:_attr]` | Yes | Yes | **Complete** |
-| Nested/map specs | Yes | Yes | **Complete** |
-| Recursion `{:attr ...}` | Yes | Yes | **Complete** -- cycle detection |
-| Bounded recursion `{:attr N}` | Yes | Yes | **Complete** |
-| Default values | Yes | Yes | **Complete** |
-| Rename (`:as`) | Yes | Yes | **Complete** |
-| Limit (`:limit N`) | Yes | Yes | **Complete** |
-| Component auto-expand | Yes | Yes | **Complete** |
-| `pull-many` | Yes | Yes | **Complete** |
-| Namespace wildcard | Yes | No | Not implemented |
+| Feature | Status |
+|---------|--------|
+| Attributes, wildcard `*`, map specs | Complete |
+| Reverse lookup `:ns/_attr` | Complete |
+| Rename (`:attr :as :alias`) | Complete; the list form `(:attr :as :alias)` is not |
+| Recursion `{:attr ...}`, `{:attr N}` | Not implemented |
+| `(default ...)`, `(limit ...)` | Not implemented |
+| Component auto-expansion | Not implemented: follow components with a map spec |
+| Namespace wildcard | Not implemented |
 
 ---
 
 ## Schema
 
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| `:db/ident` | Yes | Yes | **Complete** |
-| `:db/valueType` | Yes | Yes | **Complete** (9 types) |
-| `:db/cardinality` | Yes | Yes | **Complete** (one/many) |
-| `:db/unique` (value) | Yes | Yes | **Complete** |
-| `:db/unique` (identity) | Yes | Yes | **Complete** + upsert (tempids only); see [Upsert and moving a unique value](#upsert-and-moving-a-unique-value) |
-| `:db/index` | Yes | Yes | **Complete** |
-| `:db/fulltext` | Yes | Yes | **Complete** -- BM25 scoring |
-| `:db/isComponent` | Yes | Yes | **Complete** -- cascade retraction |
-| `:db/noHistory` | Yes | Yes | **Complete** |
-| `:db/doc` | Yes | Yes | **Complete** |
-| Schema alteration | Yes | Yes | **Complete** |
-
-### Value Types
-
-| Type | Datomic | pg_mentat | Storage |
-|------|---------|-----------|---------|
-| `:db.type/boolean` | Yes | Yes | `BOOLEAN` in `datoms_boolean_new` |
-| `:db.type/long` | Yes | Yes | `BIGINT` in `datoms_long_new` |
-| `:db.type/double` | Yes | Yes | `DOUBLE PRECISION` in `datoms_double_new` |
-| `:db.type/string` | Yes | Yes | `TEXT` in `datoms_text_new` |
-| `:db.type/keyword` | Yes | Yes | `TEXT` in `datoms_keyword_new` |
-| `:db.type/ref` | Yes | Yes | `BIGINT` in `datoms_ref_new` |
-| `:db.type/instant` | Yes | Yes | `TIMESTAMPTZ` in `datoms_instant_new` |
-| `:db.type/uuid` | Yes | Yes | `UUID` in `datoms_uuid_new` |
-| `:db.type/bytes` | Yes | Yes | `BYTEA` in `datoms_bytes_new` |
-| `:db.type/bigint` | Yes | No | Not implemented |
-| `:db.type/bigdec` | Yes | No | Not implemented |
-| `:db.type/uri` | Yes | No | **Not Planned** -- use string |
-| `:db.type/tuple` | Yes | No | **Not Planned** -- Datomic Cloud only |
+| Feature | Status |
+|---------|--------|
+| `:db/ident`, `:db/valueType`, `:db/cardinality`, `:db/doc` | Complete |
+| `:db/unique` (value, identity) | Complete; needs `:db/index true` |
+| `:db/index` | Complete |
+| `:db/fulltext` | SQLite FTS4, no ranking; not on the Turso store |
+| `:db/isComponent` | Cascade retraction only |
+| `:db/noHistory` | Accepted, not acted on: history is kept |
+| Schema alteration | Complete |
+| Value types: boolean, long, double, string, keyword, ref, instant, uuid, bytes | Complete (see [Schema](schema.md#value-types)) |
+| `:db.type/bigint`, `bigdec`, `uri`, `tuple` | Not implemented |
 
 ---
 
-## Time-Travel
+## Time travel
 
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| `as-of` | Yes | Yes | **Complete** -- `mentat_as_of()` |
-| `since` | Yes | Yes | **Complete** -- `mentat_since()` |
-| `history` | Yes | Yes | **Complete** -- `mentat_history()` |
-| `tx-range` | Yes | Yes | **Complete** -- `mentat_tx_range()` |
-| Basis-t | Yes | Yes | **Complete** -- MAX(tx) query |
-
----
-
-## Excision
-
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| Entity excision | Yes | Yes | **Complete** -- `mentat_excise()` |
-| Partition gating | Yes | Yes | **Complete** -- `allow_excision` flag |
-| Schema protection | Yes | Yes | **Complete** -- entid < 10000 blocked |
-| Dangling ref check | Yes | Yes | **Complete** |
-| Excision log | N/A | Yes | **Extension** -- audit trail |
+| Feature | Status |
+|---------|--------|
+| `as-of`, `since` | Complete: the `asOf` and `since` query options, or `Store::q_once_as_of` / `q_once_since` |
+| History | Complete: five-place patterns `[?e ?a ?v ?tx ?added]` |
+| Log | `tx-ids` and `tx-data` in queries |
+| Excision | Not implemented |
 
 ---
 
-## Subscriptions / tx-report-queue
+## Not supported
 
-| Feature | Datomic | pg_mentat | Status |
-|---------|---------|-----------|--------|
-| tx-report-queue | Yes | Yes | **Complete** -- LISTEN/NOTIFY triggers |
-| Subscribe by query | No | Yes | **Extension** -- `mentat_subscribe()` |
-| Unsubscribe | Yes | Yes | **Complete** -- `mentat_unsubscribe()` |
-
----
-
-## mentatd HTTP Protocol
-
-| Feature | Datomic Client | mentatd | Status |
-|---------|---------------|---------|--------|
-| list-databases | Yes | Yes | **Complete** |
-| create-database | Yes | Yes | **Complete** |
-| delete-database | Yes | Yes | **Complete** |
-| connect | Yes | Yes | **Complete** |
-| transact | Yes | Yes | **Complete** |
-| query | Yes | Yes | **Complete** |
-| pull | Yes | Yes | **Complete** |
-| entity | Yes | Yes | **Complete** |
-| EDN serialization | Yes | Yes | **Complete** |
-| Transit+JSON | Yes | Yes | **Complete** |
-| CORS | N/A | Yes | **Complete** |
-| HTTP/2 | Yes | No | Not implemented |
-| Streaming responses | Yes | No | Not implemented |
-
----
-
-## Known Incompatibilities
-
-| Feature | Reason | Workaround |
-|---------|--------|------------|
-| `:db/fn` body language | Datomic fns are JVM Clojure; pg_mentat runs sandboxed mino | Port the body (same contract: `db` + args -> tx-data) |
-| Peer mode | Architecture incompatible (embedded JVM) | Use mentatd HTTP API |
-| Datomic Analytics | Proprietary | PostgreSQL analytics tools |
-| Negative tempids | Not supported | Use string tempids |
-| Peer cache | No equivalent | Application-layer caching |
+| Feature | Notes |
+|---------|-------|
+| `:db/fn` body language | Datomic's are JVM Clojure; mentat runs sandboxed mino. Port the body (same contract: `db` + args → tx-data) |
+| Peer, client and HTTP protocols | mentat is embedded; there is no server |
+| tx-report-queue | Not implemented; the Rust and C APIs have transaction observers instead (`Store::register_observer`), called with the ids of committed transactions that touched the attributes they watch |
+| Negative tempids | Use string tempids |
 
 ---
 
 ## Migration from Datomic
 
-Schema definitions transfer directly. Remove `#db/id` partition references:
+Schema definitions transfer directly. Remove `#db/id` partition references,
+and add `:db/index true` to unique attributes:
 
 ```clojure
 ;; Datomic
@@ -416,10 +269,10 @@ Schema definitions transfer directly. Remove `#db/id` partition references:
   :db/cardinality :db.cardinality/one
   :db.install/_attribute :db.part/db}]
 
-;; pg_mentat (same minus partition boilerplate)
+;; mentat
 [{:db/ident :person/name
   :db/valueType :db.type/string
   :db/cardinality :db.cardinality/one}]
 ```
 
-Queries work unchanged. Transactions work unchanged. Pull patterns work unchanged.
+Queries, transactions and pull patterns carry over, within the limits above.

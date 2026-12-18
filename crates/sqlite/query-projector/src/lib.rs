@@ -17,6 +17,7 @@ macro_rules! bail {
 
 extern crate indexmap;
 extern crate mentat_sql;
+#[cfg(feature = "sqlite")]
 extern crate rusqlite;
 
 extern crate core_traits;
@@ -48,8 +49,8 @@ pub trait RowSource {
     fn next_row(&mut self) -> Result<Option<&dyn SqlRow>>;
 }
 
-/// The rows of an already-run query, held in memory (DuckDB, and anything
-/// else that hands rows back in bulk).
+/// The rows of an already-run query, held in memory (for a backend that
+/// hands rows back in bulk).
 pub struct VecRows {
     rows: std::vec::IntoIter<Vec<SqlValue>>,
     current: Option<Vec<SqlValue>>,
@@ -72,11 +73,13 @@ impl RowSource for VecRows {
 }
 
 /// Streaming rows straight off a rusqlite statement (the SQLite path).
+#[cfg(feature = "sqlite")]
 pub struct RusqliteRows<'stmt> {
     rows: rusqlite::Rows<'stmt>,
     current: Option<Vec<SqlValue>>,
 }
 
+#[cfg(feature = "sqlite")]
 impl<'stmt> RusqliteRows<'stmt> {
     pub fn new(rows: rusqlite::Rows<'stmt>) -> Self {
         RusqliteRows {
@@ -86,6 +89,7 @@ impl<'stmt> RusqliteRows<'stmt> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl RowSource for RusqliteRows<'_> {
     fn next_row(&mut self) -> Result<Option<&dyn SqlRow>> {
         // Copy the row's values out: a rusqlite Row borrows the cursor, which
@@ -115,7 +119,7 @@ use mentat_core::util::Either;
 
 use mentat_db::TypedSQLValue;
 
-use edn::query::{Element, FindSpec, Limit, Variable};
+use edn::query::{Element, FindSpec, Limit, Offset, Variable};
 
 use mentat_query_algebrizer::{AlgebraicQuery, VariableBindings};
 
@@ -469,12 +473,24 @@ pub struct CombinedProjection {
 }
 
 impl CombinedProjection {
-    fn flip_distinct_for_limit(mut self, limit: &Limit) -> Self {
-        if *limit == Limit::Fixed(1) {
+    /// Results are a set, so rows skipped by `:offset` must be distinct ones:
+    /// force DISTINCT (aggregate rows already are). Without an offset, a lone
+    /// row needs no DISTINCT.
+    fn set_distinct_for_paging(mut self, query: &AlgebraicQuery) -> Self {
+        if has_offset(&query.offset) {
+            if self.pre_aggregate_projection.is_none() {
+                self.distinct = true;
+            }
+        } else if query.limit == Limit::Fixed(1) {
             self.distinct = false;
         }
         self
     }
+}
+
+/// True if `offset` skips at least one row (or may, when not yet bound).
+pub fn has_offset(offset: &Offset) -> bool {
+    !matches!(offset, Offset::Unlimited | Offset::Fixed(0))
 }
 
 trait IsPull {
@@ -502,7 +518,14 @@ pub fn query_projection(
     use self::FindSpec::*;
 
     let spec = query.find_spec.clone();
-    if query.is_fully_unit_bound() {
+    // A fully bound query has at most one row, which any offset skips.
+    let skips_all = query.is_fully_unit_bound()
+        && match query.offset {
+            Offset::Fixed(n) => n > 0,
+            Offset::Unlimited => false,
+            Offset::Variable(ref v) => bail!(ProjectorError::UnboundVariable(v.name())),
+        };
+    if query.is_fully_unit_bound() && !skips_all {
         // Do a few gyrations to produce empty results of the right kind for the query.
 
         let variables: BTreeSet<Variable> = spec
@@ -529,7 +552,7 @@ pub fn query_projection(
         let f = Box::new(move || results.clone());
 
         Ok(Either::Left(ConstantProjector::new(spec, f)))
-    } else if query.is_known_empty() {
+    } else if skips_all || query.is_known_empty() {
         // Do a few gyrations to produce empty results of the right kind for the query.
         let empty = QueryOutput::empty_factory(&spec);
         Ok(Either::Left(ConstantProjector::new(spec, empty)))
@@ -542,7 +565,7 @@ pub fn query_projection(
                 } else {
                     CollProjector::combine(spec, elements)
                 }
-                .map(|p| p.flip_distinct_for_limit(&query.limit))
+                .map(|p| p.set_distinct_for_paging(query))
             }
 
             FindScalar(ref element) => {
@@ -552,6 +575,7 @@ pub fn query_projection(
                 } else {
                     ScalarProjector::combine(spec, elements)
                 }
+                .map(|p| p.set_distinct_for_paging(query))
             }
 
             FindRel(ref elements) => {
@@ -563,7 +587,7 @@ pub fn query_projection(
                 } else {
                     RelProjector::combine(spec, column_count, elements)
                 }
-                .map(|p| p.flip_distinct_for_limit(&query.limit))
+                .map(|p| p.set_distinct_for_paging(query))
             }
 
             FindTuple(ref elements) => {
@@ -575,6 +599,7 @@ pub fn query_projection(
                 } else {
                     TupleProjector::combine(spec, column_count, elements)
                 }
+                .map(|p| p.set_distinct_for_paging(query))
             }
         }
         .map(Either::Right)

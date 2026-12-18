@@ -236,7 +236,7 @@ pub enum OpType {
 ///   `[:db.fn/cas e a old-value new-value]`
 ///   `[:db.fn/retractEntity e]`
 ///
-/// This enum lists the built-in functions supported by pg_mentat.
+/// This enum lists the built-in functions the transactor supports.
 /// User-defined transaction functions are not yet supported.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialOrd, PartialEq)]
 pub enum BuiltinTxFn {

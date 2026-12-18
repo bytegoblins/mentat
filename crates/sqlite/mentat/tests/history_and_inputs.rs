@@ -10,9 +10,9 @@
 
 //! Task 12: history patterns `[?e ?a ?v ?tx ?added]`, historical `q` (as-of /
 //! since), and non-scalar `:in` bindings (`[?x ...]`, `[?a ?b]`, `[[?a ?b]]`) on
-//! the SQLite query engine. Behaviors ported from pg_mentat's `history_tests.rs`,
-//! `temporal_tests.rs`, and `input_parameter_tests.rs` (the shipped reference),
-//! using mentat's public `Store` API rather than pg's SPI plumbing.
+//! the SQLite query engine, through mentat's public `Store` API. The cases were
+//! ported from the removed pg_mentat backend's history, temporal and
+//! input-parameter tests.
 
 extern crate mentat;
 

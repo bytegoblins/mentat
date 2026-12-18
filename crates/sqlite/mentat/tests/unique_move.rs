@@ -2,8 +2,7 @@
 //! (reported 2026-11-18 against pg_mentat 1.20.0). An explicit entid never
 //! upserts, as in Datomic: asserting a value another entity holds is a
 //! `:db.error/unique-conflict`. Retracting it from the holder in the same
-//! transaction frees it. pg_mentat's upsert_tests.rs
-//! (test_upsert_move_unique_value_in_one_transaction) runs the same cases.
+//! transaction frees it.
 
 extern crate mentat;
 

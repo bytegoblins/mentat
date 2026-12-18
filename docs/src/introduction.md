@@ -1,64 +1,58 @@
 # Introduction
 
-**pg_mentat** is a PostgreSQL extension that implements Datomic's data model and query language entirely within PostgreSQL. It provides an entity-attribute-value store with immutable history, Datalog query execution, a pull API, temporal queries, and ACID transaction processing -- all accessible through standard SQL function calls.
+**mentat** is a Datomic-like database you embed in your program. It stores
+facts as entity-attribute-value datoms with an immutable transaction log, and
+answers questions in Datalog. Queries, transactions and schema are written in
+[EDN](https://github.com/edn-format/edn).
 
-## What pg_mentat Provides
+## What mentat provides
 
-- **Datomic-compatible schema** -- define attributes with value types, cardinalities, uniqueness constraints, and component semantics
-- **Datalog queries** -- full `:find`, `:where`, `:in`, `:with` support compiled to efficient SQL
-- **Pull API** -- declarative entity retrieval with nested navigation, recursion, and cycle detection
-- **Time travel** -- query the database as-of any past transaction, or view full history
-- **Immutable audit trail** -- every fact ever asserted or retracted is retained
-- **Multi-store isolation** -- run multiple independent databases within a single PostgreSQL instance
-- **mentatd HTTP server** -- Datomic client protocol-compatible HTTP interface
+- **Datomic-style schema**: attributes with value types, cardinalities,
+  uniqueness constraints and component semantics.
+- **Datalog queries**: `:find`, `:where`, `:in`, `:with`, rules, `or`/`not`,
+  predicates and aggregates, compiled to SQL.
+- **Pull API**: declarative entity retrieval with nested navigation,
+  recursion and cycle detection.
+- **Time travel**: query the database as of a past transaction, since one, or
+  over its full history.
+- **Immutable history**: every fact ever asserted or retracted is kept.
+- **Scripting**: an embedded Clojure-dialect interpreter (mino) with a
+  `mentat.store/*` surface.
 
-## Key Facts
+## Where it runs
 
-| Property | Value |
-|----------|-------|
-| Version | 1.5.0 |
-| PostgreSQL | 13, 14, 15, 16 (default), 17, 18 |
-| Rust | 1.90+ |
-| pgrx | 0.19.4 |
-| License | Apache-2.0 |
-| Repository | <https://github.com/gburd/pg_mentat> |
+| Build | Crate | Storage |
+|---|---|---|
+| Rust library | `mentat` (package `mentatdb`) | SQLite, through rusqlite |
+| REPL and batch CLI | `mentat_cli` | the library |
+| C ABI | `mentat_ffi` | the library |
+| SQLite loadable extension | `mentat_sqlite_ext` | its own store file, beside the host's database |
+| Turso store | `mentat_turso` | [Turso](https://github.com/tursodatabase/turso), the Rust rewrite of SQLite |
+| Browser | `mentat_wasm` | the Turso store, compiled to WebAssembly |
 
-## Why pg_mentat?
+Turso is planned to become the only storage engine. The Turso store does not
+yet cover everything the SQLite store does; `TODO.md` in the repository
+tracks the gaps.
 
-Datomic pioneered the idea of an immutable, accumulate-only database with first-class time semantics. pg_mentat brings that model into PostgreSQL, which means:
+## A first look
 
-1. **No separate infrastructure** -- your EAV store lives in the same database as your relational data.
-2. **SQL interop** -- join Datalog query results with regular tables, use PostgreSQL's full ecosystem of tools.
-3. **Operational simplicity** -- backup, replication, monitoring, and access control all use standard PostgreSQL mechanisms.
-4. **Performance** -- queries compile to native SQL executed through PostgreSQL's SPI, benefiting from its query optimizer and index infrastructure.
-
-## How It Works
-
-pg_mentat stores facts (datoms) in nine type-specific narrow tables, each with four covering indexes (EAVT, AEVT, AVET, VAET). Datalog queries are parsed from EDN, compiled into SQL with parameterized bindings, and executed via PostgreSQL's Server Programming Interface (SPI). Results are returned as JSON.
-
-```sql
--- Install the extension
-CREATE EXTENSION pg_mentat;
-
--- Define a schema attribute
-SELECT mentat.t('[
-  {:db/ident       :person/name
-   :db/valueType   :db.type/string
-   :db/cardinality :db.cardinality/one}
-]');
-
--- Assert a fact
-SELECT mentat.t('[{:person/name "Alice"}]');
-
--- Query
-SELECT mentat.q('[:find ?name :where [?e :person/name ?name]]');
-
--- Pull all attributes for the entity
-SELECT mentat.pull('[*]', 10001);
+```sh
+cargo run -p mentat_cli -- -d people.db
 ```
 
-> **Note:** `mentat.t`, `mentat.q`, and `mentat.pull` are convenience aliases for the
-> core `edn_t`, `edn_q`, and `edn_pull` functions (the names shared with the SQLite
-> and DuckDB extensions). The pre-1.9.0 names `mentat_transact`, `mentat_query`, and
-> `mentat_pull` still work as deprecated aliases. See
-> [SQL Function Reference](sql-functions.md) for the full mapping.
+```
+.t [{:db/ident :person/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one}]
+.t [{:person/name "Alice"} {:person/name "Bob"}]
+.q [:find ?name :where [?e :person/name ?name]]
+```
+
+[Getting Started](getting-started.md) walks through the same steps from Rust,
+SQL and the browser.
+
+## Lineage
+
+mentat descends from Mozilla's
+[Project Mentat](https://github.com/mozilla/mentat) (see
+[About Project Mentat](embedded/about.md)). Datomic is a trademark of its
+owner; this project is an independent reimplementation of the model, not
+affiliated with or endorsed by Datomic.

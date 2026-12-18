@@ -10,6 +10,7 @@
 
 extern crate core_traits;
 extern crate edn;
+#[cfg(feature = "sqlite")]
 extern crate rusqlite;
 
 pub mod errors;

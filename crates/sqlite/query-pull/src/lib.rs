@@ -74,7 +74,7 @@ use mentat_core::{Cloned, HasSchema, Keyword, Schema, ValueRc};
 use db_traits::errors::DbError;
 use mentat_db::cache;
 use mentat_query_algebrizer::TemporalBound;
-use mentat_sql::{Dialect, SqlConn, SqlConnExt, SqlValue};
+use mentat_sql::{SqlConn, SqlConnExt, SqlValue};
 
 use edn::query::{NamedPullAttribute, PullAttributeSpec, PullConcreteAttribute};
 
@@ -208,8 +208,7 @@ fn basis_datoms_sql(basis: TemporalBound) -> String {
         }
         // Same rule as the algebrizer's as-of rewrite: an assertion at or
         // before t (and after `since`, if set) with no retraction of the same
-        // (e, a, v) after it and at or before t. `added` is 0/1 on SQLite and
-        // BOOLEAN on DuckDB; bare `t.added` / `NOT r.added` read the same on both.
+        // (e, a, v) after it and at or before t. `added` is 0/1.
         TemporalBound::AsOf(t) | TemporalBound::AsOfSince { as_of: t, .. } => {
             let lower = basis
                 .since()
@@ -247,12 +246,10 @@ fn historical_cache(
     }
     let src = basis_datoms_sql(basis);
     let es = csv(entities);
-    // SQLite keeps fulltext text in `fulltext_values` and the rowid in `v`;
-    // DuckDB stores fulltext values inline (see crates/duckdb/store).
-    let (fts, plain): (Vec<Entid>, Vec<Entid>) = attrs.iter().partition(|a| {
-        db.dialect() == Dialect::Sqlite
-            && schema.attribute_for_entid(**a).is_some_and(|x| x.fulltext)
-    });
+    // Fulltext text lives in `fulltext_values`, with its rowid in `v`.
+    let (fts, plain): (Vec<Entid>, Vec<Entid>) = attrs
+        .iter()
+        .partition(|a| schema.attribute_for_entid(**a).is_some_and(|x| x.fulltext));
     let mut parts = Vec::new();
     if !plain.is_empty() {
         parts.push(format!(
@@ -433,8 +430,8 @@ impl Puller {
     /// The entities that refer to `e` through `attr` on this puller's basis.
     fn referrers(&self, db: &dyn SqlConn, attr: Entid, e: Entid) -> Result<Vec<Entid>> {
         // `IS DISTINCT FROM 0` is SQLite's `IS NOT 0`, so it matches the
-        // partial idx_datoms_vaet (`... WHERE index_vaet IS NOT 0`); DuckDB
-        // has it too. `<> 0` (1.11.0-1.17.x) missed the index and scanned
+        // partial idx_datoms_vaet (`... WHERE index_vaet IS NOT 0`).
+        // `<> 0` (1.11.0-1.17.x) missed the index and scanned
         // every datom of the attribute. Since S: the same live rows, tx > S.
         let live = "SELECT DISTINCT e FROM datoms \
                     WHERE a = ? AND v = ? AND value_type_tag = 0 AND index_vaet IS DISTINCT FROM 0";
@@ -541,8 +538,7 @@ impl Puller {
         }
 
         // Map specs: follow each ref, pull the sub-pattern for every target in
-        // one batch, and nest the results. Each nested map carries `:db/id`
-        // (pg_mentat's edn_pull shape).
+        // one batch, and nest the results. Each nested map carries `:db/id`.
         let db_id = ValueRc::new(Keyword::namespaced("db", "id"));
         for n in self.nested.iter() {
             let mut targets: Vec<(Entid, Vec<Entid>)> = Vec::new();

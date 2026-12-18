@@ -21,8 +21,7 @@
 /// The ident of the attribute that holds a transaction function's source.
 pub const DB_FN_IDENT: &str = ":db/fn";
 
-/// Default bound on tx-fns calling tx-fns (pg_mentat: `mentat.txfn_max_depth`;
-/// embedded: `MENTAT_TXFN_MAX_DEPTH`).
+/// Default bound on tx-fns calling tx-fns (override: `MENTAT_TXFN_MAX_DEPTH`).
 pub const DEFAULT_MAX_DEPTH: usize = 16;
 
 type Res<T> = Result<T, String>;
@@ -125,8 +124,8 @@ where
     if depth >= max_depth {
         return Err(format!(
             ":db.error/txfn-depth transaction function {ident} exceeded the tx-fn \
-             depth limit ({max_depth}; mentat.txfn_max_depth on PostgreSQL, \
-             MENTAT_TXFN_MAX_DEPTH embedded). A tx-fn that returns calls to itself \
+             depth limit ({max_depth}; set MENTAT_TXFN_MAX_DEPTH to change it). \
+             A tx-fn that returns calls to itself \
              (directly or indirectly) must terminate."
         ));
     }

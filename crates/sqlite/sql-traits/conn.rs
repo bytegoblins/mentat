@@ -9,8 +9,8 @@
 // specific language governing permissions and limitations under the License.
 
 //! The storage seam: the few SQL operations the mentat engine (transactor,
-//! query runner, projector, pull) needs from a database, so the same engine can
-//! run on SQLite (the CLI and library) and on DuckDB (the DuckDB extension).
+//! query runner, projector, pull) needs from a database, so the engine is not
+//! tied to rusqlite.
 //!
 //! `mentat_sql::SqliteConn` implements [`SqlConn`] over a `rusqlite::Connection`,
 //! keeping its statement cache, so the SQLite path runs the same SQL it always
@@ -19,8 +19,7 @@
 
 use std::fmt;
 
-/// A SQL value as the engine stores it: SQLite's five storage classes. DuckDB
-/// maps these onto the members of its `v` column's `UNION` type.
+/// A SQL value as the engine stores it: SQLite's five storage classes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SqlValue {
     Null,
@@ -69,12 +68,11 @@ impl SqlValue {
     }
 }
 
-/// Which SQL dialect a connection speaks. The engine's SQL is SQLite's; a
-/// handful of statements (DDL, temp tables, fulltext) differ on DuckDB.
+/// Which SQL dialect a connection speaks. Only SQLite's today; the hook
+/// stays for a Turso dialect (TODO.md §3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     Sqlite,
-    DuckDb,
 }
 
 /// An error from the underlying database, carried as text so the trait stays
@@ -189,29 +187,10 @@ pub trait SqlConn {
     /// Number of result columns of `sql` (prepared, not run).
     fn column_count(&self, sql: &str) -> Result<usize, SqlError>;
 
-    /// Resolve unqualified table names in `schema` (DuckDB's search path,
-    /// `"catalog".schema`; SQLite has no schemas and never calls this).
-    fn use_schema(&self, schema: &str) -> Result<(), SqlError> {
-        self.execute_batch(&format!(
-            "SET search_path = '{}'",
-            schema.replace('\'', "''")
-        ))
-    }
-
-    /// DuckDB: the database (catalog) this connection opened in, where a
-    /// store whose name names no attached database lives. Read when the
-    /// connection was wrapped: `use_schema` moves `current_database()`.
-    /// SQLite has no catalogs and never calls this.
-    fn home_catalog(&self) -> Result<String, SqlError> {
-        Err(SqlError::new("this connection has no catalogs"))
-    }
-
     /// As [`SqlConn::query`], but the connection may keep the statement
     /// prepared for reuse. Only for a single-table statement on the store's
     /// own bookkeeping tables in which every value that varies is a bound
-    /// parameter: on DuckDB 1.5.x a reused plan keeps the statistics it was
-    /// planned with (duckdb/duckdb#24696; joins: #24182), so a literal, or a
-    /// join, can keep matching nothing after rows arrive.
+    /// parameter, so a reused plan can't go stale on the data.
     fn query_cached(
         &self,
         sql: &str,

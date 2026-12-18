@@ -1,7 +1,7 @@
 // Copyright 2016-2018 Mozilla
 //
-// The query-grammar contract shared by the SQLite and PostgreSQL backends.
-// Every item here must parse identically in both repos' copies of `edn`.
+// The query-grammar contract the query engines rely on: every form here must
+// keep parsing to the AST shown.
 
 use edn::parse;
 use edn::query::{PatternNonValuePlace, WhereClause};

@@ -11,3 +11,12 @@ debugcli = ["run", "-p", "mentat_cli"]
 # (mentat_db::new_connection), which sidesteps most of the same contention.
 [env]
 LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_DEFAULT_MEMSTATUS=0"
+
+# Browser builds: getrandom 0.3 (via turso_core) takes its randomness from
+# JavaScript only with this cfg. Set here, not in RUSTFLAGS, which would
+# replace it.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg=getrandom_backend="wasm_js"']
+# `cargo test --target wasm32-unknown-unknown` runs tests in Node with this
+# (installed with `cargo install wasm-bindgen-cli --version 0.2.130`).
+runner = "wasm-bindgen-test-runner"

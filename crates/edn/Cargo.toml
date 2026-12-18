@@ -27,6 +27,12 @@ peg = "~0.8"
 bytes = "1.8.0"
 hex = "0.4.3"
 
+# Browser builds (wasm32-unknown-unknown): uuid's v4 randomness and chrono's
+# clock come from JavaScript there.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+uuid = { version = "~1.29", features = ["js"] }
+chrono = { version = "~0.4", features = ["wasmbind"] }
+
 [dev-dependencies]
 serde_test = "~1.0"
 serde_json = "~1.0"

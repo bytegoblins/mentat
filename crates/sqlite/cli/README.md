@@ -23,8 +23,8 @@ cargo run -p mentat_cli --features mino -- -d my.db    # with .eval
 | `.query_prepared EDN` | prepare, then run, timed |
 | `.schema`, `.cache :a/b forward\|reverse\|both`, `.timer on\|off`, `.help`, `.exit` | |
 
-Query options are the JSON object SQL `edn_q` takes (pg_mentat, the SQLite and
-DuckDB extensions), parsed by the same `mentat::options_from_json`:
+Query options are the JSON object the SQLite extension's `edn_q` takes, parsed
+by the same `mentat::options_from_json`:
 
 ```
 .q [:find ?age . :in ?name :where [?e :person/name ?name] [?e :person/age ?age]] {"inputs": ["Alice"]}

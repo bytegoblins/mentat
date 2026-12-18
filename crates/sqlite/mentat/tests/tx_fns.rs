@@ -9,10 +9,9 @@
 // specific language governing permissions and limitations under the License.
 
 //! Built-in transaction functions `:db.fn/cas` and `:db/retractEntity` on the
-//! SQLite transactor. Ported from pg_mentat's `cas_tests.rs`,
-//! `retraction_tests.rs`, and `comprehensive_retract_tests.rs` (the shipped
-//! reference for the semantics), using mentat's public `Store` transact/query
-//! API rather than pg's SPI plumbing.
+//! SQLite transactor, through mentat's public `Store` transact/query API. The
+//! cases were ported from the removed pg_mentat backend's cas and retraction
+//! tests.
 
 extern crate mentat;
 
@@ -271,7 +270,7 @@ fn test_retract_entity_recurses_into_component() {
 
 #[test]
 fn test_retract_entity_retracts_incoming_refs() {
-    // Issue #326: like Datomic (and pg_mentat), retractEntity also retracts
+    // Issue #326: like Datomic, retractEntity also retracts
     // datoms where `e` is a ref *value*, so no dangling ref survives. The
     // referrer itself stays.
     let mut store = setup();
