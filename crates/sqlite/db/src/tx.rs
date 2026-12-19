@@ -461,11 +461,18 @@ where
             if attribute.unique.is_none() {
                 continue;
             }
+            // Who asserts each value, in entid order (the trie's), so the
+            // check below is linear: scanning `evs` for every value was
+            // quadratic in the number of entities in the transaction.
+            let mut asserting: HashMap<&TypedValue, Vec<Entid>> = HashMap::new();
             for (&e, ars) in evs {
                 for v in &ars.add {
-                    if let Some((&other, _)) =
-                        evs.iter().find(|(&o, ars)| o != e && ars.add.contains(v))
-                    {
+                    asserting.entry(v).or_default().push(e);
+                }
+            }
+            for (&e, ars) in evs {
+                for v in &ars.add {
+                    if let Some(&other) = asserting[v].iter().find(|&&o| o != e) {
                         bail!(self.unique_conflict(*a, attribute, v, other, e));
                     }
                     held.push(((*a, v.clone()), attribute, e));
