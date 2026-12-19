@@ -14,7 +14,16 @@ use edn;
 
 use anyhow::Error;
 
-use mentat::{AutoIndex, CacheDirection};
+pub use mentat_transaction::CacheDirection;
+
+/// The `.tune` modes. The Turso store has no index tuning yet, so these only
+/// parse (`.tune` reports that it is unavailable).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutoIndex {
+    Off,
+    Schema,
+    Adaptive,
+}
 
 pub static COMMAND_CACHE: &str = "cache";
 pub static COMMAND_CLOSE: &str = "close";
@@ -31,6 +40,8 @@ pub static COMMAND_QUERY_LONG: &str = "query";
 pub static COMMAND_QUERY_SHORT: &str = "q";
 pub static COMMAND_QUERY_EXPLAIN_LONG: &str = "explain_query";
 pub static COMMAND_QUERY_EXPLAIN_SHORT: &str = "eq";
+pub static COMMAND_QUERY_EXPLAIN_ANALYZE_LONG: &str = "explain_analyze";
+pub static COMMAND_QUERY_EXPLAIN_ANALYZE_SHORT: &str = "ea";
 pub static COMMAND_QUERY_PREPARED_LONG: &str = "query_prepared";
 pub static COMMAND_SCHEMA: &str = "schema";
 pub static COMMAND_TIMER_LONG: &str = "timer";
@@ -51,9 +62,11 @@ pub enum Command {
     OpenEncrypted(String, String),
     /// `(pattern, entity)`.
     Pull(String, String),
-    /// A query, optionally followed by JSON options (`mentat::options_from_json`).
+    /// A query, optionally followed by JSON options (`mentat_transaction::options::options_from_json`).
     Query(String),
-    QueryExplain(String),
+    /// `.explain_query` (`false`) or `.explain_analyze` (`true`): a query,
+    /// optionally followed by JSON options, as for `Query`.
+    QueryExplain(String, bool),
     QueryPrepared(String),
     Schema,
     Timer(bool),
@@ -127,7 +140,7 @@ impl Command {
     /// TODO: for query and transact commands, they will be considered complete if a parsable EDN has been entered as an argument
     pub fn is_complete(&self) -> bool {
         match self {
-            Command::Query(args) => match split_query(args) {
+            Command::Query(args) | Command::QueryExplain(args, _) => match split_query(args) {
                 Some((q, opts)) => {
                     edn::parse::value(q).is_ok()
                         && (opts.is_empty()
@@ -135,9 +148,9 @@ impl Command {
                 }
                 None => false,
             },
-            &Command::QueryExplain(ref args)
-            | &Command::QueryPrepared(ref args)
-            | &Command::Transact(ref args) => edn::parse::value(args).is_ok(),
+            &Command::QueryPrepared(ref args) | &Command::Transact(ref args) => {
+                edn::parse::value(args).is_ok()
+            }
             Command::Eval(src) => form_end(src, true).is_some(),
             &Command::Cache(_, _)
             | &Command::Pull(_, _)
@@ -169,7 +182,7 @@ impl Command {
             | &Command::Help(_)
             | &Command::Open(_)
             | &Command::OpenEncrypted(_, _)
-            | &Command::QueryExplain(_)
+            | &Command::QueryExplain(_, _)
             | &Command::Timer(_)
             | &Command::Schema => true,
         }
@@ -198,7 +211,12 @@ impl Command {
                 format!(".{} {} {}", COMMAND_OPEN_ENCRYPTED, db, key)
             }
             Command::Query(ref args) => format!(".{} {}", COMMAND_QUERY_LONG, args),
-            Command::QueryExplain(ref args) => format!(".{} {}", COMMAND_QUERY_EXPLAIN_LONG, args),
+            Command::QueryExplain(ref args, false) => {
+                format!(".{} {}", COMMAND_QUERY_EXPLAIN_LONG, args)
+            }
+            Command::QueryExplain(ref args, true) => {
+                format!(".{} {}", COMMAND_QUERY_EXPLAIN_ANALYZE_LONG, args)
+            }
             Command::QueryPrepared(ref args) => {
                 format!(".{} {}", COMMAND_QUERY_PREPARED_LONG, args)
             }
@@ -280,7 +298,8 @@ peg::parser!(grammar cli() for str {
     }
     rule open() -> Parsed = "open" a:args() ignored() { exactly(a, 1).map(|a| Command::Open(a[0].clone())) }
     rule close() -> Parsed = "close" a:bare_args() { no_args(a, Command::Close) }
-    rule explain_query() -> Parsed = ("explain_query" / "eq") a:edn_arg() { Ok(Command::QueryExplain(a)) }
+    rule explain_query() -> Parsed = ("explain_query" / "eq") a:edn_arg() { Ok(Command::QueryExplain(a, false)) }
+    rule explain_analyze() -> Parsed = ("explain_analyze" / "ea") a:edn_arg() { Ok(Command::QueryExplain(a, true)) }
     rule exit() -> Parsed = ("exit" / "e") a:bare_args() { no_args(a, Command::Exit) }
     rule query_prepared() -> Parsed = "query_prepared" a:edn_arg() { Ok(Command::QueryPrepared(a)) }
     rule query() -> Parsed = ("query" / "q") a:edn_arg() { Ok(Command::Query(a)) }
@@ -289,7 +308,7 @@ peg::parser!(grammar cli() for str {
 
     pub rule command() -> Parsed = sp()* "." c:(
           help() / import() / timer() / tune() / eval() / pull() / cache() / open_encrypted()
-        / open() / close() / explain_query() / exit() / query_prepared() / query() / schema()
+        / open() / close() / explain_analyze() / explain_query() / exit() / query_prepared() / query() / schema()
         / transact()) { c }
 });
 
@@ -722,7 +741,11 @@ mod tests {
         assert!(command(".cache :foo/bar sideways").is_err());
         assert_eq!(
             command(".eq [:find ?x :where [?x _ _]]").unwrap(),
-            Command::QueryExplain("[:find ?x :where [?x _ _]]".into())
+            Command::QueryExplain("[:find ?x :where [?x _ _]]".into(), false)
+        );
+        assert_eq!(
+            command(".ea [:find ?x :where [?x _ _]] {\"asOf\": 5}").unwrap(),
+            Command::QueryExplain("[:find ?x :where [?x _ _]] {\"asOf\": 5}".into(), true)
         );
         assert_eq!(
             command(".query_prepared [:find ?x]").unwrap(),

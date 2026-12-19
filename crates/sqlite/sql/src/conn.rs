@@ -10,7 +10,7 @@
 
 //! The rusqlite implementation of the storage seam (`sql_traits::conn`).
 
-use sql_traits::conn::{Dialect, SqlConn, SqlError, SqlRow, SqlValue};
+use sql_traits::conn::{Dialect, QueryRunStats, SqlConn, SqlError, SqlRow, SqlValue};
 
 // ---------------------------------------------------------------------------
 // rusqlite
@@ -147,6 +147,39 @@ impl SqlConn for SqliteConn<'_> {
         each_row(&mut rows, f)
     }
 
+    fn query_named_stats(
+        &self,
+        sql: &str,
+        params: &[(&str, SqlValue)],
+    ) -> Result<Option<QueryRunStats>, SqlError> {
+        use rusqlite::StatementStatus as S;
+        // Not `prepare_cached`: a cached statement's counters add up over runs.
+        let mut stmt = self.0.prepare(sql).map_err(sql_error)?;
+        let owned: Vec<Param> = params.iter().map(|(_, v)| Param(v)).collect();
+        let named: Vec<(&str, &dyn rusqlite::types::ToSql)> = params
+            .iter()
+            .zip(owned.iter())
+            .map(|((k, _), p)| (*k, p as &dyn rusqlite::types::ToSql))
+            .collect();
+        let mut n = 0u64;
+        {
+            let mut rows = stmt.query(named.as_slice()).map_err(sql_error)?;
+            while rows.next().map_err(sql_error)?.is_some() {
+                n += 1;
+            }
+        }
+        let counters = [
+            ("vm_step", S::VmStep),
+            ("fullscan_step", S::FullscanStep),
+            ("sort", S::Sort),
+            ("autoindex", S::AutoIndex),
+        ]
+        .into_iter()
+        .map(|(name, s)| (name, stmt.get_status(s).max(0) as u64))
+        .collect();
+        Ok(Some(QueryRunStats { rows: n, counters }))
+    }
+
     fn max_variables(&self) -> usize {
         self.0
             .limit(rusqlite::limits::Limit::SQLITE_LIMIT_VARIABLE_NUMBER)
@@ -167,6 +200,25 @@ impl SqlConn for SqliteConn<'_> {
 mod tests {
     use super::*;
     use sql_traits::conn::SqlConnExt;
+
+    #[test]
+    fn query_named_stats_counts_one_run() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        let w = SqliteConn(&c);
+        let conn: &dyn SqlConn = &w;
+        conn.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1), (2), (3);")
+            .unwrap();
+        let sql = "SELECT a FROM t WHERE a >= $min";
+        for _ in 0..2 {
+            // Fresh counters each run: a full scan of 3 rows steps twice.
+            let s = conn
+                .query_named_stats(sql, &[("$min", 2.into())])
+                .unwrap()
+                .unwrap();
+            assert_eq!(s.rows, 2);
+            assert!(s.counters.contains(&("fullscan_step", 2)), "{s:?}");
+        }
+    }
 
     #[test]
     fn rusqlite_conn_round_trips_through_the_seam() {

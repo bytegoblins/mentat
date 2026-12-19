@@ -1,6 +1,6 @@
 {
   # mentat: a Datomic-like store, embedded on SQLite (moving to Turso).
-  #   nix build .#mentat-cli        # embedded SQLite CLI (crates/sqlite/cli)
+  #   nix build .#mentat-cli        # CLI on the Turso store (crates/sqlite/cli)
   #   nix develop                   # dev shell: rust + rusqlite build deps
   description = "mentat - Datomic-like store, embedded on SQLite";
 
@@ -105,7 +105,7 @@
         packages = {
           default = self.packages.${system}.mentat-cli;
 
-          # SQLite embedded CLI (crates/sqlite/cli, crate `mentat_cli`).
+          # The CLI on the Turso store (crates/sqlite/cli, crate `mentat_cli`).
           mentat-cli = mkCargoBin { pname = "mentat-cli"; cargoPkg = "mentat_cli"; };
         };
 

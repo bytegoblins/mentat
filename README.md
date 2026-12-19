@@ -198,9 +198,9 @@ indexes it created and recorded in its registry (`mentat_managed_indexes`),
 never ones you made.
 
 - Choose the mode: `Store::set_auto_index(AutoIndex::Adaptive)`,
-  `MENTAT_AUTO_INDEX=adaptive`, or `.tune adaptive` in the CLI.
-- See what it would do: `Store::tune_indexes(true)`, or `.tune`.
-- Apply now: `Store::tune_indexes(false)`, or `.tune!`.
+  or `MENTAT_AUTO_INDEX=adaptive`.
+- See what it would do: `Store::tune_indexes(true)`.
+- Apply now: `Store::tune_indexes(false)`.
 
 Tuning also runs on its own after a number of queries.
 
@@ -210,8 +210,8 @@ Tuning also runs on its own after a number of queries.
 
 Mentat embeds [mino](docs/src/scripting.md), a Clojure-dialect interpreter
 (`crates/mino`), which exposes a `mentat.store/*` surface for scripting
-transactions and queries. Use it from Rust (the `mino` feature of `mentat`),
-from the CLI (`.eval`, built with `--features mino`), or from SQL through the
+transactions and queries. Use it from Rust (the `mino` feature of `mentat`)
+or from SQL through the
 SQLite extension's `edn_eval(db_path, script)`, where `(mentat.store/open)`
 with no argument opens the store at `db_path`:
 

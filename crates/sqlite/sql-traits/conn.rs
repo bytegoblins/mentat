@@ -68,11 +68,13 @@ impl SqlValue {
     }
 }
 
-/// Which SQL dialect a connection speaks. Only SQLite's today; the hook
-/// stays for a Turso dialect (TODO.md §3).
+/// Which SQL dialect a connection speaks. Turso parses SQLite's SQL; its
+/// dialect differs only where its planner needs other hints (see
+/// `query_sql::Constraint::IndexHint`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     Sqlite,
+    Turso,
 }
 
 /// An error from the underlying database, carried as text so the trait stays
@@ -152,6 +154,16 @@ impl SqlRow for Vec<SqlValue> {
     }
 }
 
+/// One run of a statement, as the engine counted it. Neither SQLite nor Turso
+/// times individual plan steps (there is no Postgres-style `EXPLAIN
+/// ANALYZE`), so this is the row count plus the engine's own counters, named
+/// as the engine names them (`fullscan_step`, `rows_read`, ...).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueryRunStats {
+    pub rows: u64,
+    pub counters: Vec<(&'static str, u64)>,
+}
+
 /// The SQL operations the engine needs. Positional parameters are `?`; named
 /// parameters (`$name`, used by the query builder) go through
 /// [`SqlConn::query_named`].
@@ -180,6 +192,18 @@ pub trait SqlConn {
         params: &[(&str, SqlValue)],
         f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
     ) -> Result<(), SqlError>;
+
+    /// Run a query to completion on a freshly prepared statement, discarding
+    /// its rows, and return the engine's counters for that one run (the
+    /// `explain analyze` of `mentat_transaction::query::q_explain_on`).
+    /// `None`: this engine has no per-statement counters.
+    fn query_named_stats(
+        &self,
+        _sql: &str,
+        _params: &[(&str, SqlValue)],
+    ) -> Result<Option<QueryRunStats>, SqlError> {
+        Ok(None)
+    }
 
     /// The most bound parameters one statement may take.
     fn max_variables(&self) -> usize;

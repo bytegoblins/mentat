@@ -12,42 +12,37 @@
 // `Duration` (still shipped; the crate only nudges toward `std::time`).
 #![allow(deprecated)]
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::LazyLock;
 
 use anyhow::Error;
 
-use linefeed::Interface;
-
 use tabwriter::TabWriter;
 
-use termion::{color, style};
+use nu_ansi_term::Style;
 
 use time::{Duration, Instant};
 
-use core_traits::StructuredMap;
+use core_traits::{Binding, StructuredMap, TypedValue};
 
-use mentat::{
-    Binding, CacheDirection, Keyword, QueryExplanation, QueryInputs, QueryOutput, QueryResults,
-    Queryable, Store, TxReport, TypedValue, Variable,
-};
+use edn::query::Variable;
+use mentat_core::{HasSchema, Keyword, TxReport};
+use mentat_query_algebrizer::{QueryInputs, TemporalBound};
+use mentat_query_projector::{QueryOutput, QueryResults};
+use mentat_transaction::options::options_from_json;
+use mentat_transaction::query::QueryExplanation;
+use mentat_turso::{TursoConn, TursoStore};
 
-use crate::command_parser::Command;
+use crate::command_parser::{AutoIndex, CacheDirection, Command};
 
 use crate::command_parser::{
     split_query, COMMAND_CACHE, COMMAND_EVAL, COMMAND_EXIT_LONG, COMMAND_EXIT_SHORT, COMMAND_HELP,
-    COMMAND_IMPORT_LONG, COMMAND_OPEN, COMMAND_PULL, COMMAND_QUERY_EXPLAIN_LONG,
-    COMMAND_QUERY_EXPLAIN_SHORT, COMMAND_QUERY_LONG, COMMAND_QUERY_PREPARED_LONG,
-    COMMAND_QUERY_SHORT, COMMAND_SCHEMA, COMMAND_TIMER_LONG, COMMAND_TRANSACT_LONG,
-    COMMAND_TRANSACT_SHORT, COMMAND_TUNE,
+    COMMAND_IMPORT_LONG, COMMAND_OPEN, COMMAND_PULL, COMMAND_QUERY_EXPLAIN_ANALYZE_LONG,
+    COMMAND_QUERY_EXPLAIN_ANALYZE_SHORT, COMMAND_QUERY_EXPLAIN_LONG, COMMAND_QUERY_EXPLAIN_SHORT,
+    COMMAND_QUERY_LONG, COMMAND_QUERY_PREPARED_LONG, COMMAND_QUERY_SHORT, COMMAND_SCHEMA,
+    COMMAND_TIMER_LONG, COMMAND_TRANSACT_LONG, COMMAND_TRANSACT_SHORT, COMMAND_TUNE,
 };
-
-// These are still defined when this feature is disabled (so that we can
-// give decent error messages when a user tries open_encrypted when
-// we weren't compiled with sqlcipher), but they're unused, since we
-// omit them from help message (since they wouldn't work).
-#[cfg(feature = "sqlcipher")]
-use crate::command_parser::COMMAND_OPEN_ENCRYPTED;
 
 use crate::input::InputReader;
 use crate::input::InputResult::{Empty, Eof, MetaCommand, More};
@@ -61,9 +56,6 @@ static HELP_COMMANDS: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::ne
 
         (COMMAND_OPEN, "Open a database at path."),
 
-        #[cfg(feature = "sqlcipher")]
-        (COMMAND_OPEN_ENCRYPTED, "Open an encrypted database at path using the provided key."),
-
         (COMMAND_SCHEMA, "Output the schema for the current open database."),
 
         (COMMAND_IMPORT_LONG, "Transact the contents of a file against the current open database."),
@@ -73,31 +65,28 @@ static HELP_COMMANDS: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::ne
 
         (COMMAND_PULL, "Pull an entity. Usage: `.pull [*] 65536` or `.pull [:person/name] :some/ident`."),
 
-        (COMMAND_EVAL, "Evaluate a mino script against the open database (`(mentat.store/open)` opens it). Needs the `mino` feature."),
+        (COMMAND_EVAL, "Evaluate a mino script against the open database. Not yet available on the Turso store."),
 
-        (COMMAND_TUNE, "Index tuning. `.tune` shows what would change, `.tune!` applies it, `.tune off|schema|adaptive` sets the mode."),
+        (COMMAND_TUNE, "Index tuning (`.tune`, `.tune!`, `.tune off|schema|adaptive`). Not yet available on the Turso store."),
 
-        (COMMAND_QUERY_PREPARED_LONG, "Prepare a query against the current open database, then run it, timed."),
+        (COMMAND_QUERY_PREPARED_LONG, "Prepare a query, then run it, timed. Not yet available on the Turso store."),
 
         (COMMAND_TRANSACT_LONG, "Execute a transact against the current open database."),
         (COMMAND_TRANSACT_SHORT, "Shortcut for `.transact`. Execute a transact against the current open database."),
 
-        (COMMAND_QUERY_EXPLAIN_LONG, "Show the SQL and query plan that would be executed for a given query."),
-        (COMMAND_QUERY_EXPLAIN_SHORT, "Shortcut for `.explain_query`. Show the SQL and query plan that would be executed for a given query."),
+        (COMMAND_QUERY_EXPLAIN_LONG, "Show the SQL a query compiles to, its arguments, and the engine's query plan. Takes the same JSON options as `.query`."),
+        (COMMAND_QUERY_EXPLAIN_SHORT, "Shortcut for `.explain_query`."),
+        (COMMAND_QUERY_EXPLAIN_ANALYZE_LONG, "`.explain_query`, then run the SQL once: its time, row count and the engine's counters (rows read, b-tree seeks, full-scan steps, sorts)."),
+        (COMMAND_QUERY_EXPLAIN_ANALYZE_SHORT, "Shortcut for `.explain_analyze`."),
 
         (COMMAND_TIMER_LONG, "Enable or disable timing of query and transact operations."),
 
-        (COMMAND_CACHE, "Cache an attribute. Usage: `.cache :foo/bar reverse`"),
+        (COMMAND_CACHE, "Cache an attribute (`.cache :foo/bar reverse`). Not yet available on the Turso store."),
     ]
 });
 
 fn eprint_out(s: &str) {
-    eprint!(
-        "{green}{s}{reset}",
-        green = color::Fg(crate::GREEN),
-        s = s,
-        reset = color::Fg(color::Reset)
-    );
+    eprint!("{}", crate::GREEN.paint(s));
 }
 
 fn parse_namespaced_keyword(input: &str) -> Option<Keyword> {
@@ -113,12 +102,7 @@ fn format_time(duration: Duration) {
     let m_nanos = duration.whole_nanoseconds();
     if let Some(nanos) = Some(m_nanos) {
         if nanos < 1_000 {
-            eprintln!(
-                "{bold}{nanos}{reset}ns",
-                bold = style::Bold,
-                nanos = nanos,
-                reset = style::Reset
-            );
+            eprintln!("{}ns", Style::new().bold().paint(nanos.to_string()));
             return;
         }
     }
@@ -126,43 +110,28 @@ fn format_time(duration: Duration) {
     let m_micros = duration.whole_microseconds();
     if let Some(micros) = Some(m_micros) {
         if micros < 1_000 {
-            eprintln!(
-                "{bold}{micros}{reset}µs",
-                bold = style::Bold,
-                micros = micros,
-                reset = style::Reset
-            );
+            eprintln!("{}µs", Style::new().bold().paint(micros.to_string()));
             return;
         }
 
         if micros < 1_000_000 {
             // Print as millis.
             let millis = (micros as f64) / 1000f64;
-            eprintln!(
-                "{bold}{millis}{reset}ms",
-                bold = style::Bold,
-                millis = millis,
-                reset = style::Reset
-            );
+            eprintln!("{}ms", Style::new().bold().paint(millis.to_string()));
             return;
         }
     }
 
     let millis = duration.whole_milliseconds();
     let seconds = (millis as f64) / 1000f64;
-    eprintln!(
-        "{bold}{seconds}{reset}s",
-        bold = style::Bold,
-        seconds = seconds,
-        reset = style::Reset
-    );
+    eprintln!("{}s", Style::new().bold().paint(seconds.to_string()));
 }
 
 /// Executes input and maintains state of persistent items.
 pub struct Repl {
     input_reader: InputReader,
     path: String,
-    store: Store,
+    store: TursoStore,
     timer_on: bool,
     /// Commands that failed (batch mode exits non-zero if any did).
     pub errors: usize,
@@ -174,6 +143,13 @@ macro_rules! fail {
         eprintln!($($arg)*);
         $self.errors += 1;
     }};
+}
+
+/// A command the Turso store can't run yet (see TODO.md §3.5).
+macro_rules! unavailable {
+    ($self:ident, $cmd:expr) => {
+        fail!($self, ".{} is not available on the Turso store yet", $cmd)
+    };
 }
 
 impl Repl {
@@ -197,21 +173,12 @@ impl Repl {
         input: Option<Box<dyn std::io::BufRead>>,
     ) -> Result<Repl, String> {
         let batch = input.is_some();
-        let interface = if tty && !batch {
-            Some(
-                Interface::new("mentat")
-                    .map_err(|_| "failed to create tty interface; try --no-tty")?,
-            )
-        } else {
-            None
-        };
-
-        let mut input_reader = InputReader::new(interface);
+        let mut input_reader = InputReader::new(tty && !batch)?;
         if let Some(input) = input {
             input_reader.set_source(input);
         }
 
-        let store = Store::open("").map_err(|e| e.to_string())?;
+        let store = TursoStore::open_in_memory().map_err(|e| e.to_string())?;
         Ok(Repl {
             input_reader,
             path: "".to_string(),
@@ -260,22 +227,18 @@ impl Repl {
         self.input_reader.save_history();
     }
 
-    fn cache(&mut self, attr: String, direction: CacheDirection) {
-        if let Some(kw) = parse_namespaced_keyword(attr.as_str()) {
-            match self.store.cache(&kw, direction) {
-                Result::Ok(_) => (),
-                Result::Err(e) => eprintln!("Couldn't cache attribute: {}", e),
-            };
-        } else {
-            eprintln!("Invalid attribute {}", attr);
+    fn cache(&mut self, attr: String, _direction: CacheDirection) {
+        if parse_namespaced_keyword(attr.as_str()).is_none() {
+            return fail!(self, "Invalid attribute {}", attr);
         }
+        unavailable!(self, COMMAND_CACHE);
     }
 
     /// Runs a single command input.
     fn handle_command(&mut self, cmd: Command) -> bool {
         let should_print_times = self.timer_on && cmd.is_timed();
 
-        let mut start = Instant::now();
+        let start = Instant::now();
         let mut end: Option<Instant> = None;
 
         match cmd {
@@ -304,15 +267,11 @@ impl Repl {
             Command::Eval(src) => self.eval(&src),
             Command::Pull(pattern, entity) => self.pull(&pattern, &entity),
             Command::Tune(mode, apply) => self.tune(mode, apply),
-            Command::OpenEncrypted(db, encryption_key) => {
-                match self.open_with_key(db, &encryption_key) {
-                    Ok(_) => println!(
-                        "Database {:?} opened with key {:?}",
-                        self.db_name(),
-                        encryption_key
-                    ),
-                    Err(e) => eprintln!("{}", e),
-                }
+            Command::OpenEncrypted(_, _) => {
+                fail!(
+                    self,
+                    "encrypted databases are not supported on the Turso store yet"
+                );
             }
             Command::Query(query) => {
                 let r = self.query(&query).and_then(|o| {
@@ -323,38 +282,16 @@ impl Repl {
                     fail!(self, "{}.", err);
                 }
             }
-            Command::QueryExplain(query) => {
-                self.explain_query(query);
+            Command::QueryExplain(args, analyze) => {
+                if let Err(err) = self.explain(&args, analyze) {
+                    fail!(self, "{}.", err);
+                }
             }
-            Command::QueryPrepared(query) => {
-                self.store
-                    .q_prepare(query.as_str(), None)
-                    .and_then(|mut p| {
-                        let prepare_end = Instant::now();
-                        if should_print_times {
-                            eprint_out("Prepare time");
-                            eprint!(": ");
-                            format_time(prepare_end - start);
-                        }
-                        // TODO: This is a hack.
-                        start = Instant::now();
-                        let r = p.run(None);
-                        end = Some(Instant::now());
-                        r
-                    })
-                    .map(|o| self.print_results(o))
-                    .map_err(|err| {
-                        eprintln!("{:?}.", err);
-                    })
-                    .ok();
-            }
+            Command::QueryPrepared(_) => unavailable!(self, COMMAND_QUERY_PREPARED_LONG),
             Command::Schema => {
-                match self.store.current_schema() {
-                    Ok(schema) => match schema.to_edn_value().to_pretty(120) {
-                        Ok(s) => println!("{}", s),
-                        Err(e) => eprintln!("{}", e),
-                    },
-                    Err(e) => eprintln!("{}", e),
+                match self.store.schema().to_edn_value().to_pretty(120) {
+                    Ok(s) => println!("{}", s),
+                    Err(e) => fail!(self, "{}", e),
                 };
             }
 
@@ -377,28 +314,79 @@ impl Repl {
     }
 
     /// `.q QUERY [OPTIONS]`: the options are edn_q's JSON, via the shared
-    /// `mentat::options_from_json`.
+    /// `options_from_json`.
     fn query(&mut self, args: &str) -> Result<QueryOutput, Error> {
+        let (query, inputs, temporal) = self.query_and_options(args)?;
+        Ok(self.store.q_temporal(query, inputs, temporal)?)
+    }
+
+    fn query_and_options<'a>(
+        &self,
+        args: &'a str,
+    ) -> Result<(&'a str, QueryInputs, Option<TemporalBound>), Error> {
         let (query, opts) = split_query(args).unwrap_or((args, ""));
         let opts: serde_json::Value = if opts.is_empty() {
             serde_json::Value::Null
         } else {
             serde_json::from_str(opts).map_err(|e| anyhow::anyhow!("options are not JSON: {e}"))?
         };
-        let schema = self.store.current_schema()?;
-        let (inputs, temporal) = mentat::options_from_json(&schema, query, &opts)?;
-        Ok(self.store.q_once_temporal(query, inputs, temporal)?)
+        let (inputs, temporal) = options_from_json(self.store.schema(), query, &opts)?;
+        Ok((query, inputs, temporal))
+    }
+
+    /// `.explain_query` / `.explain_analyze`: the generated SQL and its
+    /// arguments, the engine's plan as a tree (as the sqlite3 shell draws
+    /// `EXPLAIN QUERY PLAN`), and with `analyze` one run's time and counters.
+    fn explain(&mut self, args: &str, analyze: bool) -> Result<(), Error> {
+        let (query, inputs, temporal) = self.query_and_options(args)?;
+        match self.store.q_explain(query, inputs, temporal, analyze)? {
+            QueryExplanation::KnownConstant => println!("Query is known constant: no SQL to run."),
+            QueryExplanation::KnownEmpty(why) => {
+                println!("Query is known empty, no SQL to run: {why:?}")
+            }
+            QueryExplanation::ExecutionPlan {
+                query,
+                steps,
+                analysis,
+            } => {
+                println!("SQL: {}", query.sql);
+                for (name, value) in &query.args {
+                    println!("  {name} = {:?}", **value);
+                }
+                println!("Plan:");
+                // `order` is EXPLAIN QUERY PLAN's `parent` column.
+                let mut depth: HashMap<i32, usize> = HashMap::new();
+                for step in &steps {
+                    let d = depth.get(&step.order).map_or(0, |d| d + 1);
+                    depth.insert(step.select_id, d);
+                    println!("  {}{}", "  ".repeat(d), step.detail);
+                }
+                if let Some(a) = analysis {
+                    println!(
+                        "Run: {} rows in {:.3} ms (SQL only, no projection)",
+                        a.stats.rows,
+                        a.elapsed.as_secs_f64() * 1e3
+                    );
+                    if !a.stats.counters.is_empty() {
+                        let counters: Vec<String> = a
+                            .stats
+                            .counters
+                            .iter()
+                            .map(|(name, n)| format!("{name}={n}"))
+                            .collect();
+                        println!("  {}", counters.join(" "));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn pull(&mut self, pattern: &str, entity: &str) {
-        let schema = match self.store.current_schema() {
-            Ok(s) => s,
-            Err(e) => return fail!(self, "{}", e),
-        };
         let eid = match entity.parse::<i64>() {
             Ok(e) => Some(e),
             Err(_) => parse_namespaced_keyword(entity)
-                .and_then(|k| mentat::HasSchema::get_entid(&*schema, &k))
+                .and_then(|k| self.store.schema().get_entid(&k))
                 .map(|e| e.0),
         };
         let Some(eid) = eid else {
@@ -418,35 +406,13 @@ impl Repl {
         }
     }
 
-    #[cfg(feature = "mino")]
-    fn eval(&mut self, src: &str) {
-        // Scripts get their own connection to the open file (an in-memory
-        // store can't be shared, so a script there starts empty).
-        match mentat::script::Interpreter::with_default_path(&self.path).eval_to_string(src) {
-            Ok(s) => println!("{s}"),
-            Err(e) => fail!(self, "{}", e),
-        }
-    }
-
-    #[cfg(not(feature = "mino"))]
+    // The mino interpreter runs on the rusqlite store only.
     fn eval(&mut self, _src: &str) {
-        fail!(self, ".eval needs mentat_cli built with the `mino` feature");
+        unavailable!(self, COMMAND_EVAL);
     }
 
-    fn tune(&mut self, mode: Option<mentat::AutoIndex>, apply: bool) {
-        if let Some(m) = mode {
-            self.store.set_auto_index(m);
-            return println!("auto index: {m:?}");
-        }
-        match self.store.tune_indexes(!apply) {
-            Ok(actions) if actions.is_empty() => println!("no index changes"),
-            Ok(actions) => {
-                for a in actions {
-                    println!("{}{a}", if apply { "" } else { "would " });
-                }
-            }
-            Err(e) => fail!(self, "{}", e),
-        }
+    fn tune(&mut self, _mode: Option<AutoIndex>, _apply: bool) {
+        unavailable!(self, COMMAND_TUNE);
     }
 
     fn execute_import<T>(&mut self, path: T)
@@ -462,44 +428,31 @@ impl Repl {
         }
     }
 
-    fn open_common(
-        &mut self,
-        path: String,
-        encryption_key: Option<&str>,
-    ) -> ::mentat::errors::Result<()> {
+    /// Open the store at `path` (`""`: a new in-memory store), creating it
+    /// if the file is empty.
+    fn open<T>(&mut self, path: T) -> Result<(), Error>
+    where
+        T: Into<String>,
+    {
+        let path = path.into();
         if self.path.is_empty() || path != self.path {
-            let next = match encryption_key {
-                #[cfg(not(feature = "sqlcipher"))]
-                Some(_) => {
-                    return Err(::mentat::MentatError::RusqliteError(
-                        ".open_encrypted requires the sqlcipher Mentat feature".into(),
-                        "".into(),
-                    ))
-                }
-                #[cfg(feature = "sqlcipher")]
-                Some(k) => Store::open_with_key(path.as_str(), k)?,
-                _ => Store::open(path.as_str())?,
-            };
+            // A store written by the old SQLite (rusqlite) backend fails
+            // here: Turso can't load its FTS4 table.
+            let next = TursoConn::open(&path)
+                .map_err(Error::from)
+                .and_then(|c| Ok(TursoStore::open(c)?))
+                .map_err(|e| {
+                    let hint = if e.to_string().contains("FTS4") {
+                        "; stores made by the SQLite backend aren't readable by Turso"
+                    } else {
+                        ""
+                    };
+                    anyhow::anyhow!("can't open {path:?}: {e}{hint}")
+                })?;
             self.path = path;
             self.store = next;
         }
-
         Ok(())
-    }
-
-    fn open<T>(&mut self, path: T) -> ::mentat::errors::Result<()>
-    where
-        T: Into<String>,
-    {
-        self.open_common(path.into(), None)
-    }
-
-    fn open_with_key<T, U>(&mut self, path: T, encryption_key: U) -> ::mentat::errors::Result<()>
-    where
-        T: Into<String>,
-        U: AsRef<str>,
-    {
-        self.open_common(path.into(), Some(encryption_key.as_ref()))
     }
 
     // Close the current store by opening a new in-memory store in its place.
@@ -594,55 +547,6 @@ impl Repl {
         Ok(())
     }
 
-    pub fn explain_query(&self, query: String) {
-        match self.store.q_explain(query.as_str(), None) {
-            Result::Err(err) => println!("{:?}.", err),
-            Result::Ok(QueryExplanation::KnownConstant) => println!("Query is known constant!"),
-            Result::Ok(QueryExplanation::KnownEmpty(empty_because)) => {
-                println!("Query is known empty: {:?}", empty_because)
-            }
-            Result::Ok(QueryExplanation::ExecutionPlan { query, steps }) => {
-                println!("SQL: {}", query.sql);
-                if !query.args.is_empty() {
-                    println!("  Bindings:");
-                    for (arg_name, value) in query.args {
-                        println!("    {} = {:?}", arg_name, *value)
-                    }
-                }
-
-                println!("Plan: select id | order | from | detail");
-                // Compute the number of columns we need for order, select id, and from,
-                // so that longer query plans don't become misaligned.
-                let (max_select_id, max_order, max_from) =
-                    steps.iter().fold((0, 0, 0), |acc, step| {
-                        (
-                            acc.0.max(step.select_id),
-                            acc.1.max(step.order),
-                            acc.2.max(step.from),
-                        )
-                    });
-                // This is less efficient than computing it via the logarithm base 10,
-                // but it's clearer and doesn't have require special casing "0"
-                let max_select_digits = max_select_id.to_string().len();
-                let max_order_digits = max_order.to_string().len();
-                let max_from_digits = max_from.to_string().len();
-                for step in steps {
-                    // Note: > is right align.
-                    println!(
-                        "  {:>sel_cols$}|{:>ord_cols$}|{:>from_cols$}|{}",
-                        step.select_id,
-                        step.order,
-                        step.from,
-                        step.detail,
-                        sel_cols = max_select_digits,
-                        ord_cols = max_order_digits,
-                        from_cols = max_from_digits
-                    );
-                }
-            }
-        };
-    }
-
     pub fn execute_transact(&mut self, transaction: String) {
         match self.transact(transaction) {
             Result::Ok(report) => println!("{:?}", report),
@@ -650,12 +554,10 @@ impl Repl {
         }
     }
 
-    fn transact(&mut self, transaction: String) -> ::mentat::errors::Result<TxReport> {
-        let transaction = self.store.expand_tx_fns(&transaction)?;
-        let mut tx = self.store.begin_transaction()?;
-        let report = tx.transact(transaction)?;
-        tx.commit()?;
-        Ok(report)
+    // No transaction functions (`:db/fn`): they run in mino, which needs the
+    // rusqlite store.
+    fn transact(&mut self, transaction: String) -> Result<TxReport, Error> {
+        Ok(self.store.transact(&transaction)?)
     }
 
     fn binding_as_string(&self, value: &Binding) -> String {
@@ -681,9 +583,9 @@ impl Repl {
         let mut first = true;
         for (k, v) in value.0.iter() {
             if !first {
-                out.push_str(", ");
-                first = true;
+                out.push(' ');
             }
+            first = false;
             out.push_str(&k.to_string());
             out.push(' ');
             out.push_str(self.binding_as_string(v).as_str());

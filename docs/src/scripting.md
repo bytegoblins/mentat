@@ -5,12 +5,10 @@ pure-Rust Clojure-dialect interpreter, and exposes a `mentat.store/*` primitive
 surface for scripting transactions and queries in a single evaluated program.
 Upstream mino is archived; this project maintains the interpreter from here on.
 
-It is available three ways:
+It is available two ways:
 
 - **Rust**: `mentat::ScriptInterpreter`, behind the `mentat` crate's `mino`
   feature, runs scripts against `Store`s.
-- **CLI**: `.eval SCRIPT`, in a CLI built with `--features mino`;
-  `(mentat.store/open)` opens the CLI's current store.
 - **SQL**: the SQLite extension's `edn_eval(db_path, script)`, on by default;
   `(mentat.store/open)` opens the store at `db_path`.
 

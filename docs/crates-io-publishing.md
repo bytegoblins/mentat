@@ -1,8 +1,9 @@
 # Publishing the embedded crates to crates.io
 
-The 22 crates of the SQLite engine are published to crates.io. The SQLite
+The 21 crates of the SQLite engine are published to crates.io. The SQLite
 loadable extension, the Turso and wasm crates and the benchmark
-runner are **not** published (`publish = false`); the extension and the CLI
+runner are **not** published (`publish = false`), and neither is the CLI
+(`mentat_cli`, on the Turso store since 2026-12-19); the extension and the CLI
 ship as GitHub Release tarballs.
 
 ## Package names vs library names
@@ -18,7 +19,7 @@ crates.io. **Library names are unchanged**, so `use mentat::`, `use edn::`,
 | `mino_gc`, `mino_gc_derive` (vendored) | `gc`, `gc_derive` |
 | `mentat_core_traits`, `mentat_db_traits`, `mentat_sql_traits`, `mentat_public_traits` | `core_traits`, … |
 | `mentat_query_{algebrizer,pull,projector}_traits` | `query_*_traits` |
-| the rest (`mentat_core`, `mentat_db`, `mentat_query_*`, `mentat_transaction`, `mentat_script`, `mentat_cli`, `mino-rs`) | same |
+| the rest (`mentat_core`, `mentat_db`, `mentat_query_*`, `mentat_transaction`, `mentat_script`, `mino-rs`) | same |
 
 A crate that keeps a non-default library name sets it explicitly in `[lib]`
 (e.g. `mentatdb` has `[lib] name = "mentat"`). Dependents reference it by the

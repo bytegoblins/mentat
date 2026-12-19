@@ -157,7 +157,7 @@ it against earlier transactions or the clock, which Datomic does.
 ### Transaction functions
 
 Where the scripting interpreter is (the `mentat` library built with `mino`,
-the CLI built with `--features mino`, and the SQLite extension), an ident
+and the SQLite extension; not the CLI, which runs on the Turso store), an ident
 carrying `:db/fn` is a transaction function. Its value is mino (a Clojure
 dialect) source for `(fn [db & args] ...)` returning tx-data, which is
 spliced into the calling transaction, and may itself invoke tx-functions,

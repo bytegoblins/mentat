@@ -7,10 +7,8 @@
 [advisories]
 version = 2
 # Everything patchable is fixed in Cargo.lock. What remains comes through
-# the CLI's line editor or Turso's chrono and cannot be fixed here; revisit
-# when they update.
+# Turso's chrono and cannot be fixed here; revisit when Turso updates.
 ignore = [
-    "RUSTSEC-2026-0215",  # smallstr unmaintained (informational); CLI-only, via linefeed 0.6 -> mortal 0.2 REPL line editor
     # chrono unmaintained (informational, no patched version). Mentat moved to jiff
     # (2026-12-19, #433); chrono now comes only from turso_core and turso_ext, which
     # require it. Drop this when Turso does. Added 2026-11-19; revisit by 2027-02-01.
@@ -31,7 +29,6 @@ allow = [
     "Zlib",
     "MPL-2.0",   # vendored gc/gc_derive (file-level copyleft) + option-ext; compatible in an Apache-2.0 repo
     "CC0-1.0",   # constant_time_eq (public-domain-equivalent)
-    "WTFPL",     # terminfo, via the CLI's terminal handling (permissive)
 ]
 # Crates whose only license alternatives are copyleft are accepted via the
 # permissive arm of their OR expression; cargo-deny picks the allowed one.
@@ -43,9 +40,6 @@ confidence-threshold = 0.8
 multiple-versions = "warn"
 wildcards = "allow"
 skip-tree = [
-    # The CLI's line editor (TODO.md §2: replace it). Its dirs 1/4,
-    # getrandom 0.1, redox_*, thiserror 1 and bitflags 1 go with it.
-    { crate = "linefeed", reason = "CLI line editor, to be replaced" },
     # Pre-release Turso pins its own rand/getrandom/r-efi/cpufeatures/
     # unicode-width generations.
     { crate = "turso_core", reason = "upstream pre-release; its own dependency generations" },

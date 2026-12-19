@@ -10,9 +10,12 @@
 
 use std::io::{stdin, stdout, Write};
 
-use linefeed::{DefaultTerminal, Interface, ReadResult, Signal};
+use std::borrow::Cow;
 
-use termion::color;
+use rustyline::error::ReadlineError;
+use rustyline::highlight::Highlighter;
+use rustyline::history::DefaultHistory;
+use rustyline::{Completer, Editor, Helper, Hinter, Validator};
 
 use self::InputResult::*;
 
@@ -39,10 +42,27 @@ pub enum InputResult {
     Eof,
 }
 
+/// Colours the prompt. rustyline measures the prompt's width before this
+/// runs, so the escape codes don't throw off the cursor position.
+#[derive(Completer, Helper, Hinter, Validator)]
+pub struct PromptHelper;
+
+impl Highlighter for PromptHelper {
+    fn highlight_prompt<'b, 's: 'b, 'p: 'b>(
+        &'s self,
+        prompt: &'p str,
+        _default: bool,
+    ) -> Cow<'b, str> {
+        Cow::Owned(crate::BLUE.paint(prompt).to_string())
+    }
+}
+
+type LineEditor = Editor<PromptHelper, DefaultHistory>;
+
 /// Reads input from `stdin`, a TTY, or (batch mode) any `BufRead`.
 pub struct InputReader {
     buffer: String,
-    interface: Option<Interface<DefaultTerminal>>,
+    editor: Option<LineEditor>,
     in_process_cmd: Option<Command>,
     /// Batch input: read from here, with no prompts.
     source: Option<Box<dyn std::io::BufRead>>,
@@ -62,26 +82,28 @@ enum UserAction {
 }
 
 impl InputReader {
-    /// Constructs a new `InputReader` reading from `stdin`.
-    pub fn new(interface: Option<Interface<DefaultTerminal>>) -> InputReader {
-        if let Some(ref interface) = interface {
+    /// Constructs a new `InputReader` reading from `stdin`, with line
+    /// editing and history if `tty`.
+    pub fn new(tty: bool) -> Result<InputReader, String> {
+        let editor = if tty {
+            let mut editor = LineEditor::new()
+                .map_err(|e| format!("failed to create tty interface ({e}); try --no-tty"))?;
+            editor.set_helper(Some(PromptHelper));
             // It's fine to fail to load history.
             let p = crate::history_file_path();
-            let loaded = interface.load_history(&p);
+            let loaded = editor.load_history(&p);
             debug!("history read from {}: {}", p.display(), loaded.is_ok());
+            Some(editor)
+        } else {
+            None
+        };
 
-            let mut r = interface.lock_reader();
-            // Handle SIGINT (Ctrl-C)
-            r.set_report_signal(Signal::Interrupt, true);
-            r.set_word_break_chars(" \t\n!\"#$%&'(){}*+,-./:;<=>?@[\\]^`");
-        }
-
-        InputReader {
+        Ok(InputReader {
             buffer: String::new(),
-            interface,
+            editor,
             in_process_cmd: None,
             source: None,
-        }
+        })
     }
 
     /// True if an incomplete command is buffered.
@@ -96,7 +118,7 @@ impl InputReader {
 
     /// Returns whether the `InputReader` is reading from a TTY.
     pub fn is_tty(&self) -> bool {
-        self.interface.is_some()
+        self.editor.is_some()
     }
 
     /// Reads a single command, item, or statement from `stdin`.
@@ -108,18 +130,8 @@ impl InputReader {
         } else {
             DEFAULT_PROMPT
         };
-        let prompt = format!(
-            "{blue}{prompt}{reset}",
-            blue = color::Fg(crate::BLUE),
-            prompt = prompt,
-            reset = color::Fg(color::Reset)
-        );
-        let prompt = if self.source.is_some() {
-            String::new()
-        } else {
-            prompt
-        };
-        let line = match self.read_line(prompt.as_str()) {
+        let prompt = if self.source.is_some() { "" } else { prompt };
+        let line = match self.read_line(prompt) {
             UserAction::TextInput(s) => s,
             UserAction::Interrupt if self.in_process_cmd.is_some() => {
                 self.in_process_cmd = None;
@@ -163,7 +175,7 @@ impl InputReader {
                     Command::Query(_)
                     | Command::QueryPrepared(_)
                     | Command::Transact(_)
-                    | Command::QueryExplain(_)
+                    | Command::QueryExplain(_, _)
                     | Command::Eval(_)
                         if !cmd.is_complete() =>
                     {
@@ -200,19 +212,16 @@ impl InputReader {
                 Ok(_) => UserAction::TextInput(s.trim_end_matches(['\n', '\r']).to_string()),
             };
         }
-        match self.interface {
-            Some(ref mut r) => {
-                r.set_prompt(prompt).unwrap();
-                r.read_line()
-                    .ok()
-                    .map_or(UserAction::Quit, |line| match line {
-                        ReadResult::Input(s) => UserAction::TextInput(s),
-                        ReadResult::Signal(Signal::Interrupt) => UserAction::Interrupt,
-                        _ => UserAction::Quit,
-                    })
-            }
+        match self.editor {
+            Some(ref mut editor) => match editor.readline(prompt) {
+                Ok(s) => UserAction::TextInput(s),
+                Err(ReadlineError::Interrupted) => UserAction::Interrupt,
+                Err(_) => UserAction::Quit,
+            },
             None => {
-                print!("{}", prompt);
+                if !prompt.is_empty() {
+                    print!("{}", crate::BLUE.paint(prompt));
+                }
                 if stdout().flush().is_err() {
                     return UserAction::Quit;
                 }
@@ -236,18 +245,19 @@ impl InputReader {
         }
     }
 
-    fn add_history(&self, line: String) {
-        if let Some(ref interface) = self.interface {
-            interface.add_history(line);
+    fn add_history(&mut self, line: String) {
+        if let Some(ref mut editor) = self.editor {
+            // A rejected entry (e.g. a repeat of the last one) is fine.
+            let _ = editor.add_history_entry(line);
         }
         self.save_history();
     }
 
-    pub fn save_history(&self) {
-        if let Some(ref interface) = self.interface {
+    pub fn save_history(&mut self) {
+        if let Some(ref mut editor) = self.editor {
             let p = crate::history_file_path();
             // It's okay to fail to save history.
-            let saved = interface.save_history(&p);
+            let saved = editor.save_history(&p);
             debug!("history saved to {}: {}", p.display(), saved.is_ok());
         }
     }

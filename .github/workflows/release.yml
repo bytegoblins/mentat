@@ -65,11 +65,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The CLI runs on Turso (pure Rust): no system SQLite or OpenSSL. A C
+      # compiler is still needed for Turso's aegis crate.
       - name: Install build deps
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-              build-essential pkg-config libsqlite3-dev libssl-dev
+              build-essential
 
       - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
         uses: dtolnay/rust-toolchain@master

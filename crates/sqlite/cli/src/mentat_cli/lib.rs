@@ -18,22 +18,18 @@ extern crate anyhow;
 extern crate dirs;
 extern crate env_logger;
 extern crate getopts;
-extern crate linefeed;
-extern crate rusqlite;
 extern crate tabwriter;
-extern crate termion;
 extern crate thiserror;
 extern crate time;
 
 extern crate core_traits;
 extern crate edn;
-extern crate mentat;
-extern crate mentat_db;
 extern crate serde_json;
 
-use getopts::Options;
+use std::io::IsTerminal;
 
-use termion::color;
+use getopts::Options;
+use nu_ansi_term::Color;
 
 static HISTORY_FILE_PATH: &str = ".mentat_history";
 
@@ -46,8 +42,8 @@ pub(crate) fn history_file_path() -> PathBuf {
     p
 }
 
-static BLUE: color::Rgb = color::Rgb(0x99, 0xaa, 0xFF);
-static GREEN: color::Rgb = color::Rgb(0x77, 0xFF, 0x99);
+const BLUE: Color = Color::Rgb(0x99, 0xaa, 0xFF);
+const GREEN: Color = Color::Rgb(0x77, 0xFF, 0x99);
 
 pub mod command_parser;
 pub mod input;
@@ -66,14 +62,6 @@ pub fn run() -> i32 {
     let mut opts = Options::new();
 
     opts.optopt("d", "", "The path to a database to open", "DATABASE");
-    if cfg!(feature = "sqlcipher") {
-        opts.optopt(
-            "k",
-            "key",
-            "The key to use to open the database (only available when using sqlcipher)",
-            "KEY",
-        );
-    }
     opts.optflag("h", "help", "Print this help message and exit");
     opts.optmulti(
         "q",
@@ -130,12 +118,6 @@ pub fn run() -> i32 {
         return 0;
     }
 
-    // It's still possible to pass this in even if it's not a documented flag above.
-    let key = match cfg!(feature = "sqlcipher") {
-        true => matches.opt_str("key"),
-        false => None,
-    };
-
     let mut last_arg: Option<&str> = None;
 
     let cmds: Vec<command_parser::Command> = args
@@ -143,14 +125,7 @@ pub fn run() -> i32 {
         .filter_map(|arg| match last_arg {
             Some("-d") => {
                 last_arg = None;
-                if let Some(ref k) = key {
-                    Some(command_parser::Command::OpenEncrypted(
-                        arg.clone(),
-                        k.clone(),
-                    ))
-                } else {
-                    Some(command_parser::Command::Open(arg.clone()))
-                }
+                Some(command_parser::Command::Open(arg.clone()))
             }
             Some("-q") => {
                 last_arg = None;
@@ -188,7 +163,7 @@ pub fn run() -> i32 {
                     return 1;
                 }
             },
-            None if !termion::is_tty(&std::io::stdin()) => {
+            None if !std::io::stdin().is_terminal() => {
                 Some(Box::new(std::io::BufReader::new(std::io::stdin())))
             }
             None => None,

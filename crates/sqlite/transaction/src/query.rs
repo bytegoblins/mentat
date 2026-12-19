@@ -139,9 +139,25 @@ pub enum QueryExplanation {
     ExecutionPlan {
         /// The translated query and any bindings.
         query: SQLQuery,
-        /// The output of SQLite's `EXPLAIN QUERY PLAN`.
+        /// The output of the engine's `EXPLAIN QUERY PLAN` (SQLite and Turso
+        /// both give these four columns).
         steps: Vec<QueryPlanStep>,
+        /// With `analyze`: one run of the SQL, timed and counted.
+        analysis: Option<QueryAnalysis>,
     },
+}
+
+/// One run of a query's SQL, for `explain analyze`. Neither engine times plan
+/// steps, so this is the whole statement's wall time (the SQL only: no
+/// projection into Mentat values) and the engine's counters. Compare counters
+/// such as `rows_read` / `fullscan_step` across plans: unlike time, they don't
+/// vary between runs.
+#[derive(Debug, Clone)]
+pub struct QueryAnalysis {
+    pub elapsed: std::time::Duration,
+    /// Rows the SQL returned, and the engine's counters (empty if the engine
+    /// has none).
+    pub stats: mentat_sql::QueryRunStats,
 }
 
 /// A single row in the output of SQLite's `EXPLAIN QUERY PLAN`.
@@ -314,25 +330,6 @@ fn run_statement<'sqlite, 'stmt, 'bound>(
         statement.query(params_from_iter(params.iter().map(|p| p as &dyn ToSql)))?
     };
     Ok(rows)
-}
-
-#[cfg(feature = "sqlite")]
-fn run_sql_query<T, F>(
-    sqlite: &rusqlite::Connection,
-    sql: &str,
-    bindings: &[(String, Rc<SqlValue>)],
-    mut mapper: F,
-) -> Result<Vec<T>>
-where
-    F: FnMut(&rusqlite::Row) -> rusqlite::Result<T>,
-{
-    let mut statement = sqlite.prepare(sql)?;
-    let mut rows = run_statement(&mut statement, bindings)?;
-    let mut result = vec![];
-    while let Some(row) = rows.next()? {
-        result.push(mapper(row)?);
-    }
-    Ok(result)
 }
 
 fn algebrize_query_str<T>(known: Known, query: &str, inputs: T) -> Result<AlgebraicQuery>
@@ -604,6 +601,31 @@ pub fn q_explain_temporal<T>(
 where
     T: Into<Option<QueryInputs>>,
 {
+    q_explain_on(
+        &mentat_sql::sqlite(sqlite),
+        known,
+        query,
+        inputs,
+        temporal,
+        false,
+    )
+}
+
+/// Explain a query on any engine behind the storage seam: the SQL Mentat
+/// generates for it, with its arguments, and the engine's `EXPLAIN QUERY
+/// PLAN`. With `analyze`, also run the SQL once and report its wall time and
+/// the engine's counters ([`QueryAnalysis`]).
+pub fn q_explain_on<T>(
+    conn: &dyn SqlConn,
+    known: Known,
+    query: &str,
+    inputs: T,
+    temporal: Option<TemporalBound>,
+    analyze: bool,
+) -> Result<QueryExplanation>
+where
+    T: Into<Option<QueryInputs>>,
+{
     let parsed = parse_find_string(query)?;
     let algebrized = algebrize_with_inputs_and_temporal(
         known,
@@ -623,20 +645,57 @@ where
             query,
             projector: _projector,
         } => {
-            let query = query.to_sql_query()?;
+            let query = query.to_sql_query_for(conn.dialect())?;
+            let params: Vec<(&str, SqlValue)> = query
+                .args
+                .iter()
+                .map(|(name, v)| (name.as_str(), v.as_ref().clone()))
+                .collect();
 
-            let plan_sql = format!("EXPLAIN QUERY PLAN {}", query.sql);
+            let mut steps = Vec::new();
+            conn.query_named(
+                &format!("EXPLAIN QUERY PLAN {}", query.sql),
+                &params,
+                &mut |row| {
+                    steps.push(QueryPlanStep {
+                        select_id: row.get_i64(0)? as i32,
+                        order: row.get_i64(1)? as i32,
+                        from: row.get_i64(2)? as i32,
+                        detail: row.get_text(3)?,
+                    });
+                    Ok(())
+                },
+            )?;
 
-            let steps = run_sql_query(sqlite, &plan_sql, &query.args, |row| {
-                Ok(QueryPlanStep {
-                    select_id: row.get(0)?,
-                    order: row.get(1)?,
-                    from: row.get(2)?,
-                    detail: row.get(3)?,
+            let analysis = if analyze {
+                let start = std::time::Instant::now();
+                let stats = match conn.query_named_stats(&query.sql, &params)? {
+                    Some(stats) => stats,
+                    None => {
+                        let mut rows = 0u64;
+                        conn.query_named(&query.sql, &params, &mut |_| {
+                            rows += 1;
+                            Ok(())
+                        })?;
+                        mentat_sql::QueryRunStats {
+                            rows,
+                            counters: vec![],
+                        }
+                    }
+                };
+                Some(QueryAnalysis {
+                    elapsed: start.elapsed(),
+                    stats,
                 })
-            })?;
+            } else {
+                None
+            };
 
-            Ok(QueryExplanation::ExecutionPlan { query, steps })
+            Ok(QueryExplanation::ExecutionPlan {
+                query,
+                steps,
+                analysis,
+            })
         }
     }
 }

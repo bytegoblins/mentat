@@ -98,8 +98,8 @@ pub use mentat_transaction::entity_builder;
 pub use mentat_transaction::query;
 
 pub use mentat_transaction::query::{
-    q_once, IntoResult, PlainSymbol, QueryExecutionResult, QueryExplanation, QueryInputs,
-    QueryOutput, QueryPlanStep, QueryResults, RelResult, Variable,
+    q_once, IntoResult, PlainSymbol, QueryAnalysis, QueryExecutionResult, QueryExplanation,
+    QueryInputs, QueryOutput, QueryPlanStep, QueryResults, RelResult, Variable,
 };
 
 /// Return early with an error, converting via `From`. Replaces `failure::bail!`.

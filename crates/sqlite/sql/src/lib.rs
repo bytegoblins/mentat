@@ -32,7 +32,9 @@ use mentat_core::{instant_micros, ValueRc};
 mod conn;
 #[cfg(feature = "sqlite")]
 pub use conn::{from_rusqlite, sql_error, sqlite, to_rusqlite, Param, RusqliteRow, SqliteConn};
-pub use sql_traits::conn::{Dialect, SqlConn, SqlConnExt, SqlError, SqlRow, SqlValue};
+pub use sql_traits::conn::{
+    Dialect, QueryRunStats, SqlConn, SqlConnExt, SqlError, SqlRow, SqlValue,
+};
 
 /// We want to accumulate values that will later be substituted into a SQL statement execution.
 /// This struct encapsulates the generated string and the _initial_ argument list.

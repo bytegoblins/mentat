@@ -13,6 +13,7 @@ use mentat_db::db::TypedSQLValue;
 use mentat_db::{entids, NullWatcher, Partition, PartitionMap, SchemaBuilding};
 use mentat_query_algebrizer::{Known, QueryInputs, TemporalBound};
 use mentat_query_projector::QueryOutput;
+use mentat_transaction::query::QueryExplanation;
 use public_traits::errors::{MentatError, Result};
 use sql_traits::conn::{SqlConn, SqlConnExt, SqlError, SqlValue};
 
@@ -123,6 +124,28 @@ impl TursoStore {
             query,
             inputs,
             temporal,
+        )
+    }
+
+    /// The SQL a Datalog query compiles to and Turso's plan for it; with
+    /// `analyze`, also one timed run with Turso's counters.
+    pub fn q_explain<T>(
+        &self,
+        query: &str,
+        inputs: T,
+        temporal: Option<TemporalBound>,
+        analyze: bool,
+    ) -> Result<QueryExplanation>
+    where
+        T: Into<Option<QueryInputs>>,
+    {
+        mentat_transaction::query::q_explain_on(
+            &self.conn,
+            Known::for_schema(&self.schema),
+            query,
+            inputs,
+            temporal,
+            analyze,
         )
     }
 }

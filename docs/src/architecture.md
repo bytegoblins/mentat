@@ -97,16 +97,16 @@ SQLite-specific; `TODO.md` plans to move them to an engine-neutral
 
 ## What each build supports
 
-| Feature | `mentat` library, CLI, C ABI | SQLite extension | Turso store | Browser |
+| Feature | `mentat` library | SQLite extension | Turso store, CLI | Browser |
 |---|---|---|---|---|
 | Datalog queries, rules, aggregates | yes | yes | yes | yes |
 | `(pull ...)` in `:find` | yes | yes | yes | yes |
-| Pull API for one entity | yes | `edn_pull` | no | no |
+| Pull API for one entity | yes | `edn_pull` | no (the CLI's `.pull` runs a pull query) | no |
 | Transact, `:db.fn/cas`, `:db/retractEntity` | yes | yes | yes | yes |
 | As-of, since, history patterns | yes | yes | yes | yes |
 | `:in` scalar, collection, tuple, relation | yes | yes | yes | yes |
 | Fulltext (`:db/fulltext`, `(fulltext ...)`) | yes | yes | no (refused) | no |
-| mino scripting | `mino` feature, CLI `.eval` | `edn_eval` | no | no |
+| mino scripting | `mino` feature | `edn_eval` | no | no |
 | Automatic value indexes | yes | yes | no | no |
 | Transaction observers (`Store::register_observer`, `store_register_observer` in C) | yes | no | no | no |
 | Persistence | file | file | file | `localStorage` (replayed log) |

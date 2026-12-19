@@ -24,7 +24,7 @@
 use std::num::NonZero;
 use std::sync::Arc;
 
-use sql_traits::conn::{Dialect, SqlConn, SqlError, SqlRow, SqlValue};
+use sql_traits::conn::{Dialect, QueryRunStats, SqlConn, SqlError, SqlRow, SqlValue};
 use turso_core::{
     ConnectOpts, Connection, Database, DatabaseOpts, Double, LimboError, Numeric, OpenOptions,
     PlatformIO, SessionRole, Statement, StepResult, Value, IO,
@@ -175,7 +175,7 @@ impl TursoConn {
 /// `execute_batch`; `Connection::prepare_execute_batch` runs them all.
 impl SqlConn for TursoConn {
     fn dialect(&self) -> Dialect {
-        Dialect::Sqlite
+        Dialect::Turso
     }
 
     fn execute_batch(&self, sql: &str) -> Result<(), SqlError> {
@@ -214,6 +214,38 @@ impl SqlConn for TursoConn {
             stmt.bind_at(idx, to_turso(v)?).map_err(err)?;
         }
         self.drive(&mut stmt, f)
+    }
+
+    fn query_named_stats(
+        &self,
+        sql: &str,
+        params: &[(&str, SqlValue)],
+    ) -> Result<Option<QueryRunStats>, SqlError> {
+        // `prepare` makes a new statement, so its metrics count this run only.
+        let mut stmt = self.prepare(sql)?;
+        for (name, v) in params {
+            let idx = stmt
+                .parameter_index(name)
+                .ok_or_else(|| SqlError::new(format!("no parameter named {name} in: {sql}")))?;
+            stmt.bind_at(idx, to_turso(v)?).map_err(err)?;
+        }
+        let mut n = 0u64;
+        self.drive(&mut stmt, &mut |_| {
+            n += 1;
+            Ok(())
+        })?;
+        let m = stmt.metrics();
+        let counters = vec![
+            ("vm_step", m.insn_executed),
+            ("rows_read", m.rows_read),
+            ("fullscan_step", m.fullscan_steps),
+            ("index_step", m.index_steps),
+            ("btree_seek", m.btree_seeks),
+            ("btree_deferred_seek", m.btree_deferred_seeks),
+            ("btree_next", m.btree_next + m.btree_prev),
+            ("sort", m.sort_operations),
+        ];
+        Ok(Some(QueryRunStats { rows: n, counters }))
     }
 
     fn max_variables(&self) -> usize {

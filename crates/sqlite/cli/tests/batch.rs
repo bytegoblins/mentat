@@ -167,37 +167,57 @@ fn test_pull_and_errors_and_stdin() {
     );
 }
 
+// The rusqlite-only commands fail cleanly on the Turso store (TODO.md §3.5),
+// and each failure counts (batch mode exits 1).
 #[test]
-fn test_tune() {
+fn test_unavailable_commands() {
     let db = Db::new();
     let p = db.path();
-    let (ok, out, err) = cli(&p, &[".tune", ".tune!", ".tune adaptive"], None);
-    assert!(ok, "{err}");
-    assert!(
-        out.contains("no index changes") && out.contains("auto index: Adaptive"),
-        "{out}"
-    );
-    let (ok, _, err) = cli(&p, &[".tune bogus"], None);
-    assert!(!ok, "{err}");
+    for cmd in [
+        ".tune",
+        ".tune adaptive",
+        ".cache :person/name reverse",
+        ".query_prepared [:find ?e :where [?e :person/name _]]",
+        ".eval (+ 1 2)",
+        ".open_encrypted x.db secret",
+    ] {
+        let (ok, _, err) = cli(&p, &[cmd], None);
+        assert!(!ok, "{cmd}: {err}");
+        assert!(
+            err.contains("not available") || err.contains("not supported"),
+            "{cmd}: {err}"
+        );
+    }
+    // A parse error is still a parse error.
+    let (ok, _, _) = cli(&p, &[".tune bogus"], None);
+    assert!(!ok);
 }
 
-#[cfg(feature = "mino")]
+// `.explain_query` prints the SQL, its arguments and Turso's plan; on an
+// indexed attribute with a constant value that plan seeks idx_datoms_avet.
+// `.explain_analyze` adds one run's row count and Turso's counters, and both
+// take `.q`'s JSON options.
 #[test]
-fn test_eval() {
+fn test_explain_query_and_analyze() {
     let db = Db::new();
-    let (ok, out, err) = cli(
-        &db.path(),
-        &[".eval (let [c (mentat.store/open)]\n  (mentat.store/q (mentat.store/db c) (quote [:find ?a . :where [_ :person/name \"Bob\"] [?e :person/age ?a] [?e :person/name \"Bob\"]])))"],
-        None,
-    );
+    let p = db.path();
+    let q = r#"[:find ?age . :in ?name :where [?e :person/name ?name] [?e :person/age ?age]] {"inputs": ["Alice"]}"#;
+    let (ok, out, err) = cli(&p, &[&format!(".explain_query {q}")], None);
     assert!(ok, "{err}");
-    assert_eq!(out.lines().last().unwrap(), "40", "{out}");
-    let (ok, _, _) = cli(&db.path(), &[".eval (throw (ex-info \"boom\" {}))"], None);
-    assert!(!ok);
+    assert!(out.contains("SQL: SELECT"), "{out}");
+    assert!(out.contains(r#"= Text("Alice")"#), "{out}");
+    assert!(out.contains("idx_datoms_avet"), "{out}");
+    assert!(!out.contains("Run:"), "{out}");
+
+    let (ok, out, err) = cli(&p, &[&format!(".ea {q}")], None);
+    assert!(ok, "{err}");
+    assert!(out.contains("Run: 1 rows in"), "{out}");
+    assert!(out.contains("rows_read="), "{out}");
 }
 
 // #272: fixtures/seattle.script still runs, from crates/sqlite (its `.i` paths are relative).
 #[test]
+#[ignore = "cities.schema uses :db/fulltext, which the Turso store refuses until TODO.md §3.6"]
 fn test_seattle_script_fixture() {
     let d = tempfile::tempdir().unwrap();
     let db = d.path().join("seattle.db");

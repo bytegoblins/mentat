@@ -200,8 +200,8 @@ Pull does not expand components on its own: follow them with a map spec.
 
 Attributes with `:db/fulltext true` are indexed for the `fulltext` where
 function. They need `:db/index true` too. The index is a SQLite FTS4 table, so
-the query syntax is FTS4's; scores are always 0 (no ranking). The Turso store
-refuses fulltext attributes until its own index is wired in.
+the query syntax is FTS4's; scores are always 0 (no ranking). The Turso store,
+and so the CLI, refuses fulltext attributes until its own index is wired in.
 
 ```clojure
 {:db/ident :article/body

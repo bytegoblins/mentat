@@ -1,18 +1,12 @@
 [package]
 name = "mentat_cli"
-description = "Interactive command-line REPL for the embedded Mentat store"
+description = "Interactive command-line REPL for the embedded Mentat store, on Turso"
+# Ships as a GitHub Release binary; its store crate (mentat_turso) is unpublished.
+publish = false
 version.workspace = true
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://codeberg.org/gregburd/mentat"
-
-# Forward mentat's features.
-[features]
-default = ["bundled_sqlite3"]
-sqlcipher = ["mentat/sqlcipher"]
-bundled_sqlite3 = ["mentat/bundled_sqlite3"]
-# `.eval`: the mino scripting language over the open store.
-mino = ["mentat/mino"]
 
 [lib]
 name = "mentat_cli"
@@ -30,29 +24,29 @@ dirs = "~7.0"
 env_logger.workspace = true
 getopts = "~0.2"
 peg.workspace = true
-linefeed = "~0.6"
 log.workspace = true
 tabwriter.workspace = true
-termion = "~4.0"
+nu-ansi-term = "0.50"
+rustyline = { version = "15.0", features = ["derive"] }
 time = "~0.3"
 serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 
-[dependencies.rusqlite]
-workspace = true
-features = ["limits", "bundled"]
-
-[dependencies.mentat]
-package = "mentatdb"
-path = "../mentat"
+# The store is Turso (mentat_turso); the engine crates are built without
+# their rusqlite storage (`default-features = false`).
+[dependencies.mentat_turso]
+path = "../../turso"
 version = "=1.22.0"
-default-features = false
 
 [dependencies.edn]
 package = "mentat_edn"
 path = "../../edn"
+version = "=1.22.0"
+
+[dependencies.mentat_core]
+path = "../../core"
 version = "=1.22.0"
 
 [dependencies.core_traits]
@@ -60,6 +54,16 @@ package = "mentat_core_traits"
 path = "../../core-traits"
 version = "=1.22.0"
 
-[dependencies.mentat_db]
-path = "../db"
+[dependencies.mentat_query_algebrizer]
+path = "../query-algebrizer"
 version = "=1.22.0"
+
+[dependencies.mentat_query_projector]
+path = "../query-projector"
+version = "=1.22.0"
+default-features = false
+
+[dependencies.mentat_transaction]
+path = "../transaction"
+version = "=1.22.0"
+default-features = false
