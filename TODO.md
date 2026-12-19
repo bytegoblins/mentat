@@ -39,7 +39,7 @@ Background and evidence for the review items: the deep-dive write-up
       offset the query keeps DISTINCT, including scalar/tuple finds and
       `:limit 1`, so skipped rows are distinct results. A fully bound query
       with an offset returns nothing. Tests: `query-projector/tests/
-      translate.rs` (`test_offset*`), `mentat/tests/offset.rs`. The PG
+      translate.rs` (`test_offset*`), `mentat/tests/it/offset.rs`. The PG
       extension has its own compiler and pagination and is untouched.
 - [ ] **M1: `get-else` on a ref attribute** fails with
       `ProjectorError(UnboundVariable("?m"))` (`where_fn_desugar.rs:103`).
@@ -50,7 +50,7 @@ Background and evidence for the review items: the deep-dive write-up
   - [x] Recursive rules compile to `WITH RECURSIVE` (2026-12-11,
         `query-algebrizer/src/clauses/rules.rs`): a computed table whose
         arms are closed CCs, with type tag columns when a column's type
-        isn't fixed. Tested on SQLite (`mentat/tests/recursive_rules.rs`) and
+        isn't fixed. Tested on SQLite (`mentat/tests/it/recursive_rules.rs`) and
         Turso (`compiler_end_to_end_matches_rusqlite`). Clear errors for
         mutual recursion, two self-calls in a clause, a self-call inside
         `or`/`not`, constant arguments, and a column holding both longs and
@@ -64,6 +64,125 @@ Background and evidence for the review items: the deep-dive write-up
   - [ ] Accept `:in $ %`. Make the gensym counter per-query (non-recursive
         rule expansion still uses a global one, so their SQL text varies
         between runs).
+- [x] **Transactor: large transactions were quadratic.** `Tx::check_unique_values`
+      scanned every entity of a unique attribute for each value it checked
+      (`crates/sqlite/db/src/tx.rs`). Now one index per attribute; same
+      conflict and error message (asserted in `mentat/tests/it/unique_move.rs`).
+      Fixed 2026-12-19. A 387k-datom transaction (a PokeAPI learnset
+      subset): 183 s -> 13.5 s; the Pokédex page's load in wasm 4.6 -> 3.3 s.
+      The profile is now flat and mostly Turso executing the transactor's
+      SQL (btree seeks, record building, statement preparation), so L1 and
+      §3.2's statement cache are the next lever. std `BTreeMap` no longer
+      shows in it (relevant to swapping in `bbtree`: not worth it yet).
+- [x] **Turso: lookup-ref resolution scanned whole attributes.**
+      `TursoStoring::resolve_avs` joins a `VALUES` list to `datoms`; Turso's
+      planner (0.9.0-pre.9) skipped the partial `idx_datoms_avet` and sought
+      `idx_datoms_aevt` on `a` alone, so each lookup walked every datom of
+      the attribute. Now `INDEXED BY idx_datoms_avet`. Fixed 2026-12-19:
+      the Pokédex load in 33 lookup-ref transactions 28.1 s -> 1.98 s (it was
+      93% of the profile); query results unchanged. Worth an upstream
+      report: the same predicate without the join does pick AVET.
+- [ ] **Bulk-load profile after the fixes** (2026-12-19, frame pointers,
+      P-cores): a 387k-datom one-transaction load takes 11.6 s and is
+      write-bound: index inserts + btree balancing ~40%, statement
+      translation ~14% (L1/§3.2), staging searches ~21%, resolve_avs 6%.
+- [ ] **Query: `get-else` builds a temporary index per run on Turso.**
+      Pokédex "Big Electric moves" takes 25.6 ms (other presets 0.4-6 ms);
+      43% of it is `op_idx_insert` in a read-only query. Cause: get-else
+      desugars to an `or-join` (#335, 2026-10), compiled to an uncorrelated
+      `UNION` over every entity with the attribute, de-duplicated in a temp
+      b-tree. `UNION ALL` isn't safe in general (arm 2 copies a sibling
+      pattern, which may be cardinality-many). Fix: compile get-else to a
+      per-row `LEFT JOIN datoms ON e = ?e AND a = <attr>` + `COALESCE`.
+- [x] **Query SQL states the partial-index terms on Turso.** The schema's
+      `idx_datoms_avet` / `idx_datoms_vaet` are partial (`WHERE index_avet
+      IS NOT 0` / `index_vaet`) and no query SQL ever stated those terms
+      (Mozilla's too), so no query could use them. Now, for `Dialect::Turso`
+      only, a pattern on an indexed (AVET, plus its `value_type_tag`) or ref
+      (VAET) attribute whose value is a constant or input states them
+      (`translate::index_hint_constraints`, `Constraint::IndexHint`). Safe:
+      each datom's flags follow its attribute (checked on the Pokédex, SV
+      and 2018 fixture stores). 2026-12-19, measured with `.explain_analyze`
+      on the 20 Pokédex presets: same rows; `[?p :pokemon/identifier
+      "pikachu"]` 193 rows read -> 0; no preset reads more. Not for SQLite:
+      its covering `idx_auto_avet_<a>` already serves these, and the terms
+      made it pick the non-covering partial index (more VM steps).
+- [ ] **Join SQL can't seek `v` (column affinity).** Root cause of "Turso
+      doesn't seek a partial index from a join" (found 2026-12-19): `datoms.v`
+      is declared `BLOB` and `e` `INTEGER`, so `X.e = Y.v` applies numeric
+      affinity and, by SQLite's rules (Turso follows them), no index on `v`
+      (VAET, AVET, `idx_auto_avet_<a>`) can serve it. `Y.v = +X.e` strips the
+      affinity and the seek works on both engines (SQLite 3.51 and Turso
+      checked). Pikachu's learnset rows: 665,811 rows read / 80 ms ->
+      1,190 / 0.3 ms with `Y.v = +X.e AND Y.index_vaet IS NOT 0`. Keep the
+      original term too (`keep+fix`): it serves the other direction (seek
+      `X` by `e`), and the conjunction is exact. **Never emit it without the
+      join order below**: on its own it changed Turso's join orders for the
+      worse (Q1a 0.84 -> 18.8 s; the same regression as a preset going
+      2.2k -> 587k rows read when join-bound VAET terms were tried earlier).
+- [ ] **Mentat-chosen join order on the Turso SQL path.** Turso has no
+      per-attribute row counts (every pattern is a self-join of `datoms`)
+      and starts from the wrong pattern. Hand-ordered `CROSS JOIN` + the
+      affinity fix + VAET terms, existing indexes only, on the 4.14M-datom
+      Pokédex store (`.explain_analyze`, release, P-cores), identical
+      sorted result sets:
+      Q1a Flamethrower by egg group 831 ms -> 19 ms (2.16M -> 15.5k rows
+      read); Q1b Flamethrower pairs sharing an egg group 85.1 s -> 5.2 s
+      (983M -> 4.8M); Q1c Flamethrower in SV 417 -> 47 ms; Q2 weak to
+      Poison + Brine + Ice Beam 99.2 s -> 2.0 s (1.12B -> 2.5M); Pikachu's
+      SV learnset 1,178 -> 7.8 ms (1.68M -> 7.2k). Plan:
+  - [ ] Per-attribute statistics kept by mentat: datoms and distinct `v`
+        per attribute, in a small table maintained by the transactor
+        (`docs/datalog-planner.md` §6.3). A constant's estimated rows are
+        count / distinct; the seed must use this, not the attribute size
+        (Q1a: `level-up` has 13 datoms but ~60k rows per value; the right
+        seed is `flamethrower`, ~800 per value).
+  - [ ] Greedy order in the translator (`docs/datalog-planner.md` §6.2):
+        seed on the fewest estimated rows, then add the cheapest pattern
+        that can seek given what is bound; also inside `not`/`not-join`
+        subqueries. Emit `CROSS JOIN`, Turso only (`Dialect`); SQLite's SQL
+        unchanged. The bytecode planner (§3.8a) reuses the same order.
+  - [ ] With the order fixed, the join-bound affinity fix and
+        `index_vaet` / `index_avet` + tag terms.
+  - [ ] Tests: the rule reproduces the hand orders above; result equality
+        against the current SQL; the 20 web presets and the 7 benchmark
+        queries re-measured; full suite.
+  - [ ] Remaining cost in Q1b/Q2 is duplicate rows: SQL keeps bags, so a
+        Pokémon that learns Brine in 10 version groups has its learnset
+        checked 10 times. De-duplicate intermediate bindings (DISTINCT
+        subquery / semi-join for patterns whose other columns aren't
+        projected).
+  - [ ] Check the benchmark queries into `benchmarks/` (they live in a
+        scratch file today) with a script that loads `pokedex-lite.sqlite`
+        through `scripts/sqlite2mentat.py` and runs `.explain_analyze`.
+- [x] **Don't port `idx_auto_avet_<a>` to Turso** (measured 2026-12-19,
+      22 indexes on the attributes the benchmark queries use, +54 MB on a
+      562 MB store). Without ANALYZE, Turso walked a whole per-attribute
+      index inside every loop instead of seeking AEVT by entity: Q1a, Q1b,
+      Q1c over 150 s (from 0.8 s, 85 s, 0.4 s); C1 read 872 rows instead
+      of 0. With ANALYZE (Turso 0.9.0-pre.9 reads `sqlite_stat1`): Q3
+      0.17 s -> over 150 s, C2 1.18 -> 1.40 s, Q2 74 s, and a one-row
+      `[?p :pokemon/id 25] [?pm :pokemon-moves/pokemon ?p]` became a full
+      table scan. On SQLite the index exists mostly to work around the two
+      items above. `[?p :pokemon/name "Charizard"]` (not `:db/index`) still
+      reads all 1,025 names; the statistics above let the order put it
+      last instead.
+- [ ] **ANALYZE on Turso is misleading for `datoms`.** `sqlite_stat1` keeps
+      averages over all attributes (AEVT: 40,614 rows per attribute; real
+      sizes 9 to 665,810). Mentat's own per-attribute statistics replace it;
+      don't run ANALYZE on stores until the order above exists, and maybe
+      report the full-scan choice upstream.
+- [ ] **Store size: history is 27% of the file.** The Pokédex store
+      (4.14M datoms, assertions only) is 562 MB: `datoms` 117 MB, AEVT
+      93, EAVT 90, VAET 57, AVET 16, unique_value 13,
+      `timelined_transactions` 109 and its `timeline` index 41. The index
+      is on a column that is 0 for every row of the main timeline; drop it
+      or make it partial (`WHERE timeline IS NOT 0`). Look at what the log
+      needs to hold for assertion-only data.
+- [ ] **Query: a type-mismatched constant gives a misleading error.**
+      `[?p :pokemon/is-legendary true]` against a `long` attribute fails
+      with "unbound variable ?order in order clause" instead of returning
+      no rows.
 - [ ] **L1: statement reuse.** Use `prepare_cached` and bind numeric
       constants as parameters, so equal query shapes share a plan.
 - [ ] **L2: `ConjoiningClauses: PartialEq`** should compare `temporal` and
@@ -106,9 +225,12 @@ Background and evidence for the review items: the deep-dive write-up
       replaced by `jiff`), `uuid`,
       `db_traits`; cli `tempfile`. mentat's `serde_json` is now optional,
       enabled by `mino`. query-pull's `rusqlite` is used.
-- [ ] CLI: replace `linefeed` (pulls in unmaintained `smallstr`) with
-      `rustyline` or `reedline`. Then drop the RUSTSEC-2026-0215 ignore
-      and the `linefeed` skip-tree in `deny.toml`.
+- [x] CLI: replaced `linefeed` with `rustyline` 15 (the editor Turso's
+      own shell uses) and `termion` with `nu-ansi-term` (already in the
+      tree) and `std::io::IsTerminal`, 2026-12-19. Removed from the lock:
+      linefeed, mortal, smallstr, terminfo, termion. Dropped the
+      RUSTSEC-2026-0215 ignore, the `linefeed` skip-tree and the WTFPL
+      licence (terminfo only) from `deny.toml`.
 - [x] chrono → `jiff` migration (#433), 2026-12-19. `jiff` 1.x rather than
       `time`: semver-stable, proper time zone support for later query
       functions. Breaking: `TypedValue::Instant`, `TxReport.tx_instant` and
@@ -166,12 +288,13 @@ into the shared engine through two seams:
 - [x] Confirm that partial indexes with `WHERE a = <const>` are chosen by
       Turso's planner (`idx_auto_avet_{a}`).
 - [x] Real compiler end to end on Turso: 23 queries agree with rusqlite
-      (`crates/turso/tests/spike.rs::compiler_end_to_end_matches_rusqlite`).
+      (`crates/turso/tests/it/spike.rs::compiler_end_to_end_matches_rusqlite`).
 - [ ] `cfg_block` 0.1.1 (turso dep) is Apache-2.0 via `license-file`, not an
       SPDX `license` field. If `cargo deny` can't detect it, add a
       `[[licenses.clarify]]` entry for it in `deny.toml`.
-- [ ] **Finding: Turso cannot open existing rusqlite stores** (FTS4 vtable in
-      the schema). Build export/import (log replay) before switching users.
+- [x] **Finding: Turso cannot open existing rusqlite stores** (FTS4 vtable in
+      the schema). No export/import needed (user, 2026-12-19): existing
+      stores are not carried over.
 - [ ] Non-blocking design: see `docs/turso-backend.md` §3 (blocking
       transactor on a writer actor; non-blocking query cursors and
       subscriptions; an `IoReactor` thread for `UringIO`; no tokio).
@@ -221,7 +344,7 @@ Needs changing:
 
 - [x] Port `crates/duckdb/store/src/storing.rs` (458 lines), with SQLite
       syntax instead of DuckDB's (2026-12-11: `crates/turso/src/store/`,
-      over `SqlConn`, no rusqlite). Gate: `crates/turso/tests/store.rs`
+      over `SqlConn`, no rusqlite). Gate: `crates/turso/tests/it/store.rs`
       transacts the same data into rusqlite and Turso and compares datoms,
       log, ids, tempids, schema and 11 queries.
 - [x] Respect `max_variables()` when chunking `VALUES` lists.
@@ -233,9 +356,10 @@ Needs changing:
       `q_once_since`, `pull`, `pull_as_of`, `q_explain`, mirroring
       `mentat::Store`. Started 2026-12-11: `open`, `open_in_memory`,
       `transact`, `q_once`, `q_once_as_of`, `q_temporal` (pull works inside
-      queries). Missing: `pull` entry points, `q_explain`, the attribute
-      cache, tx observers, transaction functions, schema-driven indexes
-      (`idx_auto_avet_*`), fulltext (refused with an error).
+      queries), `q_explain` (2026-12-19). Missing: `pull` entry points, the attribute
+      cache, tx observers, transaction functions, fulltext (refused with an
+      error). Not schema-driven `idx_auto_avet_*`: measured worse on Turso
+      (§1).
 - [ ] **Cache invalidation without `PRAGMA data_version`**: use a
       `generation` row bumped in every commit, or Turso's `ConnectionHooks`,
       or CDC.
@@ -251,7 +375,7 @@ Needs changing:
 standalone tantivy index and no mentat-owned index method: no second store
 to operate, no index code to maintain. Mentat compiles `(fulltext …)` to
 **tantivy query syntax**; `fts_match` / `fts_score` are only the SQL
-plumbing. Probe: `crates/turso/tests/fts.rs` (`--features fts`).
+plumbing. Probe: `crates/turso/tests/it/fts.rs` (`--features fts`).
 
 What the probe established:
 - Index is transactional (rollback removes, commit keeps); planner uses it
@@ -435,7 +559,7 @@ Background findings (Turso `main` at 6f2c88f, before the decision):
 Tasks, in order:
 - [x] Spike (a) and (b), done 2026-12-11: `crates/turso/src/vdbe.rs`
       (`ChainPlan`: nested-loop chain of aevt lookups joined on entity,
-      optional `HashDistinct`) and `tests/vdbe.rs`. Six shapes (single
+      optional `HashDistinct`) and `tests/it/vdbe.rs`. Six shapes (single
       pattern, 2-way join, 4-way star, no-DISTINCT, empty, empty inner loop)
       return the same rows as the equivalent SQL. Programs are modelled
       on Turso's `EXPLAIN` of that SQL (`prologue`/`begin_read_operation`/
@@ -578,4 +702,25 @@ builds it; `docs.yml` deploys it at `/playground/` beside the book;
       the README and the mdBook. Recoverable from git (last commit with it:
       fdf22983). `TypedValue`/`Binding::into_*_c_string` in core-traits
       served only the FFI; they stay for now because they are public API.
-- [ ] Decide whether to keep the CLI, and port it to Turso.
+- [~] **CLI ported to Turso 2026-12-19** (kept): `mentat_cli` runs on
+      `TursoStore`, with no rusqlite (`cargo tree -p mentat_cli -i rusqlite`
+      finds nothing); the `bundled_sqlite3`, `sqlcipher` and `mino`
+      features and the `-k` flag are gone; `publish = false` (it ships as a
+      release binary; `mentat_turso` is unpublished). The release job no
+      longer installs libsqlite3-dev / libssl-dev. Missing on Turso, each a
+      clear error that fails batch mode, waiting on:
+  - [x] `.explain_query` (`.eq`) and new `.explain_analyze` (`.ea`):
+        `mentat_transaction::query::q_explain_on` over `&dyn SqlConn`
+        (SQL, args, `EXPLAIN QUERY PLAN`; with analyze one run's time and
+        the engine's counters via `SqlConn::query_named_stats`), 2026-12-19.
+  - [ ] `.query_prepared`, `.cache`, `.tune`: §3.5 (prepared queries,
+        attribute cache, schema-driven and adaptive indexes).
+  - [ ] Fulltext: §3.6. `tests/batch.rs::test_seattle_script_fixture` is
+        `#[ignore]`d until then (`cities.schema` uses `:db/fulltext`).
+  - [ ] `.eval` and transaction functions (`:db/fn`): mino runs on the
+        rusqlite `Store` only; needs a script backend on `TursoStore`.
+  - [ ] `.open_encrypted`: SQLCipher is gone; Turso has its own encryption.
+  - [ ] Store files written by the SQLite backend don't open (FTS4), as
+        noted in §3.0; the CLI says so.
+  - [ ] `nix build .#mentat-cli` not run (no nix locally); the flake's
+        `openssl`/`zlib` build inputs are probably no longer needed by it.
