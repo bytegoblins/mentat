@@ -94,6 +94,27 @@ pub enum DatomsColumn {
     Value,
     Tx,
     ValueTypeTag,
+    /// The partial-index flags: `idx_datoms_avet` and `idx_datoms_vaet` hold
+    /// only the rows with these set. See [`IndexHint`].
+    IndexAvet,
+    IndexVaet,
+}
+
+/// Which partial index can serve a `datoms` pattern whose attribute is known.
+/// The schema's value indexes are partial (`idx_datoms_avet ... WHERE
+/// index_avet IS NOT 0`, `idx_datoms_vaet ... WHERE index_vaet IS NOT 0`), and
+/// SQLite and Turso use a partial index only if the query states its `WHERE`
+/// term. Each datom's flags follow its attribute (set when written, rewritten
+/// when `:db/index` is altered; a value type can't change), so stating the
+/// term for a known attribute can't drop rows.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub enum IndexHint {
+    /// `:db/index` (or unique): `idx_datoms_avet (a, value_type_tag, v, e)`.
+    /// Carries the attribute's type tag: the index puts it between `a` and
+    /// `v`, so the tag must be stated too for `v` to be part of the seek.
+    Avet(i32),
+    /// A ref attribute: `idx_datoms_vaet (v, a, e)`.
+    Vaet,
 }
 
 /// One of the named columns of our fulltext values table.
@@ -155,6 +176,8 @@ impl DatomsColumn {
             Value => "v",
             Tx => "tx",
             ValueTypeTag => "value_type_tag",
+            IndexAvet => "index_avet",
+            IndexVaet => "index_vaet",
         }
     }
 

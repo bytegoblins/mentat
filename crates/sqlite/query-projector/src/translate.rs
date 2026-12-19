@@ -19,7 +19,8 @@ use edn::query::{Element, Limit, Offset, Variable};
 use mentat_query_algebrizer::{
     AlgebraicQuery, Column, ColumnAlternation, ColumnConstraint, ColumnConstraintOrAlternation,
     ColumnIntersection, ColumnName, ComputedTable, ConjoiningClauses, DatomsColumn, DatomsTable,
-    OrderBy, QualifiedAlias, QueryValue, RecursiveArm, SourceAlias, TableAlias, VariableColumn,
+    IndexHint, OrderBy, QualifiedAlias, QueryValue, RecursiveArm, SourceAlias, TableAlias,
+    VariableColumn,
 };
 
 use mentat_core::HasSchema;
@@ -436,6 +437,7 @@ fn cc_to_select_query(
     order: Option<Vec<OrderBy>>,
     limit: Limit,
 ) -> SelectQuery {
+    let index_terms = index_hint_constraints(&cc);
     let from = if cc.from.is_empty() {
         FromClause::Nothing
     } else {
@@ -469,11 +471,76 @@ fn cc_to_select_query(
         projection,
         from,
         group_by,
-        constraints: cc.wheres.into_iter().map(|c| c.to_constraint()).collect(),
+        constraints: cc
+            .wheres
+            .into_iter()
+            .map(|c| c.to_constraint())
+            .chain(index_terms)
+            .collect(),
         order,
         limit,
         offset: Offset::Unlimited,
     }
+}
+
+/// The terms that let the engine use a partial value index (`IndexHint`)
+/// for each `datoms` alias of `cc` whose value is a constant or an input
+/// (`[?p :pokemon/identifier "pikachu"]`): one seek instead of a walk over
+/// every datom of the attribute on AEVT.
+///
+/// Wrapped in `Constraint::IndexHint`: rendered for Turso only. SQLite
+/// already seeks Mentat's covering `idx_auto_avet_<a>` for these, and the
+/// terms made it switch to the non-covering partial index (more VM steps).
+///
+/// Not for a value bound by a join (`[?m :moves/type ?t]`, `?t` from another
+/// pattern): Turso (0.9.0-pre.9) doesn't seek a partial index from a join, so
+/// the term only made AEVT non-covering (a row lookup per datom, the flag
+/// isn't in it) and changed join orders for the worse: one Pokédex query went
+/// from 2.2k to 587k rows read. Nor for a free value: its `(a, e)` seek on
+/// AEVT already covers it.
+fn index_hint_constraints(cc: &ConjoiningClauses) -> Vec<Constraint> {
+    let value_constant = |alias: &TableAlias| {
+        cc.wheres.0.iter().any(|c| match c {
+            ColumnConstraintOrAlternation::Constraint(ColumnConstraint::Equals(
+                QualifiedAlias(a, Column::Fixed(DatomsColumn::Value)),
+                value,
+            )) => a == alias && !matches!(value, QueryValue::Column(_)),
+            _ => false,
+        })
+    };
+    let in_datoms = |alias: &TableAlias| {
+        cc.from
+            .iter()
+            .any(|SourceAlias(table, a)| *table == DatomsTable::Datoms && a == alias)
+    };
+    let column = |alias: &TableAlias, c: DatomsColumn| {
+        ColumnOrExpression::Column(QualifiedAlias(alias.clone(), Column::Fixed(c)))
+    };
+    let mut terms = vec![];
+    for (alias, hint) in &cc.index_hints {
+        if !in_datoms(alias) || !value_constant(alias) {
+            continue;
+        }
+        let flag = match hint {
+            IndexHint::Avet(tag) => {
+                terms.push(Constraint::IndexHint(Box::new(Constraint::Infix {
+                    op: Op("="),
+                    left: column(alias, DatomsColumn::ValueTypeTag),
+                    right: ColumnOrExpression::Integer(*tag),
+                })));
+                DatomsColumn::IndexAvet
+            }
+            IndexHint::Vaet => DatomsColumn::IndexVaet,
+        };
+        // Word for word the index's `WHERE`: a partial index is only used
+        // when the query states its term.
+        terms.push(Constraint::IndexHint(Box::new(Constraint::Infix {
+            op: Op("IS NOT"),
+            left: column(alias, flag),
+            right: ColumnOrExpression::Integer(0),
+        })));
+    }
+    terms
 }
 
 /// Return a query that projects `1` if the `cc` matches the store, and returns no results

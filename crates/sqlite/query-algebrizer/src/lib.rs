@@ -414,9 +414,9 @@ pub use crate::clauses::TemporalBound;
 
 pub use crate::types::{
     Column, ColumnAlternation, ColumnConstraint, ColumnConstraintOrAlternation, ColumnIntersection,
-    ColumnName, ComputedTable, DatomsColumn, DatomsTable, FulltextColumn, OrderBy, QualifiedAlias,
-    QueryValue, RecursiveArm, SourceAlias, StringMatchOp, TableAlias, TransactionsColumn,
-    VariableColumn,
+    ColumnName, ComputedTable, DatomsColumn, DatomsTable, FulltextColumn, IndexHint, OrderBy,
+    QualifiedAlias, QueryValue, RecursiveArm, SourceAlias, StringMatchOp, TableAlias,
+    TransactionsColumn, VariableColumn,
 };
 
 impl FindQuery {

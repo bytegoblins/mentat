@@ -33,7 +33,7 @@ use mentat_query_projector::ConstantProjector;
 
 use mentat_query_projector::translate::{query_to_select, ProjectedSelect};
 
-use mentat_sql::SQLQuery;
+use mentat_sql::{Dialect, SQLQuery};
 
 /// Produce the appropriate `Variable` for the provided valid ?-prefixed name.
 /// This lives here because we can't re-export macros:
@@ -1666,4 +1666,95 @@ fn test_tx_data() {
          AND `transactions01`.tx = `transactions00`.tx"
     );
     assert_eq!(args, vec![]);
+}
+
+/// The partial-index terms (`translate::index_hint_constraints`): for Turso,
+/// a pattern on an indexed or ref attribute whose value is a constant or an
+/// input states `idx_datoms_avet`'s / `idx_datoms_vaet`'s `WHERE` term (and,
+/// for AVET, the type tag that sits before `v` in the index). Not for a value
+/// bound by a join or a free value, and never for SQLite.
+#[test]
+fn test_index_hints_are_turso_only_and_for_constant_values() {
+    let mut schema = Schema::default();
+    associate_ident(&mut schema, Keyword::namespaced("foo", "name"), 99);
+    associate_ident(&mut schema, Keyword::namespaced("foo", "plain"), 98);
+    associate_ident(&mut schema, Keyword::namespaced("foo", "friend"), 97);
+    add_attribute(
+        &mut schema,
+        99,
+        Attribute {
+            value_type: ValueType::String,
+            index: true,
+            ..Default::default()
+        },
+    );
+    add_attribute(
+        &mut schema,
+        98,
+        Attribute {
+            value_type: ValueType::String,
+            ..Default::default()
+        },
+    );
+    add_attribute(
+        &mut schema,
+        97,
+        Attribute {
+            value_type: ValueType::Ref,
+            ..Default::default()
+        },
+    );
+
+    let sql_for = |query: &'static str, inputs: QueryInputs, dialect: Dialect| -> String {
+        match inner_translate_with_inputs(&schema, query, inputs) {
+            ProjectedSelect::Query { query, .. } => query.to_sql_query_for(dialect).unwrap().sql,
+            ProjectedSelect::Constant(_) => panic!("expected SQL for {query}"),
+        }
+    };
+    let turso = |query: &'static str| sql_for(query, QueryInputs::default(), Dialect::Turso);
+
+    // A constant on an indexed attribute: AVET's tag and flag.
+    let q = r#"[:find ?x :where [?x :foo/name "a"]]"#;
+    assert_eq!(
+        turso(q),
+        "SELECT DISTINCT `datoms00`.e AS `?x` FROM `datoms` AS `datoms00` \
+         WHERE `datoms00`.a = 99 AND `datoms00`.v = $v0 \
+         AND `datoms00`.value_type_tag = 10 AND `datoms00`.index_avet IS NOT 0"
+    );
+    // The same query for SQLite: unchanged.
+    assert_eq!(
+        sql_for(q, QueryInputs::default(), Dialect::Sqlite),
+        "SELECT DISTINCT `datoms00`.e AS `?x` FROM `datoms` AS `datoms00` \
+         WHERE `datoms00`.a = 99 AND `datoms00`.v = $v0"
+    );
+    assert_eq!(
+        translate(&schema, q).sql,
+        sql_for(q, QueryInputs::default(), Dialect::Sqlite)
+    );
+
+    // An input is a constant too.
+    let inputs = QueryInputs::with_value_sequence(vec![(var!(?n), "a".into())]);
+    let s = sql_for(
+        "[:find ?x :in ?n :where [?x :foo/name ?n]]",
+        inputs,
+        Dialect::Turso,
+    );
+    assert!(s.ends_with("`datoms00`.index_avet IS NOT 0"), "{s}");
+
+    // A constant ref: VAET's flag, no tag (VAET starts with `v`).
+    let s = turso("[:find ?x :where [?x :foo/friend 5]]");
+    assert!(s.ends_with("AND `datoms00`.index_vaet IS NOT 0"), "{s}");
+    assert!(!s.contains("value_type_tag"), "{s}");
+
+    // Not indexed: nothing to state.
+    assert!(!turso(r#"[:find ?x :where [?x :foo/plain "a"]]"#).contains("index_"));
+
+    // A free value keeps its covering (a, e) seek on AEVT.
+    assert!(!turso("[:find ?x ?n :where [?x :foo/name ?n]]").contains("index_"));
+
+    // A value bound by a join: no term on the joined pattern (Turso doesn't
+    // seek a partial index from a join); the constant pattern keeps its own.
+    let s = turso(r#"[:find ?x :where [?y :foo/name "a"] [?x :foo/friend ?y]]"#);
+    assert!(s.contains("`datoms00`.index_avet IS NOT 0"), "{s}");
+    assert!(!s.contains("index_vaet"), "{s}");
 }

@@ -12,7 +12,7 @@
 
 use core_traits::{Entid, TypedValue, ValueType, ValueTypeSet};
 
-use mentat_core::{Cloned, HasSchema};
+use mentat_core::{Cloned, HasSchema, SQLValueType};
 
 use edn::query::{
     NonIntegerConstant, Pattern, PatternNonValuePlace, PatternValuePlace, SrcVar, Variable,
@@ -24,7 +24,7 @@ use query_algebrizer_traits::errors::{AlgebrizerError, Result};
 
 use crate::types::{
     ColumnConstraint, DatomsColumn, DatomsTable, EmptyBecause, EvolvedNonValuePlace,
-    EvolvedPattern, EvolvedValuePlace, PlaceOrEmpty, SourceAlias,
+    EvolvedPattern, EvolvedValuePlace, IndexHint, PlaceOrEmpty, SourceAlias,
 };
 
 use crate::Known;
@@ -149,6 +149,22 @@ impl ConjoiningClauses {
                 EvolvedValuePlace::Placeholder | EvolvedValuePlace::Variable(_)
             ) {
                 self.value_filtered_attributes.insert(*a);
+            }
+            if !matches!(pattern.value, EvolvedValuePlace::Placeholder) {
+                let hint = schema.attribute_for_entid(*a).and_then(|attr| {
+                    if attr.fulltext {
+                        None
+                    } else if attr.value_type == ValueType::Ref {
+                        Some(IndexHint::Vaet)
+                    } else if attr.index {
+                        Some(IndexHint::Avet(attr.value_type.value_type_tag()))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(hint) = hint {
+                    self.index_hints.push((col.clone(), hint));
+                }
             }
         }
 

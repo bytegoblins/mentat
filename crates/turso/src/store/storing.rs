@@ -195,9 +195,13 @@ impl MentatStoring for TursoStoring<'_> {
                 ]);
             }
             // No fulltext arm: fulltext attributes are refused on Turso.
+            // INDEXED BY: joined to a VALUES list, Turso's planner (0.9.0-pre.9)
+            // passes over the partial AVET index and seeks AEVT on `a` alone,
+            // walking every datom of the attribute per search. That made bulk
+            // loads with lookup refs quadratic (93% of a 28 s load).
             let sql = format!(
                 "WITH t(search_id, a, v, value_type_tag) AS (VALUES {}) \
-                 SELECT t.search_id, d.e FROM t CROSS JOIN datoms AS d \
+                 SELECT t.search_id, d.e FROM t CROSS JOIN datoms AS d INDEXED BY idx_datoms_avet \
                  WHERE d.index_avet IS NOT 0 AND d.index_fulltext IS 0 \
                    AND d.a = t.a AND d.value_type_tag = t.value_type_tag AND d.v = t.v",
                 values(per, chunk.len())

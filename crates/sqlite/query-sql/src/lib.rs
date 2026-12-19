@@ -151,6 +151,11 @@ pub enum Constraint {
         keyword: bool,
         pattern: ColumnOrExpression,
     },
+    /// A term that only lets the engine pick a partial index, rendered for
+    /// `Dialect::Turso` only and dropped for SQLite. Mentat's SQLite store
+    /// has a covering `idx_auto_avet_<a>` per indexed attribute, which these
+    /// terms would make SQLite trade for the non-covering partial index.
+    IndexHint(Box<Constraint>),
 }
 
 impl Constraint {
@@ -452,6 +457,8 @@ impl QueryFragment for Constraint {
                 keyword,
                 ref pattern,
             } => push_string_match(out, *op, value, *keyword, pattern),
+            // Filtered out by `SelectQuery` for SQLite; rendered as is here.
+            IndexHint(ref inner) => inner.push_sql(out),
         }
     }
 }
@@ -758,14 +765,17 @@ impl QueryFragment for SelectQuery {
         self.projection.push_sql(out)?;
         self.from.push_sql(out)?;
 
-        if !self.constraints.is_empty() {
+        let turso = out.dialect() == Dialect::Turso;
+        let mut constraints = self
+            .constraints
+            .iter()
+            .filter(|c| turso || !matches!(c, Constraint::IndexHint(_)))
+            .peekable();
+        if constraints.peek().is_some() {
             out.push_sql(" WHERE ");
-            interpose!(
-                constraint,
-                self.constraints,
-                { constraint.push_sql(out)? },
-                { out.push_sql(" AND ") }
-            );
+            interpose_iter!(constraint, constraints, { constraint.push_sql(out)? }, {
+                out.push_sql(" AND ")
+            });
         }
 
         match &self.group_by {

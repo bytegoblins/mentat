@@ -34,7 +34,7 @@ use query_algebrizer_traits::errors::{AlgebrizerError, Result};
 use crate::types::{
     Column, ColumnConstraint, ColumnIntersection, ComputedTable, DatomsColumn, DatomsTable,
     EmptyBecause, EvolvedNonValuePlace, EvolvedPattern, EvolvedValuePlace, FulltextColumn,
-    PlaceOrEmpty, QualifiedAlias, QueryValue, SourceAlias, TableAlias,
+    IndexHint, PlaceOrEmpty, QualifiedAlias, QueryValue, SourceAlias, TableAlias,
 };
 
 mod convert; // Converting args to values.
@@ -195,6 +195,11 @@ pub struct ConjoiningClauses {
     // ponytail: top-level patterns only; `or`/`not` sub-CCs aren't merged in.
     pub value_filtered_attributes: BTreeSet<Entid>,
 
+    /// `datoms` aliases whose known attribute has a partial value index, and
+    /// whose pattern has a value place. Translation states the index's term
+    /// for those whose value ends up bound (`query_projector::translate`).
+    pub index_hints: Vec<(TableAlias, IndexHint)>,
+
     /// The query's `:rules`, for recursive rules: `expand_rules` inlines the
     /// others before the CC exists, and leaves these to `apply_recursive_rule`.
     pub(crate) rules: Rc<Vec<Rule>>,
@@ -301,6 +306,7 @@ impl Default for ConjoiningClauses {
             extracted_types: BTreeMap::new(),
             temporal: None,
             value_filtered_attributes: BTreeSet::new(),
+            index_hints: vec![],
             rules: Rc::default(),
             rule_stack: vec![],
         }
@@ -524,10 +530,12 @@ impl ConjoiningClauses {
                     unreachable!("fulltext rowid/text columns are never value-bound to a variable")
                 }
 
-                Column::Fixed(DatomsColumn::ValueTypeTag) => {
-                    // There is no query syntax that binds a variable to a value-type tag
-                    // column, so a bound value for this column can never occur.
-                    unreachable!("value-type-tag columns cannot be bound to a variable: no syntax")
+                Column::Fixed(DatomsColumn::ValueTypeTag)
+                | Column::Fixed(DatomsColumn::IndexAvet)
+                | Column::Fixed(DatomsColumn::IndexVaet) => {
+                    // There is no query syntax that binds a variable to a value-type tag or
+                    // index-flag column, so a bound value for these can never occur.
+                    unreachable!("type-tag and index-flag columns cannot be bound to a variable")
                 }
 
                 // TODO: recognize when the valueType might be a ref and also translate entids there.
