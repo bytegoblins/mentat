@@ -1,0 +1,37 @@
+[
+{:db/ident :person/id :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity :db/index true :db/doc "A resident's registry number."}
+{:db/ident :person/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/doc "Full name."}
+{:db/ident :person/born :db/valueType :db.type/long :db/cardinality :db.cardinality/one :db/doc "Year of birth."}
+{:db/ident :person/hair :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/doc "Hair colour, e.g. :hair/red."}
+{:db/ident :person/street :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/doc "Street of residence."}
+{:db/ident :person/house :db/valueType :db.type/long :db/cardinality :db.cardinality/one :db/doc "House number."}
+{:db/ident :person/employer :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "The :org the person works for."}
+{:db/ident :person/role :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/doc "Job title."}
+{:db/ident :org/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity :db/index true :db/doc "Organisation name."}
+{:db/ident :vehicle/plate :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity :db/index true :db/doc "Number plate."}
+{:db/ident :vehicle/owner :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "Registered keeper (a person)."}
+{:db/ident :vehicle/colour :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/doc "e.g. :colour/teal."}
+{:db/ident :vehicle/body :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/doc "e.g. :body/hatchback."}
+{:db/ident :vehicle/make :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/doc "Manufacturer."}
+{:db/ident :badge/code :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity :db/index true :db/doc "Museum staff badge, e.g. \"B-101\"."}
+{:db/ident :badge/holder :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "The person the badge is registered to."}
+{:db/ident :access/badge :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "The badge swiped."}
+{:db/ident :access/door :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/doc "e.g. :door/main."}
+{:db/ident :access/date :db/valueType :db.type/long :db/cardinality :db.cardinality/one :db/doc "Date as YYYYMMDD."}
+{:db/ident :access/time :db/valueType :db.type/long :db/cardinality :db.cardinality/one :db/doc "Time as HHMM, 24-hour."}
+{:db/ident :loan/badge :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "A badge lent out (the museum's loan book)."}
+{:db/ident :loan/from :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "Lender."}
+{:db/ident :loan/to :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "Borrower."}
+{:db/ident :loan/date :db/valueType :db.type/long :db/cardinality :db.cardinality/one :db/doc "Date as YYYYMMDD."}
+{:db/ident :report/id :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity :db/index true :db/doc "Harbour police report number."}
+{:db/ident :report/date :db/valueType :db.type/long :db/cardinality :db.cardinality/one :db/doc "Date reported, as YYYYMMDD."}
+{:db/ident :report/kind :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/doc "e.g. :kind/theft."}
+{:db/ident :report/place :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/doc "Where it happened."}
+{:db/ident :report/summary :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/doc "What the officer wrote."}
+{:db/ident :statement/report :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "The report a statement belongs to."}
+{:db/ident :statement/witness :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "Who gave it."}
+{:db/ident :statement/text :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/doc "What they said."}
+{:db/ident :audit/operator :db/valueType :db.type/ref :db/cardinality :db.cardinality/one :db/doc "On a transaction: who made the change."}
+{:db/ident :audit/note :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/doc "On a transaction: why."}
+[:db/add "datomic.tx" :db/txInstant #inst "2026-08-01T09:00:00Z"]
+]

@@ -1,0 +1,6 @@
+[
+[:db/add (lookup-ref :badge/code "B-117") :badge/holder (lookup-ref :person/id "P-0100")]
+[:db/add "datomic.tx" :audit/operator (lookup-ref :person/id "P-0103")]
+[:db/add "datomic.tx" :audit/note "register correction: B-117 reissued to curator"]
+[:db/add "datomic.tx" :db/txInstant #inst "2026-08-16T03:12:00Z"]
+]

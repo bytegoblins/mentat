@@ -1,0 +1,495 @@
+[
+{:db/id "B-102" :badge/code "B-102" :badge/holder (lookup-ref :person/id "P-0100")}
+{:db/id "B-117" :badge/code "B-117" :badge/holder (lookup-ref :person/id "P-0101")}
+{:db/id "B-121" :badge/code "B-121" :badge/holder (lookup-ref :person/id "P-0105")}
+{:db/id "B-124" :badge/code "B-124" :badge/holder (lookup-ref :person/id "P-0106")}
+{:db/id "B-127" :badge/code "B-127" :badge/holder (lookup-ref :person/id "P-0107")}
+{:db/id "B-130" :badge/code "B-130" :badge/holder (lookup-ref :person/id "P-0103")}
+{:db/id "B-133" :badge/code "B-133" :badge/holder (lookup-ref :person/id "P-0111")}
+{:db/id "B-150" :badge/code "B-150" :badge/holder (lookup-ref :person/id "P-0104")}
+{:db/id "B-160" :badge/code "B-160" :badge/holder (lookup-ref :person/id "P-1003")}
+{:db/id "B-161" :badge/code "B-161" :badge/holder (lookup-ref :person/id "P-1004")}
+{:db/id "B-162" :badge/code "B-162" :badge/holder (lookup-ref :person/id "P-1005")}
+{:db/id "B-163" :badge/code "B-163" :badge/holder (lookup-ref :person/id "P-1009")}
+{:db/id "B-164" :badge/code "B-164" :badge/holder (lookup-ref :person/id "P-1036")}
+{:db/id "B-165" :badge/code "B-165" :badge/holder (lookup-ref :person/id "P-1042")}
+{:db/id "B-166" :badge/code "B-166" :badge/holder (lookup-ref :person/id "P-1058")}
+{:db/id "B-167" :badge/code "B-167" :badge/holder (lookup-ref :person/id "P-1070")}
+{:db/id "B-168" :badge/code "B-168" :badge/holder (lookup-ref :person/id "P-1118")}
+{:db/id "B-169" :badge/code "B-169" :badge/holder (lookup-ref :person/id "P-1133")}
+{:db/id "B-170" :badge/code "B-170" :badge/holder (lookup-ref :person/id "P-1139")}
+{:db/id "B-171" :badge/code "B-171" :badge/holder (lookup-ref :person/id "P-1151")}
+{:db/id "B-172" :badge/code "B-172" :badge/holder (lookup-ref :person/id "P-1154")}
+{:db/id "B-173" :badge/code "B-173" :badge/holder (lookup-ref :person/id "P-1178")}
+{:db/id "B-174" :badge/code "B-174" :badge/holder (lookup-ref :person/id "P-1187")}
+{:db/id "B-175" :badge/code "B-175" :badge/holder (lookup-ref :person/id "P-1202")}
+{:db/id "B-176" :badge/code "B-176" :badge/holder (lookup-ref :person/id "P-1210")}
+{:db/id "B-177" :badge/code "B-177" :badge/holder (lookup-ref :person/id "P-1241")}
+{:db/id "B-178" :badge/code "B-178" :badge/holder (lookup-ref :person/id "P-1243")}
+{:db/id "B-179" :badge/code "B-179" :badge/holder (lookup-ref :person/id "P-1259")}
+{:db/id "B-180" :badge/code "B-180" :badge/holder (lookup-ref :person/id "P-1262")}
+{:db/id "B-181" :badge/code "B-181" :badge/holder (lookup-ref :person/id "P-1285")}
+{:db/id "B-182" :badge/code "B-182" :badge/holder (lookup-ref :person/id "P-1289")}
+{:db/id "B-183" :badge/code "B-183" :badge/holder (lookup-ref :person/id "P-1308")}
+{:db/id "B-184" :badge/code "B-184" :badge/holder (lookup-ref :person/id "P-1316")}
+{:db/id "B-185" :badge/code "B-185" :badge/holder (lookup-ref :person/id "P-1320")}
+{:db/id "B-201" :badge/code "B-201" :badge/holder (lookup-ref :person/id "P-0102")}
+{:access/badge "B-179" :access/door :door/main :access/date 20260810 :access/time 721}
+{:access/badge "B-175" :access/door :door/east-service :access/date 20260810 :access/time 738}
+{:access/badge "B-168" :access/door :door/loading-bay :access/date 20260810 :access/time 754}
+{:access/badge "B-168" :access/door :door/main :access/date 20260810 :access/time 800}
+{:access/badge "B-163" :access/door :door/loading-bay :access/date 20260810 :access/time 807}
+{:access/badge "B-117" :access/door :door/east-service :access/date 20260810 :access/time 831}
+{:access/badge "B-180" :access/door :door/east-service :access/date 20260810 :access/time 839}
+{:access/badge "B-174" :access/door :door/main :access/date 20260810 :access/time 852}
+{:access/badge "B-172" :access/door :door/loading-bay :access/date 20260810 :access/time 904}
+{:access/badge "B-173" :access/door :door/east-service :access/date 20260810 :access/time 920}
+{:access/badge "B-130" :access/door :door/main :access/date 20260810 :access/time 927}
+{:access/badge "B-161" :access/door :door/east-service :access/date 20260810 :access/time 931}
+{:access/badge "B-178" :access/door :door/archive :access/date 20260810 :access/time 1112}
+{:access/badge "B-117" :access/door :door/loading-bay :access/date 20260810 :access/time 1140}
+{:access/badge "B-124" :access/door :door/loading-bay :access/date 20260810 :access/time 1201}
+{:access/badge "B-160" :access/door :door/loading-bay :access/date 20260810 :access/time 1203}
+{:access/badge "B-102" :access/door :door/east-service :access/date 20260810 :access/time 1215}
+{:access/badge "B-179" :access/door :door/main :access/date 20260810 :access/time 1220}
+{:access/badge "B-178" :access/door :door/archive :access/date 20260810 :access/time 1225}
+{:access/badge "B-181" :access/door :door/main :access/date 20260810 :access/time 1225}
+{:access/badge "B-130" :access/door :door/loading-bay :access/date 20260810 :access/time 1229}
+{:access/badge "B-127" :access/door :door/archive :access/date 20260810 :access/time 1231}
+{:access/badge "B-170" :access/door :door/archive :access/date 20260810 :access/time 1245}
+{:access/badge "B-165" :access/door :door/main :access/date 20260810 :access/time 1302}
+{:access/badge "B-175" :access/door :door/main :access/date 20260810 :access/time 1306}
+{:access/badge "B-164" :access/door :door/east-service :access/date 20260810 :access/time 1317}
+{:access/badge "B-167" :access/door :door/main :access/date 20260810 :access/time 1319}
+{:access/badge "B-161" :access/door :door/east-service :access/date 20260810 :access/time 1349}
+{:access/badge "B-164" :access/door :door/main :access/date 20260810 :access/time 1357}
+{:access/badge "B-124" :access/door :door/archive :access/date 20260810 :access/time 1417}
+{:access/badge "B-182" :access/door :door/east-service :access/date 20260810 :access/time 1418}
+{:access/badge "B-167" :access/door :door/loading-bay :access/date 20260810 :access/time 1420}
+{:access/badge "B-102" :access/door :door/east-service :access/date 20260810 :access/time 1424}
+{:access/badge "B-162" :access/door :door/archive :access/date 20260810 :access/time 1437}
+{:access/badge "B-102" :access/door :door/loading-bay :access/date 20260810 :access/time 1448}
+{:access/badge "B-175" :access/door :door/loading-bay :access/date 20260810 :access/time 1456}
+{:access/badge "B-183" :access/door :door/loading-bay :access/date 20260810 :access/time 1509}
+{:access/badge "B-172" :access/door :door/loading-bay :access/date 20260810 :access/time 1518}
+{:access/badge "B-185" :access/door :door/loading-bay :access/date 20260810 :access/time 1602}
+{:access/badge "B-166" :access/door :door/east-service :access/date 20260810 :access/time 1605}
+{:access/badge "B-127" :access/door :door/loading-bay :access/date 20260810 :access/time 1616}
+{:access/badge "B-179" :access/door :door/loading-bay :access/date 20260810 :access/time 1620}
+{:access/badge "B-180" :access/door :door/loading-bay :access/date 20260810 :access/time 1719}
+{:access/badge "B-168" :access/door :door/archive :access/date 20260810 :access/time 1724}
+{:access/badge "B-176" :access/door :door/main :access/date 20260810 :access/time 1733}
+{:access/badge "B-171" :access/door :door/loading-bay :access/date 20260810 :access/time 1748}
+{:access/badge "B-180" :access/door :door/main :access/date 20260810 :access/time 1750}
+{:access/badge "B-166" :access/door :door/east-service :access/date 20260810 :access/time 1806}
+{:access/badge "B-162" :access/door :door/archive :access/date 20260810 :access/time 1846}
+{:access/badge "B-130" :access/door :door/main :access/date 20260810 :access/time 1856}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260810 :access/time 2200}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260810 :access/time 2230}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260810 :access/time 2300}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260810 :access/time 2330}
+{:access/badge "B-171" :access/door :door/main :access/date 20260811 :access/time 712}
+{:access/badge "B-172" :access/door :door/main :access/date 20260811 :access/time 718}
+{:access/badge "B-181" :access/door :door/main :access/date 20260811 :access/time 728}
+{:access/badge "B-166" :access/door :door/loading-bay :access/date 20260811 :access/time 750}
+{:access/badge "B-171" :access/door :door/archive :access/date 20260811 :access/time 801}
+{:access/badge "B-121" :access/door :door/loading-bay :access/date 20260811 :access/time 802}
+{:access/badge "B-172" :access/door :door/main :access/date 20260811 :access/time 815}
+{:access/badge "B-171" :access/door :door/east-service :access/date 20260811 :access/time 836}
+{:access/badge "B-127" :access/door :door/loading-bay :access/date 20260811 :access/time 844}
+{:access/badge "B-182" :access/door :door/archive :access/date 20260811 :access/time 859}
+{:access/badge "B-182" :access/door :door/loading-bay :access/date 20260811 :access/time 859}
+{:access/badge "B-130" :access/door :door/archive :access/date 20260811 :access/time 903}
+{:access/badge "B-102" :access/door :door/east-service :access/date 20260811 :access/time 906}
+{:access/badge "B-162" :access/door :door/main :access/date 20260811 :access/time 917}
+{:access/badge "B-181" :access/door :door/east-service :access/date 20260811 :access/time 924}
+{:access/badge "B-170" :access/door :door/archive :access/date 20260811 :access/time 933}
+{:access/badge "B-174" :access/door :door/archive :access/date 20260811 :access/time 933}
+{:access/badge "B-161" :access/door :door/east-service :access/date 20260811 :access/time 944}
+{:access/badge "B-130" :access/door :door/east-service :access/date 20260811 :access/time 951}
+{:access/badge "B-165" :access/door :door/loading-bay :access/date 20260811 :access/time 956}
+{:access/badge "B-117" :access/door :door/archive :access/date 20260811 :access/time 1012}
+{:access/badge "B-168" :access/door :door/archive :access/date 20260811 :access/time 1028}
+{:access/badge "B-161" :access/door :door/east-service :access/date 20260811 :access/time 1052}
+{:access/badge "B-169" :access/door :door/loading-bay :access/date 20260811 :access/time 1058}
+{:access/badge "B-165" :access/door :door/archive :access/date 20260811 :access/time 1111}
+{:access/badge "B-180" :access/door :door/east-service :access/date 20260811 :access/time 1125}
+{:access/badge "B-185" :access/door :door/archive :access/date 20260811 :access/time 1131}
+{:access/badge "B-184" :access/door :door/loading-bay :access/date 20260811 :access/time 1133}
+{:access/badge "B-102" :access/door :door/archive :access/date 20260811 :access/time 1134}
+{:access/badge "B-121" :access/door :door/archive :access/date 20260811 :access/time 1137}
+{:access/badge "B-124" :access/door :door/main :access/date 20260811 :access/time 1154}
+{:access/badge "B-178" :access/door :door/east-service :access/date 20260811 :access/time 1213}
+{:access/badge "B-184" :access/door :door/loading-bay :access/date 20260811 :access/time 1300}
+{:access/badge "B-127" :access/door :door/archive :access/date 20260811 :access/time 1336}
+{:access/badge "B-164" :access/door :door/east-service :access/date 20260811 :access/time 1404}
+{:access/badge "B-182" :access/door :door/loading-bay :access/date 20260811 :access/time 1420}
+{:access/badge "B-150" :access/door :door/main :access/date 20260811 :access/time 1422}
+{:access/badge "B-178" :access/door :door/loading-bay :access/date 20260811 :access/time 1432}
+{:access/badge "B-168" :access/door :door/loading-bay :access/date 20260811 :access/time 1439}
+{:access/badge "B-175" :access/door :door/archive :access/date 20260811 :access/time 1454}
+{:access/badge "B-179" :access/door :door/loading-bay :access/date 20260811 :access/time 1454}
+{:access/badge "B-102" :access/door :door/loading-bay :access/date 20260811 :access/time 1600}
+{:access/badge "B-165" :access/door :door/main :access/date 20260811 :access/time 1605}
+{:access/badge "B-181" :access/door :door/archive :access/date 20260811 :access/time 1609}
+{:access/badge "B-180" :access/door :door/archive :access/date 20260811 :access/time 1636}
+{:access/badge "B-150" :access/door :door/main :access/date 20260811 :access/time 1656}
+{:access/badge "B-164" :access/door :door/east-service :access/date 20260811 :access/time 1717}
+{:access/badge "B-174" :access/door :door/main :access/date 20260811 :access/time 1732}
+{:access/badge "B-172" :access/door :door/archive :access/date 20260811 :access/time 1809}
+{:access/badge "B-121" :access/door :door/loading-bay :access/date 20260811 :access/time 1811}
+{:access/badge "B-185" :access/door :door/main :access/date 20260811 :access/time 1813}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260811 :access/time 2200}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260811 :access/time 2230}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260811 :access/time 2300}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260811 :access/time 2330}
+{:access/badge "B-181" :access/door :door/east-service :access/date 20260812 :access/time 707}
+{:access/badge "B-174" :access/door :door/loading-bay :access/date 20260812 :access/time 730}
+{:access/badge "B-150" :access/door :door/east-service :access/date 20260812 :access/time 741}
+{:access/badge "B-130" :access/door :door/main :access/date 20260812 :access/time 743}
+{:access/badge "B-172" :access/door :door/loading-bay :access/date 20260812 :access/time 747}
+{:access/badge "B-124" :access/door :door/east-service :access/date 20260812 :access/time 759}
+{:access/badge "B-177" :access/door :door/archive :access/date 20260812 :access/time 827}
+{:access/badge "B-175" :access/door :door/loading-bay :access/date 20260812 :access/time 901}
+{:access/badge "B-117" :access/door :door/main :access/date 20260812 :access/time 905}
+{:access/badge "B-167" :access/door :door/main :access/date 20260812 :access/time 923}
+{:access/badge "B-124" :access/door :door/loading-bay :access/date 20260812 :access/time 933}
+{:access/badge "B-171" :access/door :door/loading-bay :access/date 20260812 :access/time 936}
+{:access/badge "B-172" :access/door :door/archive :access/date 20260812 :access/time 942}
+{:access/badge "B-183" :access/door :door/main :access/date 20260812 :access/time 953}
+{:access/badge "B-174" :access/door :door/main :access/date 20260812 :access/time 957}
+{:access/badge "B-167" :access/door :door/loading-bay :access/date 20260812 :access/time 1005}
+{:access/badge "B-176" :access/door :door/archive :access/date 20260812 :access/time 1006}
+{:access/badge "B-130" :access/door :door/east-service :access/date 20260812 :access/time 1014}
+{:access/badge "B-169" :access/door :door/loading-bay :access/date 20260812 :access/time 1021}
+{:access/badge "B-178" :access/door :door/loading-bay :access/date 20260812 :access/time 1100}
+{:access/badge "B-150" :access/door :door/east-service :access/date 20260812 :access/time 1109}
+{:access/badge "B-173" :access/door :door/east-service :access/date 20260812 :access/time 1115}
+{:access/badge "B-121" :access/door :door/archive :access/date 20260812 :access/time 1132}
+{:access/badge "B-166" :access/door :door/east-service :access/date 20260812 :access/time 1132}
+{:access/badge "B-102" :access/door :door/archive :access/date 20260812 :access/time 1137}
+{:access/badge "B-172" :access/door :door/archive :access/date 20260812 :access/time 1140}
+{:access/badge "B-180" :access/door :door/main :access/date 20260812 :access/time 1143}
+{:access/badge "B-176" :access/door :door/loading-bay :access/date 20260812 :access/time 1202}
+{:access/badge "B-166" :access/door :door/archive :access/date 20260812 :access/time 1220}
+{:access/badge "B-170" :access/door :door/main :access/date 20260812 :access/time 1221}
+{:access/badge "B-181" :access/door :door/loading-bay :access/date 20260812 :access/time 1302}
+{:access/badge "B-183" :access/door :door/archive :access/date 20260812 :access/time 1314}
+{:access/badge "B-163" :access/door :door/loading-bay :access/date 20260812 :access/time 1320}
+{:access/badge "B-171" :access/door :door/main :access/date 20260812 :access/time 1333}
+{:access/badge "B-102" :access/door :door/loading-bay :access/date 20260812 :access/time 1404}
+{:access/badge "B-170" :access/door :door/loading-bay :access/date 20260812 :access/time 1422}
+{:access/badge "B-165" :access/door :door/archive :access/date 20260812 :access/time 1424}
+{:access/badge "B-176" :access/door :door/east-service :access/date 20260812 :access/time 1436}
+{:access/badge "B-168" :access/door :door/main :access/date 20260812 :access/time 1502}
+{:access/badge "B-150" :access/door :door/east-service :access/date 20260812 :access/time 1542}
+{:access/badge "B-180" :access/door :door/archive :access/date 20260812 :access/time 1553}
+{:access/badge "B-173" :access/door :door/east-service :access/date 20260812 :access/time 1606}
+{:access/badge "B-160" :access/door :door/main :access/date 20260812 :access/time 1613}
+{:access/badge "B-181" :access/door :door/archive :access/date 20260812 :access/time 1625}
+{:access/badge "B-160" :access/door :door/east-service :access/date 20260812 :access/time 1646}
+{:access/badge "B-169" :access/door :door/archive :access/date 20260812 :access/time 1659}
+{:access/badge "B-184" :access/door :door/loading-bay :access/date 20260812 :access/time 1713}
+{:access/badge "B-178" :access/door :door/main :access/date 20260812 :access/time 1714}
+{:access/badge "B-130" :access/door :door/loading-bay :access/date 20260812 :access/time 1800}
+{:access/badge "B-174" :access/door :door/loading-bay :access/date 20260812 :access/time 1823}
+{:access/badge "B-166" :access/door :door/archive :access/date 20260812 :access/time 1843}
+{:access/badge "B-183" :access/door :door/main :access/date 20260812 :access/time 1846}
+{:access/badge "B-171" :access/door :door/archive :access/date 20260812 :access/time 1847}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260812 :access/time 2200}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260812 :access/time 2230}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260812 :access/time 2300}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260812 :access/time 2330}
+{:access/badge "B-150" :access/door :door/loading-bay :access/date 20260813 :access/time 721}
+{:access/badge "B-169" :access/door :door/archive :access/date 20260813 :access/time 727}
+{:access/badge "B-165" :access/door :door/main :access/date 20260813 :access/time 800}
+{:access/badge "B-176" :access/door :door/archive :access/date 20260813 :access/time 800}
+{:access/badge "B-173" :access/door :door/archive :access/date 20260813 :access/time 827}
+{:access/badge "B-127" :access/door :door/main :access/date 20260813 :access/time 907}
+{:access/badge "B-162" :access/door :door/loading-bay :access/date 20260813 :access/time 909}
+{:access/badge "B-160" :access/door :door/loading-bay :access/date 20260813 :access/time 921}
+{:access/badge "B-165" :access/door :door/archive :access/date 20260813 :access/time 930}
+{:access/badge "B-178" :access/door :door/east-service :access/date 20260813 :access/time 932}
+{:access/badge "B-179" :access/door :door/archive :access/date 20260813 :access/time 941}
+{:access/badge "B-150" :access/door :door/archive :access/date 20260813 :access/time 943}
+{:access/badge "B-185" :access/door :door/loading-bay :access/date 20260813 :access/time 949}
+{:access/badge "B-163" :access/door :door/archive :access/date 20260813 :access/time 1002}
+{:access/badge "B-181" :access/door :door/loading-bay :access/date 20260813 :access/time 1016}
+{:access/badge "B-173" :access/door :door/loading-bay :access/date 20260813 :access/time 1019}
+{:access/badge "B-161" :access/door :door/east-service :access/date 20260813 :access/time 1027}
+{:access/badge "B-177" :access/door :door/main :access/date 20260813 :access/time 1036}
+{:access/badge "B-160" :access/door :door/east-service :access/date 20260813 :access/time 1052}
+{:access/badge "B-170" :access/door :door/east-service :access/date 20260813 :access/time 1109}
+{:access/badge "B-169" :access/door :door/loading-bay :access/date 20260813 :access/time 1118}
+{:access/badge "B-178" :access/door :door/main :access/date 20260813 :access/time 1125}
+{:access/badge "B-176" :access/door :door/loading-bay :access/date 20260813 :access/time 1133}
+{:access/badge "B-182" :access/door :door/archive :access/date 20260813 :access/time 1138}
+{:access/badge "B-150" :access/door :door/east-service :access/date 20260813 :access/time 1142}
+{:access/badge "B-174" :access/door :door/east-service :access/date 20260813 :access/time 1144}
+{:access/badge "B-170" :access/door :door/loading-bay :access/date 20260813 :access/time 1213}
+{:access/badge "B-175" :access/door :door/east-service :access/date 20260813 :access/time 1215}
+{:access/badge "B-177" :access/door :door/loading-bay :access/date 20260813 :access/time 1243}
+{:access/badge "B-167" :access/door :door/main :access/date 20260813 :access/time 1256}
+{:access/badge "B-127" :access/door :door/loading-bay :access/date 20260813 :access/time 1310}
+{:access/badge "B-182" :access/door :door/loading-bay :access/date 20260813 :access/time 1320}
+{:access/badge "B-181" :access/door :door/main :access/date 20260813 :access/time 1342}
+{:access/badge "B-124" :access/door :door/main :access/date 20260813 :access/time 1351}
+{:access/badge "B-162" :access/door :door/loading-bay :access/date 20260813 :access/time 1406}
+{:access/badge "B-174" :access/door :door/main :access/date 20260813 :access/time 1419}
+{:access/badge "B-164" :access/door :door/east-service :access/date 20260813 :access/time 1434}
+{:access/badge "B-177" :access/door :door/main :access/date 20260813 :access/time 1438}
+{:access/badge "B-117" :access/door :door/loading-bay :access/date 20260813 :access/time 1440}
+{:access/badge "B-133" :access/door :door/archive :access/date 20260813 :access/time 1445}
+{:access/badge "B-133" :access/door :door/main :access/date 20260813 :access/time 1509}
+{:access/badge "B-180" :access/door :door/main :access/date 20260813 :access/time 1512}
+{:access/badge "B-181" :access/door :door/main :access/date 20260813 :access/time 1528}
+{:access/badge "B-124" :access/door :door/archive :access/date 20260813 :access/time 1547}
+{:access/badge "B-170" :access/door :door/main :access/date 20260813 :access/time 1604}
+{:access/badge "B-185" :access/door :door/main :access/date 20260813 :access/time 1609}
+{:access/badge "B-161" :access/door :door/main :access/date 20260813 :access/time 1612}
+{:access/badge "B-171" :access/door :door/loading-bay :access/date 20260813 :access/time 1650}
+{:access/badge "B-164" :access/door :door/main :access/date 20260813 :access/time 1651}
+{:access/badge "B-167" :access/door :door/loading-bay :access/date 20260813 :access/time 1655}
+{:access/badge "B-179" :access/door :door/loading-bay :access/date 20260813 :access/time 1658}
+{:access/badge "B-161" :access/door :door/east-service :access/date 20260813 :access/time 1700}
+{:access/badge "B-182" :access/door :door/archive :access/date 20260813 :access/time 1710}
+{:access/badge "B-173" :access/door :door/archive :access/date 20260813 :access/time 1728}
+{:access/badge "B-124" :access/door :door/east-service :access/date 20260813 :access/time 1736}
+{:access/badge "B-163" :access/door :door/east-service :access/date 20260813 :access/time 1751}
+{:access/badge "B-164" :access/door :door/loading-bay :access/date 20260813 :access/time 1753}
+{:access/badge "B-163" :access/door :door/main :access/date 20260813 :access/time 1758}
+{:access/badge "B-180" :access/door :door/east-service :access/date 20260813 :access/time 1819}
+{:access/badge "B-166" :access/door :door/east-service :access/date 20260813 :access/time 1836}
+{:access/badge "B-172" :access/door :door/archive :access/date 20260813 :access/time 1844}
+{:access/badge "B-185" :access/door :door/loading-bay :access/date 20260813 :access/time 1852}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260813 :access/time 2200}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260813 :access/time 2230}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260813 :access/time 2300}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260813 :access/time 2330}
+{:access/badge "B-178" :access/door :door/loading-bay :access/date 20260814 :access/time 700}
+{:access/badge "B-168" :access/door :door/loading-bay :access/date 20260814 :access/time 740}
+{:access/badge "B-174" :access/door :door/archive :access/date 20260814 :access/time 802}
+{:access/badge "B-124" :access/door :door/east-service :access/date 20260814 :access/time 814}
+{:access/badge "B-179" :access/door :door/archive :access/date 20260814 :access/time 817}
+{:access/badge "B-166" :access/door :door/loading-bay :access/date 20260814 :access/time 819}
+{:access/badge "B-172" :access/door :door/main :access/date 20260814 :access/time 823}
+{:access/badge "B-130" :access/door :door/east-service :access/date 20260814 :access/time 825}
+{:access/badge "B-121" :access/door :door/main :access/date 20260814 :access/time 830}
+{:access/badge "B-172" :access/door :door/main :access/date 20260814 :access/time 832}
+{:access/badge "B-161" :access/door :door/main :access/date 20260814 :access/time 838}
+{:access/badge "B-164" :access/door :door/archive :access/date 20260814 :access/time 918}
+{:access/badge "B-160" :access/door :door/archive :access/date 20260814 :access/time 932}
+{:access/badge "B-164" :access/door :door/east-service :access/date 20260814 :access/time 936}
+{:access/badge "B-161" :access/door :door/east-service :access/date 20260814 :access/time 939}
+{:access/badge "B-182" :access/door :door/loading-bay :access/date 20260814 :access/time 939}
+{:access/badge "B-176" :access/door :door/main :access/date 20260814 :access/time 952}
+{:access/badge "B-170" :access/door :door/archive :access/date 20260814 :access/time 1019}
+{:access/badge "B-160" :access/door :door/loading-bay :access/date 20260814 :access/time 1052}
+{:access/badge "B-183" :access/door :door/main :access/date 20260814 :access/time 1117}
+{:access/badge "B-117" :access/door :door/main :access/date 20260814 :access/time 1120}
+{:access/badge "B-121" :access/door :door/archive :access/date 20260814 :access/time 1132}
+{:access/badge "B-164" :access/door :door/archive :access/date 20260814 :access/time 1151}
+{:access/badge "B-174" :access/door :door/loading-bay :access/date 20260814 :access/time 1158}
+{:access/badge "B-168" :access/door :door/archive :access/date 20260814 :access/time 1159}
+{:access/badge "B-160" :access/door :door/east-service :access/date 20260814 :access/time 1204}
+{:access/badge "B-185" :access/door :door/main :access/date 20260814 :access/time 1221}
+{:access/badge "B-162" :access/door :door/main :access/date 20260814 :access/time 1240}
+{:access/badge "B-162" :access/door :door/main :access/date 20260814 :access/time 1241}
+{:access/badge "B-121" :access/door :door/east-service :access/date 20260814 :access/time 1248}
+{:access/badge "B-168" :access/door :door/loading-bay :access/date 20260814 :access/time 1252}
+{:access/badge "B-176" :access/door :door/main :access/date 20260814 :access/time 1252}
+{:access/badge "B-167" :access/door :door/main :access/date 20260814 :access/time 1255}
+{:access/badge "B-185" :access/door :door/main :access/date 20260814 :access/time 1305}
+{:access/badge "B-184" :access/door :door/main :access/date 20260814 :access/time 1325}
+{:access/badge "B-161" :access/door :door/main :access/date 20260814 :access/time 1338}
+{:access/badge "B-183" :access/door :door/main :access/date 20260814 :access/time 1338}
+{:access/badge "B-181" :access/door :door/loading-bay :access/date 20260814 :access/time 1406}
+{:access/badge "B-177" :access/door :door/archive :access/date 20260814 :access/time 1408}
+{:access/badge "B-162" :access/door :door/archive :access/date 20260814 :access/time 1424}
+{:access/badge "B-183" :access/door :door/east-service :access/date 20260814 :access/time 1431}
+{:access/badge "B-182" :access/door :door/loading-bay :access/date 20260814 :access/time 1504}
+{:access/badge "B-172" :access/door :door/loading-bay :access/date 20260814 :access/time 1525}
+{:access/badge "B-130" :access/door :door/archive :access/date 20260814 :access/time 1529}
+{:access/badge "B-173" :access/door :door/main :access/date 20260814 :access/time 1530}
+{:access/badge "B-180" :access/door :door/archive :access/date 20260814 :access/time 1533}
+{:access/badge "B-179" :access/door :door/loading-bay :access/date 20260814 :access/time 1615}
+{:access/badge "B-176" :access/door :door/east-service :access/date 20260814 :access/time 1625}
+{:access/badge "B-167" :access/door :door/archive :access/date 20260814 :access/time 1638}
+{:access/badge "B-185" :access/door :door/archive :access/date 20260814 :access/time 1706}
+{:access/badge "B-179" :access/door :door/east-service :access/date 20260814 :access/time 1711}
+{:access/badge "B-182" :access/door :door/archive :access/date 20260814 :access/time 1713}
+{:access/badge "B-166" :access/door :door/loading-bay :access/date 20260814 :access/time 1729}
+{:access/badge "B-178" :access/door :door/main :access/date 20260814 :access/time 1809}
+{:access/badge "B-170" :access/door :door/loading-bay :access/date 20260814 :access/time 1844}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260814 :access/time 2200}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260814 :access/time 2230}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260814 :access/time 2300}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260814 :access/time 2330}
+{:access/badge "B-170" :access/door :door/east-service :access/date 20260815 :access/time 716}
+{:access/badge "B-181" :access/door :door/loading-bay :access/date 20260815 :access/time 717}
+{:access/badge "B-162" :access/door :door/loading-bay :access/date 20260815 :access/time 758}
+{:access/badge "B-161" :access/door :door/loading-bay :access/date 20260815 :access/time 823}
+{:access/badge "B-180" :access/door :door/main :access/date 20260815 :access/time 839}
+{:access/badge "B-130" :access/door :door/archive :access/date 20260815 :access/time 849}
+{:access/badge "B-161" :access/door :door/archive :access/date 20260815 :access/time 852}
+{:access/badge "B-182" :access/door :door/loading-bay :access/date 20260815 :access/time 856}
+{:access/badge "B-177" :access/door :door/main :access/date 20260815 :access/time 859}
+{:access/badge "B-150" :access/door :door/loading-bay :access/date 20260815 :access/time 921}
+{:access/badge "B-168" :access/door :door/main :access/date 20260815 :access/time 946}
+{:access/badge "B-165" :access/door :door/archive :access/date 20260815 :access/time 1001}
+{:access/badge "B-150" :access/door :door/main :access/date 20260815 :access/time 1023}
+{:access/badge "B-181" :access/door :door/main :access/date 20260815 :access/time 1024}
+{:access/badge "B-165" :access/door :door/east-service :access/date 20260815 :access/time 1031}
+{:access/badge "B-163" :access/door :door/main :access/date 20260815 :access/time 1056}
+{:access/badge "B-161" :access/door :door/archive :access/date 20260815 :access/time 1112}
+{:access/badge "B-127" :access/door :door/archive :access/date 20260815 :access/time 1148}
+{:access/badge "B-177" :access/door :door/main :access/date 20260815 :access/time 1216}
+{:access/badge "B-183" :access/door :door/main :access/date 20260815 :access/time 1226}
+{:access/badge "B-183" :access/door :door/east-service :access/date 20260815 :access/time 1227}
+{:access/badge "B-171" :access/door :door/main :access/date 20260815 :access/time 1233}
+{:access/badge "B-178" :access/door :door/archive :access/date 20260815 :access/time 1252}
+{:access/badge "B-185" :access/door :door/loading-bay :access/date 20260815 :access/time 1303}
+{:access/badge "B-184" :access/door :door/loading-bay :access/date 20260815 :access/time 1328}
+{:access/badge "B-168" :access/door :door/east-service :access/date 20260815 :access/time 1339}
+{:access/badge "B-169" :access/door :door/archive :access/date 20260815 :access/time 1343}
+{:access/badge "B-180" :access/door :door/main :access/date 20260815 :access/time 1355}
+{:access/badge "B-184" :access/door :door/archive :access/date 20260815 :access/time 1358}
+{:access/badge "B-184" :access/door :door/loading-bay :access/date 20260815 :access/time 1358}
+{:access/badge "B-171" :access/door :door/east-service :access/date 20260815 :access/time 1415}
+{:access/badge "B-170" :access/door :door/archive :access/date 20260815 :access/time 1451}
+{:access/badge "B-178" :access/door :door/loading-bay :access/date 20260815 :access/time 1513}
+{:access/badge "B-182" :access/door :door/east-service :access/date 20260815 :access/time 1528}
+{:access/badge "B-162" :access/door :door/east-service :access/date 20260815 :access/time 1540}
+{:access/badge "B-178" :access/door :door/main :access/date 20260815 :access/time 1542}
+{:access/badge "B-127" :access/door :door/loading-bay :access/date 20260815 :access/time 1545}
+{:access/badge "B-172" :access/door :door/loading-bay :access/date 20260815 :access/time 1547}
+{:access/badge "B-167" :access/door :door/archive :access/date 20260815 :access/time 1558}
+{:access/badge "B-165" :access/door :door/archive :access/date 20260815 :access/time 1615}
+{:access/badge "B-185" :access/door :door/main :access/date 20260815 :access/time 1644}
+{:access/badge "B-127" :access/door :door/archive :access/date 20260815 :access/time 1715}
+{:access/badge "B-182" :access/door :door/loading-bay :access/date 20260815 :access/time 1733}
+{:access/badge "B-181" :access/door :door/loading-bay :access/date 20260815 :access/time 1734}
+{:access/badge "B-163" :access/door :door/loading-bay :access/date 20260815 :access/time 1746}
+{:access/badge "B-130" :access/door :door/east-service :access/date 20260815 :access/time 1752}
+{:access/badge "B-177" :access/door :door/main :access/date 20260815 :access/time 1759}
+{:access/badge "B-167" :access/door :door/archive :access/date 20260815 :access/time 1810}
+{:access/badge "B-164" :access/door :door/east-service :access/date 20260815 :access/time 1849}
+{:access/badge "B-171" :access/door :door/loading-bay :access/date 20260815 :access/time 1853}
+{:access/badge "B-180" :access/door :door/loading-bay :access/date 20260815 :access/time 1856}
+{:access/badge "B-133" :access/door :door/main :access/date 20260815 :access/time 2141}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260815 :access/time 2200}
+{:access/badge "B-150" :access/door :door/main :access/date 20260815 :access/time 2209}
+{:access/badge "B-117" :access/door :door/east-service :access/date 20260815 :access/time 2214}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260815 :access/time 2230}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260815 :access/time 2300}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260815 :access/time 2330}
+{:access/badge "B-180" :access/door :door/main :access/date 20260816 :access/time 701}
+{:access/badge "B-175" :access/door :door/main :access/date 20260816 :access/time 715}
+{:access/badge "B-163" :access/door :door/archive :access/date 20260816 :access/time 724}
+{:access/badge "B-124" :access/door :door/east-service :access/date 20260816 :access/time 754}
+{:access/badge "B-183" :access/door :door/loading-bay :access/date 20260816 :access/time 808}
+{:access/badge "B-173" :access/door :door/archive :access/date 20260816 :access/time 829}
+{:access/badge "B-168" :access/door :door/archive :access/date 20260816 :access/time 837}
+{:access/badge "B-164" :access/door :door/east-service :access/date 20260816 :access/time 853}
+{:access/badge "B-133" :access/door :door/east-service :access/date 20260816 :access/time 858}
+{:access/badge "B-163" :access/door :door/east-service :access/date 20260816 :access/time 928}
+{:access/badge "B-160" :access/door :door/archive :access/date 20260816 :access/time 939}
+{:access/badge "B-176" :access/door :door/main :access/date 20260816 :access/time 950}
+{:access/badge "B-172" :access/door :door/east-service :access/date 20260816 :access/time 953}
+{:access/badge "B-164" :access/door :door/east-service :access/date 20260816 :access/time 1005}
+{:access/badge "B-150" :access/door :door/east-service :access/date 20260816 :access/time 1016}
+{:access/badge "B-183" :access/door :door/archive :access/date 20260816 :access/time 1033}
+{:access/badge "B-168" :access/door :door/main :access/date 20260816 :access/time 1055}
+{:access/badge "B-175" :access/door :door/loading-bay :access/date 20260816 :access/time 1104}
+{:access/badge "B-168" :access/door :door/main :access/date 20260816 :access/time 1109}
+{:access/badge "B-150" :access/door :door/loading-bay :access/date 20260816 :access/time 1110}
+{:access/badge "B-167" :access/door :door/east-service :access/date 20260816 :access/time 1110}
+{:access/badge "B-182" :access/door :door/east-service :access/date 20260816 :access/time 1142}
+{:access/badge "B-169" :access/door :door/loading-bay :access/date 20260816 :access/time 1200}
+{:access/badge "B-180" :access/door :door/archive :access/date 20260816 :access/time 1221}
+{:access/badge "B-127" :access/door :door/archive :access/date 20260816 :access/time 1233}
+{:access/badge "B-166" :access/door :door/archive :access/date 20260816 :access/time 1236}
+{:access/badge "B-173" :access/door :door/east-service :access/date 20260816 :access/time 1253}
+{:access/badge "B-171" :access/door :door/archive :access/date 20260816 :access/time 1255}
+{:access/badge "B-133" :access/door :door/main :access/date 20260816 :access/time 1300}
+{:access/badge "B-178" :access/door :door/east-service :access/date 20260816 :access/time 1302}
+{:access/badge "B-167" :access/door :door/main :access/date 20260816 :access/time 1331}
+{:access/badge "B-121" :access/door :door/main :access/date 20260816 :access/time 1351}
+{:access/badge "B-160" :access/door :door/archive :access/date 20260816 :access/time 1351}
+{:access/badge "B-181" :access/door :door/east-service :access/date 20260816 :access/time 1351}
+{:access/badge "B-178" :access/door :door/loading-bay :access/date 20260816 :access/time 1410}
+{:access/badge "B-171" :access/door :door/loading-bay :access/date 20260816 :access/time 1416}
+{:access/badge "B-177" :access/door :door/main :access/date 20260816 :access/time 1436}
+{:access/badge "B-181" :access/door :door/archive :access/date 20260816 :access/time 1444}
+{:access/badge "B-173" :access/door :door/main :access/date 20260816 :access/time 1504}
+{:access/badge "B-175" :access/door :door/archive :access/date 20260816 :access/time 1517}
+{:access/badge "B-133" :access/door :door/east-service :access/date 20260816 :access/time 1518}
+{:access/badge "B-127" :access/door :door/archive :access/date 20260816 :access/time 1525}
+{:access/badge "B-172" :access/door :door/main :access/date 20260816 :access/time 1541}
+{:access/badge "B-166" :access/door :door/main :access/date 20260816 :access/time 1553}
+{:access/badge "B-183" :access/door :door/east-service :access/date 20260816 :access/time 1607}
+{:access/badge "B-181" :access/door :door/archive :access/date 20260816 :access/time 1635}
+{:access/badge "B-167" :access/door :door/main :access/date 20260816 :access/time 1658}
+{:access/badge "B-130" :access/door :door/loading-bay :access/date 20260816 :access/time 1717}
+{:access/badge "B-171" :access/door :door/loading-bay :access/date 20260816 :access/time 1733}
+{:access/badge "B-176" :access/door :door/archive :access/date 20260816 :access/time 1734}
+{:access/badge "B-130" :access/door :door/archive :access/date 20260816 :access/time 1745}
+{:access/badge "B-179" :access/door :door/main :access/date 20260816 :access/time 1805}
+{:access/badge "B-180" :access/door :door/archive :access/date 20260816 :access/time 1823}
+{:access/badge "B-176" :access/door :door/loading-bay :access/date 20260816 :access/time 1849}
+{:access/badge "B-121" :access/door :door/loading-bay :access/date 20260816 :access/time 1851}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260816 :access/time 2200}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260816 :access/time 2230}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260816 :access/time 2300}
+{:access/badge "B-201" :access/door :door/east-service :access/date 20260816 :access/time 2330}
+{:loan/badge "B-165" :loan/from (lookup-ref :person/id "P-1042") :loan/to (lookup-ref :person/id "P-1261") :loan/date 20260801}
+{:loan/badge "B-150" :loan/from (lookup-ref :person/id "P-0104") :loan/to (lookup-ref :person/id "P-1040") :loan/date 20260802}
+{:loan/badge "B-168" :loan/from (lookup-ref :person/id "P-1118") :loan/to (lookup-ref :person/id "P-1050") :loan/date 20260802}
+{:loan/badge "B-163" :loan/from (lookup-ref :person/id "P-1009") :loan/to (lookup-ref :person/id "P-1052") :loan/date 20260803}
+{:loan/badge "B-164" :loan/from (lookup-ref :person/id "P-1036") :loan/to (lookup-ref :person/id "P-1265") :loan/date 20260805}
+{:loan/badge "B-161" :loan/from (lookup-ref :person/id "P-1004") :loan/to (lookup-ref :person/id "P-1266") :loan/date 20260806}
+{:loan/badge "B-181" :loan/from (lookup-ref :person/id "P-1285") :loan/to (lookup-ref :person/id "P-1082") :loan/date 20260806}
+{:loan/badge "B-184" :loan/from (lookup-ref :person/id "P-1316") :loan/to (lookup-ref :person/id "P-1132") :loan/date 20260806}
+{:loan/badge "B-121" :loan/from (lookup-ref :person/id "P-0105") :loan/to (lookup-ref :person/id "P-1293") :loan/date 20260807}
+{:loan/badge "B-165" :loan/from (lookup-ref :person/id "P-1042") :loan/to (lookup-ref :person/id "P-0109") :loan/date 20260807}
+{:loan/badge "B-166" :loan/from (lookup-ref :person/id "P-1058") :loan/to (lookup-ref :person/id "P-1010") :loan/date 20260807}
+{:loan/badge "B-170" :loan/from (lookup-ref :person/id "P-1139") :loan/to (lookup-ref :person/id "P-1257") :loan/date 20260807}
+{:loan/badge "B-175" :loan/from (lookup-ref :person/id "P-1202") :loan/to (lookup-ref :person/id "P-1274") :loan/date 20260807}
+{:loan/badge "B-180" :loan/from (lookup-ref :person/id "P-1262") :loan/to (lookup-ref :person/id "P-1266") :loan/date 20260807}
+{:loan/badge "B-184" :loan/from (lookup-ref :person/id "P-1316") :loan/to (lookup-ref :person/id "P-1004") :loan/date 20260807}
+{:loan/badge "B-164" :loan/from (lookup-ref :person/id "P-1036") :loan/to (lookup-ref :person/id "P-1091") :loan/date 20260808}
+{:loan/badge "B-170" :loan/from (lookup-ref :person/id "P-1139") :loan/to (lookup-ref :person/id "P-0110") :loan/date 20260808}
+{:loan/badge "B-166" :loan/from (lookup-ref :person/id "P-1058") :loan/to (lookup-ref :person/id "P-1094") :loan/date 20260809}
+{:loan/badge "B-167" :loan/from (lookup-ref :person/id "P-1070") :loan/to (lookup-ref :person/id "P-1244") :loan/date 20260809}
+{:loan/badge "B-171" :loan/from (lookup-ref :person/id "P-1151") :loan/to (lookup-ref :person/id "P-1276") :loan/date 20260809}
+{:loan/badge "B-181" :loan/from (lookup-ref :person/id "P-1285") :loan/to (lookup-ref :person/id "P-1071") :loan/date 20260809}
+{:loan/badge "B-183" :loan/from (lookup-ref :person/id "P-1308") :loan/to (lookup-ref :person/id "P-1189") :loan/date 20260809}
+{:loan/badge "B-102" :loan/from (lookup-ref :person/id "P-0100") :loan/to (lookup-ref :person/id "P-1051") :loan/date 20260810}
+{:loan/badge "B-130" :loan/from (lookup-ref :person/id "P-0103") :loan/to (lookup-ref :person/id "P-1305") :loan/date 20260810}
+{:loan/badge "B-161" :loan/from (lookup-ref :person/id "P-1004") :loan/to (lookup-ref :person/id "P-1077") :loan/date 20260810}
+{:loan/badge "B-182" :loan/from (lookup-ref :person/id "P-1289") :loan/to (lookup-ref :person/id "P-1114") :loan/date 20260810}
+{:loan/badge "B-117" :loan/from (lookup-ref :person/id "P-0101") :loan/to (lookup-ref :person/id "P-0105") :loan/date 20260811}
+{:loan/badge "B-165" :loan/from (lookup-ref :person/id "P-1042") :loan/to (lookup-ref :person/id "P-1098") :loan/date 20260811}
+{:loan/badge "B-175" :loan/from (lookup-ref :person/id "P-1202") :loan/to (lookup-ref :person/id "P-1120") :loan/date 20260811}
+{:loan/badge "B-117" :loan/from (lookup-ref :person/id "P-0105") :loan/to (lookup-ref :person/id "P-0106") :loan/date 20260812}
+{:loan/badge "B-130" :loan/from (lookup-ref :person/id "P-0103") :loan/to (lookup-ref :person/id "P-1073") :loan/date 20260812}
+{:loan/badge "B-176" :loan/from (lookup-ref :person/id "P-1210") :loan/to (lookup-ref :person/id "P-1200") :loan/date 20260812}
+{:loan/badge "B-117" :loan/from (lookup-ref :person/id "P-0106") :loan/to (lookup-ref :person/id "P-0107") :loan/date 20260813}
+{:loan/badge "B-170" :loan/from (lookup-ref :person/id "P-1139") :loan/to (lookup-ref :person/id "P-1006") :loan/date 20260813}
+{:loan/badge "B-117" :loan/from (lookup-ref :person/id "P-0107") :loan/to (lookup-ref :person/id "P-0108") :loan/date 20260814}
+{:loan/badge "B-174" :loan/from (lookup-ref :person/id "P-1187") :loan/to (lookup-ref :person/id "P-1116") :loan/date 20260814}
+{:loan/badge "B-180" :loan/from (lookup-ref :person/id "P-1262") :loan/to (lookup-ref :person/id "P-1172") :loan/date 20260815}
+{:loan/badge "B-117" :loan/from (lookup-ref :person/id "P-0108") :loan/to (lookup-ref :person/id "P-0111") :loan/date 20260816}
+{:loan/badge "B-175" :loan/from (lookup-ref :person/id "P-1202") :loan/to (lookup-ref :person/id "P-1009") :loan/date 20260816}
+{:loan/badge "B-178" :loan/from (lookup-ref :person/id "P-1243") :loan/to (lookup-ref :person/id "P-1042") :loan/date 20260816}
+{:loan/badge "B-117" :loan/from (lookup-ref :person/id "P-0111") :loan/to (lookup-ref :person/id "P-0109") :loan/date 20260817}
+{:loan/badge "B-165" :loan/from (lookup-ref :person/id "P-1042") :loan/to (lookup-ref :person/id "P-1134") :loan/date 20260817}
+{:loan/badge "B-169" :loan/from (lookup-ref :person/id "P-1133") :loan/to (lookup-ref :person/id "P-1066") :loan/date 20260817}
+{:loan/badge "B-171" :loan/from (lookup-ref :person/id "P-1151") :loan/to (lookup-ref :person/id "P-1254") :loan/date 20260817}
+{:loan/badge "B-175" :loan/from (lookup-ref :person/id "P-1202") :loan/to (lookup-ref :person/id "P-1018") :loan/date 20260817}
+{:loan/badge "B-102" :loan/from (lookup-ref :person/id "P-0100") :loan/to (lookup-ref :person/id "P-1019") :loan/date 20260818}
+{:loan/badge "B-127" :loan/from (lookup-ref :person/id "P-0107") :loan/to (lookup-ref :person/id "P-1093") :loan/date 20260818}
+{:loan/badge "B-173" :loan/from (lookup-ref :person/id "P-1178") :loan/to (lookup-ref :person/id "P-1307") :loan/date 20260820}
+{:loan/badge "B-177" :loan/from (lookup-ref :person/id "P-1241") :loan/to (lookup-ref :person/id "P-1006") :loan/date 20260820}
+[:db/add "datomic.tx" :db/txInstant #inst "2026-08-15T23:59:00Z"]
+]

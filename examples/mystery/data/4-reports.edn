@@ -1,0 +1,80 @@
+[
+{:db/id "R-0801-22" :report/id "R-0801-22" :report/date 20260801 :report/kind :kind/noise :report/place "The Lantern Inn" :report/summary "A ship's horn sounded repeatedly."}
+{:db/id "R-0801-35" :report/id "R-0801-35" :report/date 20260801 :report/kind :kind/vandalism :report/place "The Lantern Inn" :report/summary "Festival lanterns were torn down."}
+{:statement/report "R-0801-35" :statement/witness (lookup-ref :person/id "P-1216") :statement/text "I didn't see anything unusual."}
+{:db/id "R-0803-17" :report/id "R-0803-17" :report/date 20260803 :report/kind :kind/vandalism :report/place "Quayside Fish Market" :report/summary "A window was broken overnight."}
+{:statement/report "R-0803-17" :statement/witness (lookup-ref :person/id "P-1257") :statement/text "There was a lot of noise from the festival all evening."}
+{:db/id "R-0804-04" :report/id "R-0804-04" :report/date 20260804 :report/kind :kind/trespass :report/place "Beacon Terrace" :report/summary "Someone was seen on a moored yacht."}
+{:statement/report "R-0804-04" :statement/witness (lookup-ref :person/id "P-1207") :statement/text "There was a lot of noise from the festival all evening."}
+{:statement/report "R-0804-04" :statement/witness (lookup-ref :person/id "P-1142") :statement/text "It was like that when I arrived."}
+{:db/id "R-0805-16" :report/id "R-0805-16" :report/date 20260805 :report/kind :kind/noise :report/place "Old Quay" :report/summary "A ship's horn sounded repeatedly."}
+{:statement/report "R-0805-16" :statement/witness (lookup-ref :person/id "P-1102") :statement/text "My neighbour mentioned it the next morning."}
+{:statement/report "R-0805-16" :statement/witness (lookup-ref :person/id "P-1157") :statement/text "I heard it but didn't look outside."}
+{:db/id "R-0806-30" :report/id "R-0806-30" :report/date 20260806 :report/kind :kind/vandalism :report/place "Old Quay" :report/summary "A window was broken overnight."}
+{:db/id "R-0807-03" :report/id "R-0807-03" :report/date 20260807 :report/kind :kind/trespass :report/place "Strand Boatyard" :report/summary "Gate to the boatyard left open; tools moved."}
+{:db/id "R-0807-20" :report/id "R-0807-20" :report/date 20260807 :report/kind :kind/trespass :report/place "The Lantern Inn" :report/summary "Someone was seen on a moored yacht."}
+{:statement/report "R-0807-20" :statement/witness (lookup-ref :person/id "P-1255") :statement/text "There was a lot of noise from the festival all evening."}
+{:statement/report "R-0807-20" :statement/witness (lookup-ref :person/id "P-1016") :statement/text "I heard it but didn't look outside."}
+{:db/id "R-0807-25" :report/id "R-0807-25" :report/date 20260807 :report/kind :kind/noise :report/place "Port Wren School" :report/summary "Music past midnight."}
+{:statement/report "R-0807-25" :statement/witness (lookup-ref :person/id "P-1063") :statement/text "There was a lot of noise from the festival all evening."}
+{:db/id "R-0807-33" :report/id "R-0807-33" :report/date 20260807 :report/kind :kind/noise :report/place "Old Quay" :report/summary "A ship's horn sounded repeatedly."}
+{:statement/report "R-0807-33" :statement/witness (lookup-ref :person/id "P-1086") :statement/text "I saw two people walking towards the ferry."}
+{:db/id "R-0808-00" :report/id "R-0808-00" :report/date 20260808 :report/kind :kind/noise :report/place "Strand Boatyard" :report/summary "Music past midnight."}
+{:statement/report "R-0808-00" :statement/witness (lookup-ref :person/id "P-1187") :statement/text "It was like that when I arrived."}
+{:db/id "R-0808-10" :report/id "R-0808-10" :report/date 20260808 :report/kind :kind/lost-property :report/place "Harbour Row car park" :report/summary "A wallet found under a bench."}
+{:statement/report "R-0808-10" :statement/witness (lookup-ref :person/id "P-1059") :statement/text "My neighbour mentioned it the next morning."}
+{:db/id "R-0808-14" :report/id "R-0808-14" :report/date 20260808 :report/kind :kind/lost-property :report/place "Ferry Terminal" :report/summary "A set of keys found on the slipway."}
+{:statement/report "R-0808-14" :statement/witness (lookup-ref :person/id "P-1006") :statement/text "I saw two people walking towards the ferry."}
+{:statement/report "R-0808-14" :statement/witness (lookup-ref :person/id "P-1228") :statement/text "My neighbour mentioned it the next morning."}
+{:db/id "R-0808-32" :report/id "R-0808-32" :report/date 20260808 :report/kind :kind/trespass :report/place "Beacon Terrace" :report/summary "Gate to the boatyard left open; tools moved."}
+{:statement/report "R-0808-32" :statement/witness (lookup-ref :person/id "P-1107") :statement/text "There was a lot of noise from the festival all evening."}
+{:db/id "R-0809-15" :report/id "R-0809-15" :report/date 20260809 :report/kind :kind/vandalism :report/place "Port Wren School" :report/summary "Paint on the harbour wall."}
+{:db/id "R-0810-08" :report/id "R-0810-08" :report/date 20260810 :report/kind :kind/theft :report/place "Quayside Fish Market" :report/summary "A cash tin was taken from behind the counter."}
+{:statement/report "R-0810-08" :statement/witness (lookup-ref :person/id "P-1306") :statement/text "I heard it but didn't look outside."}
+{:statement/report "R-0810-08" :statement/witness (lookup-ref :person/id "P-1310") :statement/text "I saw two people walking towards the ferry."}
+{:db/id "R-0810-09" :report/id "R-0810-09" :report/date 20260810 :report/kind :kind/noise :report/place "Old Quay" :report/summary "Shouting on the quay."}
+{:statement/report "R-0810-09" :statement/witness (lookup-ref :person/id "P-1085") :statement/text "I saw two people walking towards the ferry."}
+{:db/id "R-0810-13" :report/id "R-0810-13" :report/date 20260810 :report/kind :kind/noise :report/place "Beacon Terrace" :report/summary "A ship's horn sounded repeatedly."}
+{:db/id "R-0811-23" :report/id "R-0811-23" :report/date 20260811 :report/kind :kind/theft :report/place "Harbour Row car park" :report/summary "A cash tin was taken from behind the counter."}
+{:statement/report "R-0811-23" :statement/witness (lookup-ref :person/id "P-1072") :statement/text "I saw two people walking towards the ferry."}
+{:statement/report "R-0811-23" :statement/witness (lookup-ref :person/id "P-1284") :statement/text "I heard it but didn't look outside."}
+{:db/id "R-0811-24" :report/id "R-0811-24" :report/date 20260811 :report/kind :kind/theft :report/place "Port Wren School" :report/summary "Two outboard fuel cans gone."}
+{:statement/report "R-0811-24" :statement/witness (lookup-ref :person/id "P-1232") :statement/text "I didn't see anything unusual."}
+{:db/id "R-0812-26" :report/id "R-0812-26" :report/date 20260812 :report/kind :kind/noise :report/place "The Lantern Inn" :report/summary "Music past midnight."}
+{:statement/report "R-0812-26" :statement/witness (lookup-ref :person/id "P-1089") :statement/text "I saw two people walking towards the ferry."}
+{:statement/report "R-0812-26" :statement/witness (lookup-ref :person/id "P-1228") :statement/text "It was like that when I arrived."}
+{:db/id "R-0812-34" :report/id "R-0812-34" :report/date 20260812 :report/kind :kind/noise :report/place "Harbour Row car park" :report/summary "A ship's horn sounded repeatedly."}
+{:statement/report "R-0812-34" :statement/witness (lookup-ref :person/id "P-1151") :statement/text "My neighbour mentioned it the next morning."}
+{:db/id "R-0813-01" :report/id "R-0813-01" :report/date 20260813 :report/kind :kind/noise :report/place "Old Quay" :report/summary "Shouting on the quay."}
+{:statement/report "R-0813-01" :statement/witness (lookup-ref :person/id "P-1013") :statement/text "I heard it but didn't look outside."}
+{:statement/report "R-0813-01" :statement/witness (lookup-ref :person/id "P-1197") :statement/text "I saw two people walking towards the ferry."}
+{:db/id "R-0813-02" :report/id "R-0813-02" :report/date 20260813 :report/kind :kind/trespass :report/place "Old Quay" :report/summary "Gate to the boatyard left open; tools moved."}
+{:statement/report "R-0813-02" :statement/witness (lookup-ref :person/id "P-1157") :statement/text "I heard it but didn't look outside."}
+{:statement/report "R-0813-02" :statement/witness (lookup-ref :person/id "P-1192") :statement/text "I didn't see anything unusual."}
+{:db/id "R-0813-05" :report/id "R-0813-05" :report/date 20260813 :report/kind :kind/lost-property :report/place "Beacon Terrace" :report/summary "A set of keys found on the slipway."}
+{:statement/report "R-0813-05" :statement/witness (lookup-ref :person/id "P-1029") :statement/text "I didn't see anything unusual."}
+{:db/id "R-0813-12" :report/id "R-0813-12" :report/date 20260813 :report/kind :kind/trespass :report/place "The Lantern Inn" :report/summary "Someone was seen on a moored yacht."}
+{:db/id "R-0814-06" :report/id "R-0814-06" :report/date 20260814 :report/kind :kind/lost-property :report/place "Beacon Terrace" :report/summary "A wallet found under a bench."}
+{:statement/report "R-0814-06" :statement/witness (lookup-ref :person/id "P-1018") :statement/text "I saw two people walking towards the ferry."}
+{:db/id "R-0815-07" :report/id "R-0815-07" :report/date 20260815 :report/kind :kind/lost-property :report/place "Strand Boatyard" :report/summary "A wallet found under a bench."}
+{:db/id "R-0815-19" :report/id "R-0815-19" :report/date 20260815 :report/kind :kind/trespass :report/place "Beacon Terrace" :report/summary "Gate to the boatyard left open; tools moved."}
+{:db/id "R-0815-28" :report/id "R-0815-28" :report/date 20260815 :report/kind :kind/trespass :report/place "Beacon Terrace" :report/summary "Gate to the boatyard left open; tools moved."}
+{:statement/report "R-0815-28" :statement/witness (lookup-ref :person/id "P-1124") :statement/text "It was like that when I arrived."}
+{:statement/report "R-0815-28" :statement/witness (lookup-ref :person/id "P-1119") :statement/text "There was a lot of noise from the festival all evening."}
+{:db/id "R-0815-31" :report/id "R-0815-31" :report/date 20260815 :report/kind :kind/theft :report/place "Ferry Terminal" :report/summary "A bicycle was taken from the rack."}
+{:db/id "R-0816-18" :report/id "R-0816-18" :report/date 20260816 :report/kind :kind/trespass :report/place "Strand Boatyard" :report/summary "Gate to the boatyard left open; tools moved."}
+{:statement/report "R-0816-18" :statement/witness (lookup-ref :person/id "P-1239") :statement/text "I saw two people walking towards the ferry."}
+{:db/id "R-0816-90" :report/id "R-0816-90" :report/date 20260816 :report/kind :kind/theft :report/place "Ferry Terminal" :report/summary "A bicycle was taken from the rack during the festival."}
+{:statement/report "R-0816-90" :statement/witness (lookup-ref :person/id "P-0110") :statement/text "The rack was full when my shift started at 18:00."}
+{:db/id "R-0816-91" :report/id "R-0816-91" :report/date 20260816 :report/kind :kind/theft :report/place "Port Wren Maritime Museum" :report/summary "The Wren Astrolabe (brass, 1771) is missing from its case in Gallery 2. The curator, Edda Moraes, found the case open at 07:10. She says she has been away since the 12th and has not used her badge since. Statements from two witnesses are filed with this report."}
+{:statement/report "R-0816-91" :statement/witness (lookup-ref :person/id "P-0102") :statement/text "My rounds badge the east service door every half hour from 22:00. Between my 22:00 and 22:30 rounds that door chirped once: someone let themselves in with a staff badge. I was on the other side of the building and only saw a figure going out towards the car park."}
+{:statement/report "R-0816-91" :statement/witness (lookup-ref :person/id "P-0110") :statement/text "From the 22:40 ferry I saw someone with red hair put a long case into a teal hatchback in the museum car park. Its plate started PW-7, I'm sure of that much."}
+{:db/id "R-0817-21" :report/id "R-0817-21" :report/date 20260817 :report/kind :kind/vandalism :report/place "The Lantern Inn" :report/summary "Festival lanterns were torn down."}
+{:db/id "R-0817-29" :report/id "R-0817-29" :report/date 20260817 :report/kind :kind/theft :report/place "The Lantern Inn" :report/summary "A cash tin was taken from behind the counter."}
+{:statement/report "R-0817-29" :statement/witness (lookup-ref :person/id "P-1246") :statement/text "I saw two people walking towards the ferry."}
+{:db/id "R-0818-11" :report/id "R-0818-11" :report/date 20260818 :report/kind :kind/trespass :report/place "Harbour Row car park" :report/summary "Someone was seen on a moored yacht."}
+{:statement/report "R-0818-11" :statement/witness (lookup-ref :person/id "P-1139") :statement/text "It was like that when I arrived."}
+{:db/id "R-0820-27" :report/id "R-0820-27" :report/date 20260820 :report/kind :kind/vandalism :report/place "Port Wren School" :report/summary "A window was broken overnight."}
+{:statement/report "R-0820-27" :statement/witness (lookup-ref :person/id "P-1167") :statement/text "There was a lot of noise from the festival all evening."}
+[:db/add "datomic.tx" :db/txInstant #inst "2026-08-16T08:30:00Z"]
+]

@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pokédex in Datalog · Mentat</title>
+<meta name="description" content="A Pokédex database queried with Datalog, running entirely in the browser: mentat compiled to WebAssembly, on Turso.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#e8ebf1);--mute:light-dark(#5a6170,#9aa3b2);--line:light-dark(#dfe3ea,#262c37);--field:light-dark(#f6f7f9,#161a21);--red:light-dark(#c1121f,#ff5a63);--blue:light-dark(#0b4f8a,#6fb3ff);--sel:light-dark(#eaf2fb,#16283d)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Literata,Georgia,serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,36px);padding-inline:max(4vw,16px);max-width:1400px;margin-inline:auto}
+header{border-top:6px solid var(--red)}
+h1{font-size:clamp(30px,4.6vw,46px);line-height:1.05;font-weight:600;margin:0 0 8px}
+h2{font-size:19px;font-weight:600;margin:0}
+header p{margin:0;max-width:72ch;color:var(--mute)}
+header p b{color:var(--ink);font-weight:600}
+#status{margin-top:14px;display:flex;align-items:center;gap:12px;font-size:15px}
+#bar{flex:0 1 260px;height:6px;background:var(--line);border-radius:3px;overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:var(--red);transition:width .2s}
+#status.ready #bar{display:none}
+#status.ready{color:var(--blue)}
+#status.error{color:var(--red)}
+main{display:grid;grid-template-columns:minmax(240px,.8fr) minmax(0,1.6fr);gap:clamp(16px,2.5vw,32px);align-items:start}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+section{display:flex;flex-direction:column;gap:10px}
+aside{display:flex;flex-direction:column;gap:18px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.row h2{margin-inline-end:auto}
+#presets{display:flex;flex-direction:column;gap:4px;max-height:62vh;overflow-y:auto;padding-right:4px}
+button.preset{all:unset;cursor:pointer;display:flex;flex-direction:column;padding:8px 10px;border-radius:6px;border:1px solid transparent}
+button.preset b{font-weight:600;font-size:15px}
+button.preset span{font-size:13px;color:var(--mute)}
+button.preset:hover{border-color:var(--line)}
+button.preset[aria-pressed=true]{background:var(--sel);border-color:var(--blue)}
+button.preset:focus-visible{outline:3px solid var(--red);outline-offset:1px}
+textarea,input{font:14px/1.5 "JetBrains Mono",ui-monospace,monospace;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:6px;padding:10px 12px;width:100%}
+textarea{resize:vertical;tab-size:2}
+#q{min-height:230px}#tx{min-height:260px}
+input{font-size:15px}
+button.main,button.ghost{font:600 16px Literata,Georgia,serif;min-height:44px;padding:0 18px;border-radius:6px;border:0;background:var(--blue);color:#fff;cursor:pointer}
+button.ghost{background:none;color:var(--blue);border:1px solid var(--line)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+label{font-size:14px;color:var(--mute)}
+.hint{font-size:13px;color:var(--mute);margin:0}
+#out{border-top:2px solid var(--ink);padding-top:10px;min-height:120px}
+#out .meta{font-size:14px;color:var(--mute);margin:0 0 8px}
+#out .err{color:var(--red);white-space:pre-wrap;font:14px/1.5 "JetBrains Mono",ui-monospace,monospace;margin:0}
+.scroll{overflow-x:auto;max-height:60vh;overflow-y:auto}
+table{border-collapse:collapse;font:14px/1.45 "JetBrains Mono",ui-monospace,monospace;width:100%}
+th{text-align:left;font-family:Literata,Georgia,serif;font-weight:600;border-bottom:1px solid var(--ink);padding:6px 10px;position:sticky;top:0;background:var(--bg)}
+td{border-bottom:1px solid var(--line);padding:6px 10px;vertical-align:top}
+td.n{text-align:right}
+pre{margin:0;font:14px/1.5 "JetBrains Mono",ui-monospace,monospace;background:var(--field);padding:12px;border-radius:6px;overflow-x:auto}
+#schema details{border-bottom:1px solid var(--line);padding:4px 0}
+#schema summary{cursor:pointer;font:600 14px "JetBrains Mono",ui-monospace,monospace}
+#schema ul{list-style:none;margin:4px 0 6px;padding:0 0 0 12px;font-size:13px;color:var(--mute)}
+#schema code{font:13px "JetBrains Mono",ui-monospace,monospace;color:var(--ink)}
+details.tx>summary{cursor:pointer;font:600 19px Literata,Georgia,serif;padding:6px 0}
+#log{list-style:none;margin:0;padding:0;font-size:14px;color:var(--mute)}
+#log li{padding:4px 0;border-bottom:1px solid var(--line)}
+#log b{color:var(--ink);font-weight:600}
+#txstatus{font-size:14px;color:var(--mute);margin:0;white-space:pre-wrap}
+footer{color:var(--mute);font-size:14px}
+footer a{color:var(--blue)}
+footer .attrib{margin:0 0 8px;color:var(--ink)}
+@media(prefers-reduced-motion:reduce){#bar i{transition:none}}
+</style>
+</head>
+<body>
+<header class="band">
+  <h1>Pokédex in Datalog</h1>
+  <p>A Pokédex (1,025 Pokémon, their types, stats, abilities, moves and the type chart) as about 74,000 datoms in <b>mentat</b>, a Datalog database, running <b>entirely in your browser</b>: Rust compiled to WebAssembly, storing data in Turso. Pick an example on the left or write your own query.</p>
+  <div id="status" role="status"><div id="bar"><i></i></div><span id="msg">Starting…</span></div>
+</header>
+
+<main class="band">
+  <aside>
+    <section aria-labelledby="exh">
+      <h2 id="exh">Examples</h2>
+      <div id="presets"></div>
+    </section>
+    <section aria-labelledby="sch">
+      <h2 id="sch">Attributes</h2>
+      <p class="hint">Each table of the original database is a namespace; its foreign keys are refs.</p>
+      <div id="schema"><p class="hint">Loading…</p></div>
+    </section>
+  </aside>
+
+  <section aria-labelledby="qh">
+    <div class="row">
+      <h2 id="qh">Query</h2>
+      <button id="qgo" class="main" disabled>Run</button>
+    </div>
+    <textarea id="q" spellcheck="false" wrap="off" aria-label="Datalog query"></textarea>
+    <div class="row">
+      <label for="opts">Options</label>
+      <input id="opts" spellcheck="false" placeholder='{"inputs": ["fire"]} or {"asOf": tx}'>
+    </div>
+    <p class="hint">Ctrl/⌘ + Enter runs. Options bind <code>:in</code> inputs in order, or run as of a past transaction.</p>
+    <div id="out" aria-live="polite"><p class="meta">Results appear here.</p></div>
+
+    <details class="tx">
+      <summary>Transact: add your own Pokémon</summary>
+      <section>
+        <textarea id="tx" spellcheck="false" aria-label="Transaction data (EDN)"></textarea>
+        <div class="row">
+          <button id="txgo" class="main" disabled>Transact</button>
+          <button id="reset" class="ghost" disabled>Reset to the original Pokédex</button>
+        </div>
+        <p id="txstatus" aria-live="polite"></p>
+        <p class="hint">Your transactions are kept in this browser and replayed on your next visit. Try the last two examples before and after transacting.</p>
+        <ul id="log" aria-label="Transactions"></ul>
+      </section>
+    </details>
+  </section>
+</main>
+
+<footer class="band">
+  <p class="attrib">Data: <a href="https://github.com/PokeAPI/pokeapi">PokéAPI</a>, © 2013–2023 Paul Hallett and PokéAPI contributors, under the BSD 3-Clause license (<a href="./LICENSE-POKEAPI.txt">full license and disclaimer</a>); converted with <code>scripts/sqlite2mentat.py --one-tx</code>. Pokémon and Pokémon character names are trademarks of Nintendo. This is an unofficial demo of a query engine, not affiliated with or endorsed by PokéAPI or Nintendo.</p>
+  Engine: mentat's algebrizer, projector and transactor on <a href="https://github.com/tursodatabase/turso">Turso</a>, in memory, in a Web Worker. <a href="../">The general playground</a>.
+</footer>
+
+<script>
+if (location.protocol === "file:") {
+  document.getElementById("status").className = "error";
+  document.getElementById("msg").textContent =
+    "This page has to be served over HTTP: run `python3 -m http.server -d web 8000` in the repository and open http://localhost:8000/pokedex/.";
+}
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

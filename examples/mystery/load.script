@@ -1,0 +1,5 @@
+.i schema.edn
+.i data/1-town.edn
+.i data/2-museum.edn
+.i data/3-register.edn
+.i data/4-reports.edn
