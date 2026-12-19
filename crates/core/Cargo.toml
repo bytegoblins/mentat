@@ -7,7 +7,6 @@ license = "Apache-2.0"
 repository = "https://codeberg.org/gregburd/mentat"
 
 [dependencies]
-chrono = { workspace = true, features = ["serde"] }
 ordered-float = { workspace = true, features = ["serde"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 

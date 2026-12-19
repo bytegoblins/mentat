@@ -15,12 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, LinkedList};
 use std::f64;
 use std::fmt::{Display, Formatter};
 
-use chrono::{
-    DateTime,
-    SecondsFormat,
-    TimeZone, // For Utc::timestamp. The compiler incorrectly complains that this is unused.
-    Utc,
-};
+use jiff::Timestamp;
 use num::BigInt;
 use ordered_float::OrderedFloat;
 use uuid::Uuid;
@@ -35,7 +30,7 @@ pub enum Value {
     Nil,
     Boolean(bool),
     Integer(i64),
-    Instant(DateTime<Utc>),
+    Instant(Timestamp),
     BigInteger(BigInt),
     Float(OrderedFloat<f64>),
     Text(String),
@@ -64,7 +59,7 @@ pub enum SpannedValue {
     Nil,
     Boolean(bool),
     Integer(i64),
-    Instant(DateTime<Utc>),
+    Instant(Timestamp),
     BigInteger(BigInt),
     Float(OrderedFloat<f64>),
     Text(String),
@@ -343,7 +338,7 @@ macro_rules! def_common_value_methods {
 
         def_as!(as_boolean, $t::Boolean, bool,);
         def_as!(as_integer, $t::Integer, i64,);
-        def_as!(as_instant, $t::Instant, DateTime<Utc>,);
+        def_as!(as_instant, $t::Instant, Timestamp,);
         def_as!(as_float, $t::Float, f64, |v: OrderedFloat<f64>| v.into_inner());
 
         def_as_ref!(as_big_integer, $t::BigInteger, BigInt);
@@ -382,7 +377,7 @@ macro_rules! def_common_value_methods {
 
         def_into!(into_boolean, $t::Boolean, bool,);
         def_into!(into_integer, $t::Integer, i64,);
-        def_into!(into_instant, $t::Instant, DateTime<Utc>,);
+        def_into!(into_instant, $t::Instant, Timestamp,);
         def_into!(into_big_integer, $t::BigInteger, BigInt,);
         def_into!(into_ordered_float, $t::Float, OrderedFloat<f64>,);
         def_into!(into_float, $t::Float, f64, |v: OrderedFloat<f64>| v.into_inner());
@@ -535,11 +530,7 @@ macro_rules! def_common_value_display {
             $t::Nil => write!($f, "nil"),
             $t::Boolean(v) => write!($f, "{}", v),
             $t::Integer(v) => write!($f, "{}", v),
-            $t::Instant(v) => write!(
-                $f,
-                "#inst \"{}\"",
-                v.to_rfc3339_opts(SecondsFormat::AutoSi, true)
-            ),
+            $t::Instant(v) => write!($f, "#inst \"{}\"", format_instant(v)),
             $t::BigInteger(ref v) => write!($f, "{}N", v),
             // TODO: make sure float syntax is correct.
             $t::Float(ref v) => {
@@ -648,58 +639,32 @@ impl Display for ValueAndSpan {
     }
 }
 
-pub trait FromMicros {
-    fn from_micros(ts: i64) -> Self;
+/// Microseconds since the Unix epoch, rounded down (toward the past) as mentat has
+/// always stored instants. `Timestamp::as_microsecond` rounds toward zero instead,
+/// which differs before 1970.
+pub fn instant_micros(ts: Timestamp) -> i64 {
+    // Jiff's range (years -9999..=9999) fits an i64 of microseconds.
+    ts.as_nanosecond().div_euclid(1_000) as i64
 }
 
-impl FromMicros for DateTime<Utc> {
-    fn from_micros(ts: i64) -> Self {
-        Utc.timestamp_opt(
-            ts / 1_000_000,
-            ((ts % 1_000_000).unsigned_abs() as u32) * 1_000,
-        )
-        .unwrap()
-    }
-}
-
-pub trait ToMicros {
-    fn to_micros(&self) -> i64;
-}
-
-impl ToMicros for DateTime<Utc> {
-    fn to_micros(&self) -> i64 {
-        let major: i64 = self.timestamp() * 1_000_000;
-        let minor: i64 = self.timestamp_subsec_micros() as i64;
-        major + minor
-    }
-}
-
-pub trait FromMillis {
-    fn from_millis(ts: i64) -> Self;
-}
-
-impl FromMillis for DateTime<Utc> {
-    fn from_millis(ts: i64) -> Self {
-        Utc.timestamp_opt(ts / 1_000, ((ts % 1_000).unsigned_abs() as u32) * 1_000)
-            .unwrap()
-    }
-}
-
-pub trait ToMillis {
-    fn to_millis(&self) -> i64;
-}
-
-impl ToMillis for DateTime<Utc> {
-    fn to_millis(&self) -> i64 {
-        let major: i64 = self.timestamp() * 1_000;
-        let minor: i64 = self.timestamp_subsec_millis() as i64;
-        major + minor
-    }
+/// Format an instant as RFC 3339 in UTC, the way `#inst` prints: a `Z` suffix and
+/// 0, 3, 6 or 9 fractional digits, whichever is the fewest that loses nothing.
+pub fn format_instant(ts: Timestamp) -> String {
+    let nanos = ts.subsec_nanosecond();
+    let digits = if nanos == 0 {
+        0
+    } else if nanos % 1_000_000 == 0 {
+        3
+    } else if nanos % 1_000 == 0 {
+        6
+    } else {
+        9
+    };
+    format!("{ts:.digits$}")
 }
 
 #[cfg(test)]
 mod test {
-    extern crate chrono;
     extern crate num;
     extern crate ordered_float;
 
@@ -712,15 +677,27 @@ mod test {
 
     use crate::parse;
 
-    use chrono::{DateTime, Utc};
     use num::BigInt;
     use ordered_float::OrderedFloat;
 
     #[test]
-    fn test_micros_roundtrip() {
-        let ts_micros: i64 = 1493399581314000;
-        let dt = DateTime::<Utc>::from_micros(ts_micros);
-        assert_eq!(dt.to_micros(), ts_micros);
+    fn test_instant_micros_rounds_down() {
+        let half = Timestamp::new(-1, 500).unwrap(); // 999_999_999.5 µs before the epoch
+        assert_eq!(instant_micros(half), -1_000_000);
+        assert_eq!(instant_micros(Timestamp::new(0, 1_500).unwrap()), 1);
+        let us = Timestamp::from_microsecond(-1).unwrap();
+        assert_eq!(instant_micros(us), -1);
+    }
+
+    #[test]
+    fn test_format_instant() {
+        let at = |micros: i64| format_instant(Timestamp::from_microsecond(micros).unwrap());
+        assert_eq!(at(1493399581000000), "2017-04-28T17:13:01Z");
+        assert_eq!(at(1493399581314000), "2017-04-28T17:13:01.314Z");
+        assert_eq!(at(1493399581314001), "2017-04-28T17:13:01.314001Z");
+        assert_eq!(at(-1), "1969-12-31T23:59:59.999999Z");
+        let nanos = Timestamp::new(1493399581, 314_000_001).unwrap();
+        assert_eq!(format_instant(nanos), "2017-04-28T17:13:01.314000001Z");
     }
 
     #[test]

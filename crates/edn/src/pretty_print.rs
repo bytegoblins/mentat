@@ -8,8 +8,6 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-use chrono::SecondsFormat;
-
 use itertools::Itertools;
 use pretty;
 
@@ -127,7 +125,7 @@ impl Value {
                 .append("\""),
             Value::Instant(ref v) => pp
                 .text("#inst \"")
-                .append(v.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+                .append(crate::format_instant(*v))
                 .append("\""),
             _ => pp.text(self.to_string()),
         }

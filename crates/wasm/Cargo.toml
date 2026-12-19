@@ -20,6 +20,9 @@ core_traits = { package = "mentat_core_traits", path = "../core-traits", version
 mentat_query_projector = { path = "../sqlite/query-projector", version = "=1.22.0", default-features = false }
 mentat_transaction = { path = "../sqlite/transaction", version = "=1.22.0", default-features = false }
 serde_json.workspace = true
+# Jiff reads the clock through JavaScript in the browser; without this,
+# taking the current time (every transaction does) panics.
+jiff = { workspace = true, features = ["js"] }
 # Pinned: the wasm-bindgen CLI that generates the JS glue must be this exact
 # version (`cargo install wasm-bindgen-cli --version 0.2.130`).
 wasm-bindgen = "=0.2.130"

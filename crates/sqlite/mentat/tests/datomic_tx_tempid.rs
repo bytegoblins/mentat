@@ -138,7 +138,10 @@ fn explicit_tx_instant() {
             r#"[{:db/id "datomic.tx" :db/txInstant #inst "2017-06-16T00:56:41.257Z"} {:v/id "i"}]"#,
         )
         .expect("txInstant");
-    assert_eq!(r.tx_instant.to_rfc3339(), "2017-06-16T00:56:41.257+00:00");
+    assert_eq!(
+        mentat::format_instant(r.tx_instant),
+        "2017-06-16T00:56:41.257Z"
+    );
     assert_eq!(
         store
             .q_once(

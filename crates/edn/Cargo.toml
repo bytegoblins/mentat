@@ -15,7 +15,7 @@ readme = "./README.md"
 name = "edn"
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 itertools.workspace = true
 num = "~0.4"
 ordered-float.workspace = true
@@ -27,11 +27,10 @@ peg.workspace = true
 bytes.workspace = true
 hex = "0.4.3"
 
-# Browser builds (wasm32-unknown-unknown): uuid's v4 randomness and chrono's
-# clock come from JavaScript there.
+# Browser builds (wasm32-unknown-unknown): uuid's v4 randomness comes from
+# JavaScript there. (Jiff's clock does too; mentat_wasm turns that on.)
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 uuid = { workspace = true, features = ["js"] }
-chrono = { workspace = true, features = ["wasmbind"] }
 
 [dev-dependencies]
 serde_test = "~1.0"

@@ -26,7 +26,7 @@ use core_traits::TypedValue;
 
 use sql_traits::errors::{BuildQueryResult, SQLError};
 
-use mentat_core::{ToMicros, ValueRc};
+use mentat_core::{instant_micros, ValueRc};
 
 #[cfg(feature = "sqlite")]
 mod conn;
@@ -174,7 +174,7 @@ impl QueryBuilder for SQLiteQueryBuilder {
                 self.push_sql(format!("{:e}", v).as_str());
             }
             Instant(dt) => {
-                self.push_sql(format!("{}", dt.to_micros()).as_str()); // TODO: argument instead?
+                self.push_sql(format!("{}", instant_micros(*dt)).as_str()); // TODO: argument instead?
             }
             Uuid(ref u) => {
                 let bytes = u.as_bytes();

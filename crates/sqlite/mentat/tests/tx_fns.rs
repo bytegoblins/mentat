@@ -696,7 +696,7 @@ fn test_sub_microsecond_instants() {
         .get("a")
         .unwrap();
     store.cache(&kw!(:r/t), CacheDirection::Forward).unwrap();
-    let stored = TypedValue::instant(1_577_836_800_000_001);
+    let stored = TypedValue::instant(1_577_836_800_000_001).unwrap();
     let cached = |store: &mut Store| store.lookup_value_for_attribute(a, &kw!(:r/t)).unwrap();
     let queried = |store: &Store| {
         store
@@ -730,6 +730,6 @@ fn test_sub_microsecond_instants() {
         .expect("assert");
     assert_eq!(
         cached(&mut store),
-        Some(TypedValue::instant(1_577_836_800_000_002))
+        TypedValue::instant(1_577_836_800_000_002)
     );
 }

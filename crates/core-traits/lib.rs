@@ -8,7 +8,6 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-extern crate chrono;
 extern crate enumset;
 extern crate indexmap;
 extern crate ordered_float;
@@ -39,11 +38,9 @@ use enumset::{EnumSet, EnumSetType};
 
 use ordered_float::OrderedFloat;
 
-use chrono::{DateTime, Timelike};
-
 use uuid::Uuid;
 
-use edn::{Cloned, FromMicros, FromRc, Keyword, Utc, ValueRc};
+use edn::{instant_micros, Cloned, FromRc, Keyword, Timestamp, ValueRc};
 
 use edn::entities::{
     AttributePlace, EntidOrIdent, EntityPlace, TransactableValueMarker, ValuePlace,
@@ -406,7 +403,7 @@ pub enum TypedValue {
     Boolean(bool),
     Long(i64),
     Double(OrderedFloat<f64>),
-    Instant(DateTime<Utc>), // Use `into()` to ensure truncation.
+    Instant(Timestamp), // Use `into()` to ensure truncation.
     // TODO: &str throughout?
     String(ValueRc<String>),
     Keyword(ValueRc<Keyword>),
@@ -462,13 +459,15 @@ impl TypedValue {
     }
 
     pub fn current_instant() -> TypedValue {
-        Utc::now().into()
+        TypedValue::Instant(now())
     }
 
     /// Construct a new `TypedValue::Instant` instance from the provided
-    /// microsecond timestamp.
-    pub fn instant(micros: i64) -> TypedValue {
-        DateTime::<Utc>::from_micros(micros).into()
+    /// microsecond timestamp, or `None` if it is outside the years -9999..=9999.
+    pub fn instant(micros: i64) -> Option<TypedValue> {
+        Timestamp::from_microsecond(micros)
+            .ok()
+            .map(TypedValue::Instant)
     }
 
     pub fn into_known_entid(self) -> Option<KnownEntid> {
@@ -513,7 +512,7 @@ impl TypedValue {
         }
     }
 
-    pub fn into_instant(self) -> Option<DateTime<Utc>> {
+    pub fn into_instant(self) -> Option<Timestamp> {
         match self {
             TypedValue::Instant(v) => Some(v),
             _ => None,
@@ -522,7 +521,7 @@ impl TypedValue {
 
     pub fn into_timestamp(self) -> Option<i64> {
         match self {
-            TypedValue::Instant(v) => Some(v.timestamp()),
+            TypedValue::Instant(v) => Some(instant_micros(v).div_euclid(1_000_000)),
             _ => None,
         }
     }
@@ -603,11 +602,11 @@ impl From<bool> for TypedValue {
     }
 }
 
-/// Truncate the provided `DateTime` to microsecond precision, and return the corresponding
+/// Truncate the provided `Timestamp` to microsecond precision, and return the corresponding
 /// `TypedValue::Instant`.
-impl From<DateTime<Utc>> for TypedValue {
-    fn from(value: DateTime<Utc>) -> TypedValue {
-        TypedValue::Instant(value.microsecond_precision())
+impl From<Timestamp> for TypedValue {
+    fn from(value: Timestamp) -> TypedValue {
+        TypedValue::Instant(microsecond_precision(value))
     }
 }
 
@@ -689,25 +688,11 @@ impl From<&[u8]> for TypedValue {
     }
 }
 
-trait MicrosecondPrecision {
-    /// Truncate the provided `DateTime` to microsecond precision.
-    fn microsecond_precision(self) -> Self;
-}
-
-impl MicrosecondPrecision for DateTime<Utc> {
-    fn microsecond_precision(self) -> DateTime<Utc> {
-        let nanoseconds = self.nanosecond();
-        if nanoseconds.is_multiple_of(1000) {
-            return self;
-        }
-        let microseconds = nanoseconds / 1000;
-        let truncated = microseconds * 1000;
-        #[expect(
-            clippy::expect_used,
-            reason = "timestamp truncation to microseconds should always produce valid values"
-        )]
-        self.with_nanosecond(truncated).expect("valid timestamp")
-    }
+/// Truncate the provided `Timestamp` to microsecond precision, rounding down.
+fn microsecond_precision(ts: Timestamp) -> Timestamp {
+    // Jiff's minimum is a whole second, so rounding down stays in range and the
+    // fallback is unreachable.
+    Timestamp::from_microsecond(instant_micros(ts)).unwrap_or(ts)
 }
 
 /// The values bound in a query specification can be:
@@ -868,9 +853,9 @@ impl Binding {
     }
 }
 
-/// Return the current time as a UTC `DateTime` instance with microsecond precision.
-pub fn now() -> DateTime<Utc> {
-    Utc::now().microsecond_precision()
+/// Return the current time as a `Timestamp` with microsecond precision.
+pub fn now() -> Timestamp {
+    microsecond_precision(Timestamp::now())
 }
 
 impl Binding {
@@ -916,7 +901,7 @@ impl Binding {
         }
     }
 
-    pub fn into_instant(self) -> Option<DateTime<Utc>> {
+    pub fn into_instant(self) -> Option<Timestamp> {
         match self {
             Binding::Scalar(TypedValue::Instant(v)) => Some(v),
             _ => None,
@@ -925,7 +910,9 @@ impl Binding {
 
     pub fn into_timestamp(self) -> Option<i64> {
         match self {
-            Binding::Scalar(TypedValue::Instant(v)) => Some(v.timestamp()),
+            Binding::Scalar(TypedValue::Instant(v)) => {
+                Some(instant_micros(v).div_euclid(1_000_000))
+            }
             _ => None,
         }
     }
@@ -1007,7 +994,7 @@ impl Binding {
         }
     }
 
-    pub fn as_instant(&self) -> Option<&DateTime<Utc>> {
+    pub fn as_instant(&self) -> Option<&Timestamp> {
         match self {
             Binding::Scalar(TypedValue::Instant(ref v)) => Some(v),
             _ => None,

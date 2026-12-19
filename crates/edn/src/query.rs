@@ -35,7 +35,7 @@ use std;
 use std::fmt;
 use std::rc::Rc;
 
-use crate::{BigInt, DateTime, OrderedFloat, Utc, Uuid};
+use crate::{BigInt, OrderedFloat, Timestamp, Uuid};
 
 use crate::value_rc::{FromRc, ValueRc};
 
@@ -184,7 +184,7 @@ pub enum NonIntegerConstant {
     BigInteger(BigInt),
     Float(OrderedFloat<f64>),
     Text(ValueRc<String>),
-    Instant(DateTime<Utc>),
+    Instant(Timestamp),
     Uuid(Uuid),
 }
 

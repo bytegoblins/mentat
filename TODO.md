@@ -92,7 +92,7 @@ Background and evidence for the review items: the deep-dive write-up
       query-projector-traits, query-pull and turso. Still open:
   - [ ] Clear the crate-level `#![allow]`s (counts of non-test sites):
         script 143, db 44, query-algebrizer 36, query-projector 34,
-        edn 15. Then promote the lints to `deny`.
+        edn 14. Then promote the lints to `deny`.
   - [ ] Opt the remaining library crates into `[lints] workspace = true`:
         mentat, public-traits, query-sql, sql, sql-traits, transaction
         (also cli and mino).
@@ -102,14 +102,32 @@ Background and evidence for the review items: the deep-dive write-up
       rustc's `unused_crate_dependencies` lint (default features, plus
       `mino`), 2026-12-19. Removed: cli `bytes`, `hex`; mentat
       `mentat_query_sql`, `time`; transaction `mentat_query_sql`; script
-      `core_traits`. Moved to dev-dependencies: mentat `chrono`, `uuid`,
+      `core_traits`. Moved to dev-dependencies: mentat `chrono` (since
+      replaced by `jiff`), `uuid`,
       `db_traits`; cli `tempfile`. mentat's `serde_json` is now optional,
       enabled by `mino`. query-pull's `rusqlite` is used.
 - [ ] CLI: replace `linefeed` (pulls in unmaintained `smallstr`) with
       `rustyline` or `reedline`. Then drop the RUSTSEC-2026-0215 ignore
       and the `linefeed` skip-tree in `deny.toml`.
-- [ ] chrono → `time` migration (#433, advisory RUSTSEC-2026-0543 ignored
-      until 2027-02-01). `TypedValue::Instant` is public API.
+- [x] chrono → `jiff` migration (#433), 2026-12-19. `jiff` 1.x rather than
+      `time`: semver-stable, proper time zone support for later query
+      functions. Breaking: `TypedValue::Instant`, `TxReport.tx_instant` and
+      `Binding::into_instant` now carry `jiff::Timestamp` (re-exported as
+      `mentat::Timestamp`); `DateTime`/`Utc` and the `FromMicros`/`ToMicros`/
+      `FromMillis`/`ToMillis` traits are gone; `TypedValue::instant(micros)`
+      returns `Option`; `QueryBuilder::bind_instant` takes a `Timestamp`
+      (`bind_date_time` removed). `edn::format_instant` prints instants as
+      `#inst` does, so JSON output (ext, wasm) and mino instants now end in
+      `Z` instead of `+00:00`. Default features off, so no time zone
+      database is bundled; `mentat_wasm` turns on `js` for the browser
+      clock (+167 KB release wasm, +44 KB gzipped). The rusqlite build no
+      longer has chrono at all. Turso still requires chrono, so the
+      RUSTSEC-2026-0543 ignore stays until Turso drops it. Kept from chrono:
+      instants round down to microseconds (`edn::instant_micros`; Jiff's
+      own `as_microsecond` rounds toward zero, which differs before 1970),
+      and `#inst` keeps the first nine fractional digits of a longer
+      fraction. Changed: Jiff covers years -9999..=9999 only, so a stored
+      instant outside that range now fails to load (`BadSQLValuePair`).
 - [x] FFI string arguments: moot, the C FFI was removed (see §3.9).
 
 ## 3. Turso backend

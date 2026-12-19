@@ -324,7 +324,7 @@ fn tx_report_json(report: &TxReport) -> String {
         .collect();
     json!({
         "tx_id": report.tx_id,
-        "tx_instant": report.tx_instant.to_rfc3339(),
+        "tx_instant": mentat::format_instant(report.tx_instant),
         "tempids": tempids,
         "datoms_asserted": report.datoms_asserted,
         "datoms_retracted": report.datoms_retracted,
@@ -372,7 +372,7 @@ fn pull_json(db: &str, pattern: &str, eid: i64) -> Res<String> {
 fn pull_value(tv: &TypedValue) -> Json {
     match tv {
         TypedValue::Ref(r) => json!({ ":db/id": r }),
-        TypedValue::Instant(t) => json!(t.timestamp_micros()),
+        TypedValue::Instant(t) => json!(mentat::instant_micros(*t)),
         other => query_value(other),
     }
 }
@@ -407,7 +407,7 @@ fn query_value(tv: &TypedValue) -> Json {
         TypedValue::Double(d) => json!(d.into_inner()),
         TypedValue::String(s) => json!(s.as_str()),
         TypedValue::Keyword(k) => json!(k.to_string()),
-        TypedValue::Instant(t) => json!(t.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()),
+        TypedValue::Instant(t) => json!(format!("{t:.6}")),
         TypedValue::Uuid(u) => json!(u.to_string()),
         TypedValue::Bytes(b) => json!(b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
     }
@@ -495,10 +495,9 @@ mod tests {
     // #281: counts a store didn't take are JSON null.
     #[test]
     fn uncounted_tx_report_is_null() {
-        use mentat::FromMicros;
         let r = TxReport::new(
             1,
-            mentat::DateTime::<mentat::Utc>::from_micros(0),
+            mentat::Timestamp::UNIX_EPOCH,
             Default::default(),
             None,
             None,

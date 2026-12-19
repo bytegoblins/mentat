@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 pub use core_traits::{Binding, Entid, TypedValue, ValueType};
 
-use mentat_core::{DateTime, Keyword, Utc};
+use mentat_core::{Keyword, Timestamp};
 
 use super::{HasSchema, QueryInputs, QueryOutput, Queryable, RelResult, Store, Variable};
 
@@ -78,16 +78,10 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
-    pub fn bind_instant(&mut self, var: &str, value: i64) -> &mut Self {
+    /// Bind an instant, truncated to microseconds as stored instants are.
+    pub fn bind_instant(&mut self, var: &str, value: Timestamp) -> &mut Self {
         self.values
-            .insert(Variable::from_valid_name(var), TypedValue::instant(value));
-
-        self
-    }
-
-    pub fn bind_date_time(&mut self, var: &str, value: DateTime<Utc>) -> &mut Self {
-        self.values
-            .insert(Variable::from_valid_name(var), TypedValue::Instant(value));
+            .insert(Variable::from_valid_name(var), value.into());
         self
     }
 

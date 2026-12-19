@@ -16,12 +16,12 @@ extern crate mentat;
 
 use std::str::FromStr;
 
-use chrono::FixedOffset;
+use jiff::SignedDuration;
 
 use core_traits::{Entid, KnownEntid, ValueType, ValueTypeSet};
 
 use edn::OrderedFloat;
-use mentat_core::{DateTime, HasSchema, Utc, Uuid};
+use mentat_core::{HasSchema, Timestamp, Uuid};
 
 use query_projector_traits::aggregates::SimpleAggregationOp;
 
@@ -251,7 +251,7 @@ fn test_unbound_inputs() {
 fn test_instants_and_uuids() {
     // We assume, perhaps foolishly, that the clocks on test machines won't lose more than an
     // hour while this test is running.
-    let start = Utc::now() + FixedOffset::west_opt(60 * 60).unwrap();
+    let start = Timestamp::now() - SignedDuration::from_hours(1);
 
     let mut c = new_connection("").expect("Couldn't open conn.");
     let mut conn = Conn::connect(&mut c).expect("Couldn't open DB.");
@@ -644,8 +644,7 @@ fn test_lookup() {
     let foo_date = kw!(:foo/date);
     let foo_many = kw!(:foo/many);
     let db_ident = kw!(:db/ident);
-    let expected =
-        TypedValue::Instant(DateTime::<Utc>::from_str("2016-01-01T11:00:00.000Z").unwrap());
+    let expected = TypedValue::Instant(Timestamp::from_str("2016-01-01T11:00:00.000Z").unwrap());
 
     // Fetch a value.
     assert_eq!(
@@ -783,9 +782,7 @@ fn test_aggregates_type_handling() {
         .expect("results")
         .unwrap();
 
-    let earliest = DateTime::parse_from_rfc3339("2017-01-01T11:00:00.000Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let earliest = Timestamp::from_str("2017-01-01T11:00:00.000Z").unwrap();
     assert_eq!(Binding::Scalar(TypedValue::Instant(earliest)), r);
 
     let r = store
@@ -1479,7 +1476,7 @@ fn test_aggregate_the() {
     assert_eq!(
         corresponding_title,
         vec![vec![
-            TypedValue::Instant(DateTime::<Utc>::from_str("2018-04-06T20:46:00.000Z").unwrap()),
+            TypedValue::Instant(Timestamp::from_str("2018-04-06T20:46:00.000Z").unwrap()),
             TypedValue::typed_string("(1) Facebook")
         ]]
         .into()

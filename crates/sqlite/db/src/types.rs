@@ -18,7 +18,7 @@ extern crate mentat_core;
 
 use core_traits::{Entid, TypedValue, ValueType};
 
-pub use self::mentat_core::{DateTime, Schema, Utc};
+pub use self::mentat_core::{Schema, Timestamp};
 
 use edn::entities::{EntityPlace, TempId};
 

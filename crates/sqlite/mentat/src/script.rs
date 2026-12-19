@@ -604,7 +604,7 @@ fn typed_value(tv: TypedValue) -> Value {
         TypedValue::String(s) => mentat_script::str_val(s.as_str()),
         TypedValue::Keyword(k) => Value::Keyword(keyword_to_sym(&k)),
         TypedValue::Uuid(u) => mentat_script::values::uuid_value(&u.to_string()),
-        TypedValue::Instant(t) => mentat_script::inst_value(&t.to_rfc3339()),
+        TypedValue::Instant(t) => mentat_script::inst_value(&edn::format_instant(t)),
         TypedValue::Bytes(b) => mentat_script::str_val(&format!("{b:?}")),
     }
 }
@@ -619,7 +619,7 @@ fn edn_value(v: &edn::Value) -> Value {
         E::BigInteger(_) => mentat_script::str_val(&print_edn(v)),
         E::Float(f) => Value::Float(f.into_inner()),
         E::Text(s) => mentat_script::str_val(s),
-        E::Instant(t) => mentat_script::inst_value(&t.to_rfc3339()),
+        E::Instant(t) => mentat_script::inst_value(&edn::format_instant(*t)),
         E::Uuid(u) => mentat_script::values::uuid_value(&u.to_string()),
         E::Keyword(k) => Value::Keyword(keyword_to_sym(k)),
         E::PlainSymbol(s) => Value::Sym(Symbol::plain(s.to_string().trim_start_matches('\''))),

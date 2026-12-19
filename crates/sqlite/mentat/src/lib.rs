@@ -16,7 +16,7 @@ pub use core_traits::{
     now, Attribute, Binding, Entid, KnownEntid, StructuredMap, TypedValue, ValueType,
 };
 
-pub use mentat_core::{DateTime, HasSchema, Keyword, Schema, TxReport, Utc, Uuid};
+pub use mentat_core::{HasSchema, Keyword, Schema, Timestamp, TxReport, Uuid};
 
 pub use edn::query::FindSpec;
 
@@ -80,7 +80,7 @@ macro_rules! kw {
 pub use public_traits::errors;
 pub use public_traits::errors::{MentatError, Result};
 
-pub use edn::{FromMicros, FromMillis, ParseError, ToMicros, ToMillis};
+pub use edn::{format_instant, instant_micros, ParseError};
 pub use mentat_query_projector::BindingTuple;
 pub use query_algebrizer_traits::errors::AlgebrizerError;
 pub use query_projector_traits::errors::ProjectorError;

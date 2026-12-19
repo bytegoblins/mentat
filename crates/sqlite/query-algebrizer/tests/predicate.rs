@@ -18,7 +18,7 @@ mod utils;
 
 use core_traits::{Attribute, TypedValue, ValueType, ValueTypeSet};
 
-use mentat_core::{DateTime, Schema, Utc};
+use mentat_core::{Schema, Timestamp};
 
 use edn::query::{Keyword, PlainSymbol, Variable};
 
@@ -134,8 +134,8 @@ fn test_instant_predicates_accepts_var() {
 
     let instant_var = Variable::from_valid_name("?time");
     let instant_value = TypedValue::Instant(
-        DateTime::parse_from_rfc3339("2018-04-11T19:17:00.000Z")
-            .map(|t| t.with_timezone(&Utc))
+        "2018-04-11T19:17:00.000Z"
+            .parse::<Timestamp>()
             .expect("expected valid date"),
     );
 

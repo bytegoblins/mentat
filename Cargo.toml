@@ -70,7 +70,9 @@ authors = [
 itertools = "0.15"
 ordered-float = "5.3"
 uuid = "1.29"
-chrono = "0.4.45"
+# Default features off: mentat stores UTC instants only, so it needs neither
+# the time zone database nor the system time zone.
+jiff = { version = "1.0.2", default-features = false, features = ["std"] }
 peg = "0.8.6"
 pretty = "0.12.5"
 indexmap = "2.14"

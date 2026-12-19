@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use core_traits::Entid;
 
-use crate::{DateTime, Utc};
+use crate::Timestamp;
 
 /// A transaction report summarizes an applied transaction.
 ///
@@ -27,7 +27,7 @@ pub struct TxReport {
     pub tx_id: Entid,
 
     /// The timestamp when the transaction began to be committed.
-    pub tx_instant: DateTime<Utc>,
+    pub tx_instant: Timestamp,
 
     /// A map from string literal tempid to resolved or allocated entid.
     ///
@@ -49,7 +49,7 @@ pub struct TxReport {
 impl TxReport {
     pub fn new(
         tx_id: Entid,
-        tx_instant: DateTime<Utc>,
+        tx_instant: Timestamp,
         tempids: BTreeMap<String, Entid>,
         datoms_asserted: Option<usize>,
         datoms_retracted: Option<usize>,

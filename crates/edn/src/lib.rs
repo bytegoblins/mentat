@@ -8,11 +8,10 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-// TODO: 15 unwrap/expect/panic sites outside tests; remove as they are fixed.
+// TODO: 14 unwrap/expect/panic sites outside tests; remove as they are fixed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 extern crate bytes;
-extern crate chrono;
 extern crate hex;
 extern crate itertools;
 extern crate num;
@@ -44,26 +43,35 @@ pub use crate::value_rc::{Cloned, FromRc, ValueRc};
 
 // Re-export the types we use.
 use bytes::Bytes;
-pub use chrono::{DateTime, Utc};
 use hex::decode;
+pub use jiff::Timestamp;
 pub use num::BigInt;
 pub use ordered_float::OrderedFloat;
 pub use uuid::Uuid;
 
 // Export from our modules.
-pub use crate::types::{
-    FromMicros, FromMillis, Span, SpannedValue, ToMicros, ToMillis, Value, ValueAndSpan,
-};
+pub use crate::types::{format_instant, instant_micros, Span, SpannedValue, Value, ValueAndSpan};
 
 pub use crate::symbols::{Keyword, NamespacedSymbol, PlainSymbol};
 
 use std::collections::{BTreeMap, BTreeSet, LinkedList};
 use std::iter::FromIterator;
 
-use chrono::TimeZone;
-
 use crate::entities::*;
 use crate::query::FromValue;
+
+/// Parse an RFC 3339 `#inst` string. Like chrono before it, this keeps the first
+/// nine fractional digits and ignores the rest (Jiff itself rejects more than nine).
+fn parse_inst(s: &str) -> Option<Timestamp> {
+    if let Some(dot) = s.find('.') {
+        let digits = s[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 9 {
+            let cut = format!("{}{}", &s[..dot + 10], &s[dot + 1 + digits..]);
+            return cut.parse().ok();
+        }
+    }
+    s.parse().ok()
+}
 
 // Goal: Be able to parse https://github.com/edn-format/edn
 // Also extensible to help parse http://docs.datomic.com/query.html
@@ -157,7 +165,7 @@ peg::parser!(grammar grammar() for str {
     // RFC 3339 timestamps. #inst "1985-04-12T23:20:50.52Z"
     // We accept an arbitrary depth of decimals.
     // TODO: Note that we discard the timezone information -- all times are translated to UTC.  Should we?
-    rule inst_string() -> DateTime<Utc> =
+    rule inst_string() -> Timestamp =
         "#inst" whitespace()+ "\"" d:$( ['0'..='9']*<4> "-" ['0'..='2']['0'..='9'] "-" ['0'..='3']['0'..='9']
                 "T"
                 ['0'..='2']['0'..='9'] ":" ['0'..='5']['0'..='9'] ":" ['0'..='6']['0'..='9']
@@ -165,25 +173,21 @@ peg::parser!(grammar grammar() for str {
                 ("Z" / (("+" / "-") ['0'..='2']['0'..='9'] ":" ['0'..='5']['0'..='9']))
             )
         "\"" {?
-            DateTime::parse_from_rfc3339(d)
-                .map(|t| t.with_timezone(&Utc))
-                .map_err(|_| "invalid datetime")        // TODO Oh, rustpeg.
+            parse_inst(d).ok_or("invalid datetime")
         }
 
-    rule inst_micros() -> DateTime<Utc> =
-        "#instmicros" whitespace()+ d:$( digit()+ ) {
-            let micros = d.parse::<i64>().unwrap();
-            let seconds: i64 = micros / 1_000_000;
-            let nanos: u32 = ((micros % 1_000_000).unsigned_abs() as u32) * 1000;
-            Utc.timestamp_opt(seconds, nanos).unwrap()
+    rule inst_micros() -> Timestamp =
+        "#instmicros" whitespace()+ d:$( digit()+ ) {?
+            d.parse::<i64>().ok()
+                .and_then(|micros| Timestamp::from_microsecond(micros).ok())
+                .ok_or("instant out of range")
         }
 
-    rule inst_millis() -> DateTime<Utc> =
-        "#instmillis" whitespace()+ d:$( digit()+ ) {
-            let millis = d.parse::<i64>().unwrap();
-            let seconds: i64 = millis / 1000;
-            let nanos: u32 = ((millis % 1000).unsigned_abs() as u32) * 1_000_000;
-            Utc.timestamp_opt(seconds, nanos).unwrap()
+    rule inst_millis() -> Timestamp =
+        "#instmillis" whitespace()+ d:$( digit()+ ) {?
+            d.parse::<i64>().ok()
+                .and_then(|millis| Timestamp::from_millisecond(millis).ok())
+                .ok_or("instant out of range")
         }
 
     rule inst() -> SpannedValue = t:(inst_millis() / inst_micros() / inst_string())

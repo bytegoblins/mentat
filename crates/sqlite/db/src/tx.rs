@@ -63,7 +63,7 @@ use mentat_core::util::Either;
 
 use core_traits::{attribute, now, Attribute, Entid, KnownEntid, TypedValue, ValueType};
 
-use mentat_core::{DateTime, HasSchema, Schema, TxReport, Utc};
+use mentat_core::{HasSchema, Schema, Timestamp, TxReport};
 
 use crate::metadata;
 use crate::schema::SchemaBuilding;
@@ -1616,7 +1616,7 @@ fn get_or_insert_tx_instant<'schema>(
     aev_trie: &mut AEVTrie<'schema>,
     schema: &'schema Schema,
     tx_id: Entid,
-) -> Result<DateTime<Utc>> {
+) -> Result<Timestamp> {
     let ars = aev_trie
         .entry((
             entids::DB_TX_INSTANT,

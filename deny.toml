@@ -7,13 +7,13 @@
 [advisories]
 version = 2
 # Everything patchable is fixed in Cargo.lock. What remains comes through
-# the CLI's line editor or chrono and cannot be fixed here; revisit when they
-# update.
+# the CLI's line editor or Turso's chrono and cannot be fixed here; revisit
+# when they update.
 ignore = [
     "RUSTSEC-2026-0215",  # smallstr unmaintained (informational); CLI-only, via linefeed 0.6 -> mortal 0.2 REPL line editor
-    # chrono unmaintained (informational, no patched version). It is in the public API
-    # (TypedValue::Instant); replacing it is a breaking
-    # change tracked in #433. Added 2026-11-19; revisit by 2027-02-01.
+    # chrono unmaintained (informational, no patched version). Mentat moved to jiff
+    # (2026-12-19, #433); chrono now comes only from turso_core and turso_ext, which
+    # require it. Drop this when Turso does. Added 2026-11-19; revisit by 2027-02-01.
     "RUSTSEC-2026-0543",
 ]
 
@@ -54,7 +54,7 @@ skip = [
     { crate = "hashbrown@0.15.5", reason = "petgraph 0.8 (mentat_db); indexmap is on 0.17" },
     { crate = "foldhash@0.1.5", reason = "hashbrown 0.15, via petgraph" },
     { crate = "syn@2.0.119", reason = "proc-macros not yet on syn 3" },
-    # Windows only: chrono -> iana-time-zone and env_logger -> anstream are
+    # Windows only: chrono (via Turso) -> iana-time-zone and env_logger -> anstream are
     # on the 0.6x windows-rs generation, other crates on 0.100+.
     { crate = "windows-core@0.62.2", reason = "Windows only, older windows-rs generation" },
     { crate = "windows-implement@0.60.2", reason = "Windows only, older windows-rs generation" },

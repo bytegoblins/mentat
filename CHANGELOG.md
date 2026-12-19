@@ -1,10 +1,67 @@
 # Changelog
 
-All notable changes to mentat (the embedded SQLite store and the `pg_mentat`
-PostgreSQL extension, which share one front-end) are documented in this file.
+All notable changes to mentat are documented in this file. Releases up to
+1.22.0 also shipped the `pg_mentat` PostgreSQL extension, which shared the
+embedded store's front-end; it was removed after 1.22.0.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project follows [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+Breaking: the Postgres and DuckDB backends and the C FFI are gone, and instants
+are `jiff::Timestamp` instead of chrono's `DateTime<Utc>`. Everything removed
+can be recovered from fdf22983.
+
+### Added
+
+- **Turso store** (`crates/turso`, `mentat_turso`): mentat on `turso_core`
+  0.9.0-pre.9, the first step toward Turso as the only backend (plan in
+  `TODO.md`).
+- **Browser build** (`crates/wasm`, `mentat_wasm`): the Turso store compiled
+  for wasm32-unknown-unknown with no C, plus a playground in `web/`
+  (`scripts/build-wasm.sh`). CI runs its tests in Node.
+- The SQLite crates have a `sqlite` feature (on by default), so the shared
+  compiler and transactor build without rusqlite.
+
+### Changed
+
+- **chrono replaced by [Jiff](https://docs.rs/jiff) 1.x** (#433).
+  `TypedValue::Instant`, `TxReport.tx_instant` and the `into_instant` /
+  `as_instant` accessors carry `Timestamp` (re-exported as
+  `mentat::Timestamp`). `edn::instant_micros` and `edn::format_instant` replace
+  the `FromMicros`/`ToMicros`/`FromMillis`/`ToMillis` traits.
+  `TypedValue::instant(micros)` returns `Option`. `QueryBuilder::bind_instant`
+  takes a `Timestamp` and now truncates it to microseconds; `bind_date_time` is
+  gone.
+  - Instants in JSON (the SQLite extension and `mentat_wasm`) and in mino
+    scripts print as `#inst` does, ending in `Z` rather than `+00:00`
+    (`2017-06-16T00:56:41.257Z`).
+  - Instants are still stored as microseconds rounded down, and `#inst` still
+    reads at most nine fractional digits.
+  - Jiff covers the years -9999 to 9999. A stored instant outside that range
+    now fails to load (`BadSQLValuePair`), and an out-of-range `#instmicros` or
+    `#instmillis` is a parse error rather than a panic.
+  - The rusqlite build no longer depends on chrono. Turso still does, so
+    `deny.toml` keeps ignoring RUSTSEC-2026-0543.
+- `:offset` is applied instead of ignored. Multi-clause rules expand to
+  `or-join`, and recursive rules compile to `WITH RECURSIVE`.
+- Dependency hygiene: `std::sync::LazyLock` replaces lazy_static, shared
+  dependencies are declared in `[workspace.dependencies]`, unused dependencies
+  are removed (`mentat_public_traits` drops tokio and http), and clippy warns
+  on `unwrap`, `expect` and `panic` outside tests. `deny.toml` warns on
+  duplicate crate versions and denies unknown git sources.
+
+### Removed
+
+- The Postgres backend: `pg_mentat`, `mentatd`, `scripts/pg`, its CI jobs and
+  workflows, the PGXN and announcement release jobs, and the Nix flake's
+  Postgres outputs.
+- The DuckDB backend: `crates/duckdb`, `Dialect::DuckDb` and the DuckDB
+  full-text emulation in the shared compiler, with its CI and release jobs.
+  The scale benchmark keeps its embedded and sqlite-ext targets only, and
+  `benchmarks/phase2` is gone.
+- The C FFI (`mentat_ffi`), its CI jobs and the Android and iOS build scripts.
 
 ## [1.22.0] — pg_gaps: probabilistic inference over mentat's missing values
 

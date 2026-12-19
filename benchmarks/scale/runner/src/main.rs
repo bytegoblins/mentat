@@ -179,7 +179,7 @@ fn tv_json(v: &TypedValue) -> Json {
         TypedValue::Ref(x) | TypedValue::Long(x) => json!(x),
         TypedValue::Boolean(b) => json!(b),
         TypedValue::Double(d) => json!(d.into_inner()),
-        TypedValue::Instant(i) => json!(i.to_rfc3339()),
+        TypedValue::Instant(i) => json!(mentat::format_instant(*i)),
         TypedValue::String(s) => json!(s.as_str()),
         TypedValue::Keyword(k) => json!(k.to_string()),
         TypedValue::Uuid(u) => json!(u.to_string()),

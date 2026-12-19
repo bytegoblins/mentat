@@ -8,7 +8,6 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-extern crate chrono;
 extern crate ordered_float;
 extern crate uuid;
 
@@ -24,13 +23,8 @@ use std::collections::BTreeMap;
 
 pub use uuid::Uuid;
 
-pub use chrono::{
-    DateTime,
-    Timelike, // For truncation.
-};
-
 pub use edn::parse::parse_query;
-pub use edn::{Cloned, FromMicros, FromRc, Keyword, ToMicros, Utc, ValueRc};
+pub use edn::{instant_micros, Cloned, FromRc, Keyword, Timestamp, ValueRc};
 
 pub use crate::cache::{CachedAttributes, UpdateableCache};
 
@@ -259,10 +253,8 @@ mod test {
 
     #[test]
     fn test_datetime_truncation() {
-        let dt: DateTime<Utc> =
-            DateTime::from_str("2018-01-11T00:34:09.273457004Z").expect("parsed");
-        let expected: DateTime<Utc> =
-            DateTime::from_str("2018-01-11T00:34:09.273457Z").expect("parsed");
+        let dt = Timestamp::from_str("2018-01-11T00:34:09.273457004Z").expect("parsed");
+        let expected = Timestamp::from_str("2018-01-11T00:34:09.273457Z").expect("parsed");
 
         let tv: TypedValue = dt.into();
         if let TypedValue::Instant(roundtripped) = tv {

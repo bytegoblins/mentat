@@ -37,13 +37,13 @@ use crate::bootstrap;
 use crate::repeat_values;
 use mentat_sql::SqlValue;
 
-use edn::{DateTime, Utc, Uuid, Value};
+use edn::{Uuid, Value};
 
 use crate::entids;
 
 use core_traits::{attribute, Attribute, AttributeBitFlags, Entid, TypedValue, ValueType};
 
-use mentat_core::{AttributeMap, FromMicros, HasSchema, IdentMap, Schema, ToMicros, ValueRc};
+use mentat_core::{AttributeMap, HasSchema, IdentMap, Schema, ValueRc};
 
 use db_traits::errors::{DbErrorKind, Result};
 
@@ -761,7 +761,10 @@ impl TypedSQLValue for TypedValue {
             (1, SqlValue::Integer(x)) => Ok(TypedValue::Boolean(0 != x)),
 
             // Negative integers are simply times before 1970.
-            (4, SqlValue::Integer(x)) => Ok(TypedValue::Instant(DateTime::<Utc>::from_micros(x))),
+            (4, SqlValue::Integer(x)) => match TypedValue::instant(x) {
+                Some(instant) => Ok(instant),
+                None => bail!(DbErrorKind::BadSQLValuePair(SqlValue::Integer(x), 4)),
+            },
 
             // SQLite distinguishes integral from decimal types, allowing long and double to
             // share a tag.
@@ -819,7 +822,7 @@ impl TypedSQLValue for TypedValue {
         match self {
             TypedValue::Ref(x) => ((*x).into(), 0),
             TypedValue::Boolean(x) => ((if *x { 1 } else { 0 }).into(), 1),
-            TypedValue::Instant(x) => (x.to_micros().into(), 4),
+            TypedValue::Instant(x) => (edn::instant_micros(*x).into(), 4),
             // SQLite distinguishes integral from decimal types, allowing long and double to share a tag.
             TypedValue::Long(x) => ((*x).into(), 5),
             TypedValue::Double(x) => (x.into_inner().into(), 5),
@@ -834,7 +837,7 @@ impl TypedSQLValue for TypedValue {
         match self {
             TypedValue::Ref(x) => (SqlValue::Integer(*x), 0),
             TypedValue::Boolean(x) => (SqlValue::Integer(i64::from(*x)), 1),
-            TypedValue::Instant(x) => (SqlValue::Integer(x.to_micros()), 4),
+            TypedValue::Instant(x) => (SqlValue::Integer(edn::instant_micros(*x)), 4),
             TypedValue::Long(x) => (SqlValue::Integer(*x), 5),
             TypedValue::Double(x) => (SqlValue::Real(x.into_inner()), 5),
             TypedValue::String(ref x) => (SqlValue::Text(x.as_str().to_string()), 10),

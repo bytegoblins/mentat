@@ -8,7 +8,6 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-extern crate chrono;
 extern crate edn;
 extern crate num;
 extern crate ordered_float;
@@ -22,7 +21,7 @@ use num::bigint::ToBigInt;
 use num::traits::{One, Zero};
 use ordered_float::OrderedFloat;
 
-use chrono::{TimeZone, Utc};
+use edn::Timestamp;
 use edn::{
     parse, symbols,
     types::{Span, SpannedValue, Value, ValueAndSpan},
@@ -353,7 +352,22 @@ fn test_inst() {
     assert!(parse::value("#inst \"2016-01-01T11:00:00.000\"").is_err()); // No timezone.
     assert!(parse::value("#inst \"2016-01-01T11:00:00.000z\"").is_err()); // Lowercase timezone.
 
-    let expected = Utc.timestamp_opt(1493410985, 187000000).unwrap();
+    // chrono kept 9 fractional digits and ignored the rest; so do we.
+    assert_eq!(
+        parse::value("#inst \"2017-04-28T20:23:05.1870000009Z\"")
+            .expect("parse success")
+            .without_spans(),
+        Value::Instant(Timestamp::new(1493410985, 187000000).unwrap())
+    );
+    // A leap second reads as the last second of the minute.
+    assert_eq!(
+        parse::value("#inst \"2016-12-31T23:59:60Z\"")
+            .expect("parse success")
+            .without_spans(),
+        Value::Instant(Timestamp::new(1483228799, 0).unwrap())
+    );
+
+    let expected = Timestamp::new(1493410985, 187000000).unwrap();
     let s = "#inst \"2017-04-28T20:23:05.187Z\"";
     let actual = parse::value(s).expect("parse success").into();
     let value = self::Value::Instant(expected);
@@ -605,15 +619,15 @@ fn test_value() {
     );
     assert_eq!(
         value("#instmillis 1493410985187").unwrap(),
-        Instant(Utc.timestamp_opt(1493410985, 187000000).unwrap())
+        Instant(Timestamp::new(1493410985, 187000000).unwrap())
     );
     assert_eq!(
         value("#instmicros 1493410985187123").unwrap(),
-        Instant(Utc.timestamp_opt(1493410985, 187123000).unwrap())
+        Instant(Timestamp::new(1493410985, 187123000).unwrap())
     );
     assert_eq!(
         value("#inst \"2017-04-28T20:23:05.187Z\"").unwrap(),
-        Instant(Utc.timestamp_opt(1493410985, 187000000).unwrap())
+        Instant(Timestamp::new(1493410985, 187000000).unwrap())
     );
     assert_eq!(
         value("#bytes 010203050403022a").unwrap(),

@@ -87,8 +87,8 @@ pub fn report_json(report: &TxReport) -> Json {
         .collect();
     json!({
         "tx_id": report.tx_id,
-        "tx_instant": report.tx_instant.to_rfc3339(),
-        "tx_instant_micros": report.tx_instant.timestamp_micros(),
+        "tx_instant": edn::format_instant(report.tx_instant),
+        "tx_instant_micros": edn::instant_micros(report.tx_instant),
         "tempids": tempids,
         "datoms_asserted": report.datoms_asserted,
         "datoms_retracted": report.datoms_retracted,
@@ -119,7 +119,7 @@ fn typed_json(tv: &TypedValue) -> Json {
         Double(d) => json!(d.into_inner()),
         String(s) => json!(s.as_str()),
         Keyword(k) => json!(k.to_string()),
-        Instant(t) => json!(t.to_rfc3339()),
+        Instant(t) => json!(edn::format_instant(*t)),
         Uuid(u) => json!(u.to_string()),
         Bytes(b) => json!(b
             .iter()

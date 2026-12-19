@@ -468,7 +468,6 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
- "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
 ]
@@ -1410,10 +1409,12 @@ checksum = "c5e77cbfb9fff4798e283c2d69dff39fc2c45e7da017e5ce95b654e46ea41236"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1668,7 +1669,6 @@ dependencies = [
 name = "mentat_core"
 version = "1.22.0"
 dependencies = [
- "chrono",
  "mentat_core_traits",
  "mentat_edn",
  "ordered-float",
@@ -1680,9 +1680,9 @@ name = "mentat_core_traits"
 version = "1.22.0"
 dependencies = [
  "bytes",
- "chrono",
  "enumset",
  "indexmap",
+ "jiff",
  "mentat_edn",
  "ordered-float",
  "serde",
@@ -1728,9 +1728,9 @@ name = "mentat_edn"
 version = "1.22.0"
 dependencies = [
  "bytes",
- "chrono",
  "hex",
  "itertools 0.15.0",
+ "jiff",
  "num",
  "ordered-float",
  "peg",
@@ -1939,6 +1939,7 @@ dependencies = [
 name = "mentat_wasm"
 version = "1.22.0"
 dependencies = [
+ "jiff",
  "mentat_core",
  "mentat_core_traits",
  "mentat_edn",
@@ -1955,7 +1956,7 @@ name = "mentatdb"
 version = "1.22.0"
 dependencies = [
  "assert_approx_eq",
- "chrono",
+ "jiff",
  "log",
  "mentat_core",
  "mentat_core_traits",

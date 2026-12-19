@@ -125,10 +125,7 @@ fn replay_reproduces_ids_and_times() {
         assert_eq!(again["tx_instant"], r["tx_instant"]);
         assert_eq!(again["tempids"], r["tempids"]);
     }
-    assert_eq!(
-        reports[3]["tx_instant"],
-        json!("2001-02-03T04:05:06.789+00:00")
-    );
+    assert_eq!(reports[3]["tx_instant"], json!("2001-02-03T04:05:06.789Z"));
     // Everything matches but the bootstrap transaction's instant, which is
     // when each store was created.
     let everything = "[:find ?e ?a ?v ?tx :where [?e ?a ?v ?tx] :order ?e ?a ?tx]";
