@@ -14,8 +14,6 @@ extern crate mentat_core;
 extern crate mentat_query_algebrizer;
 extern crate query_algebrizer_traits;
 
-mod utils;
-
 use core_traits::{Attribute, TypedValue, ValueType, ValueTypeSet};
 
 use mentat_core::{Schema, Timestamp};

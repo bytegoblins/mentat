@@ -88,9 +88,15 @@ fn move_a_unique_value_in_one_transaction() {
                 .transact(r#"[{:db/id "p" :mv/n "P"} {:db/id "q" :mv/n "Q"}]"#)
                 .unwrap();
             let (p, q) = (r.tempids["p"], r.tempids["q"]);
-            conflict(
-                &mut s,
-                &format!(r#"[[:db/add {p} {a} "z"] [:db/add {q} {a} "z"]]"#),
+            let tx = format!(r#"[[:db/add {p} {a} "z"] [:db/add {q} {a} "z"]]"#);
+            let e = s.transact(&tx).expect_err(&tx).to_string();
+            // The lower entid is reported as asserting it, the other as holding it.
+            let (lo, hi) = (p.min(q), p.max(q));
+            assert!(
+                e.contains(&format!(
+                    "already exists on entity {hi} but is being asserted for entity {lo}"
+                )),
+                "{tx}: {e}"
             );
             assert!(holders(&s, &a, "z").is_empty(), "{a}");
         }

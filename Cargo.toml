@@ -128,6 +128,15 @@ manual_strip = "allow"
 unnecessary_map_or = "allow"
 useless_format = "allow"
 
+# Debug builds keep file:line backtraces for workspace code and no DWARF for
+# dependencies: full debuginfo made each test binary ~44 MB and target/debug
+# ~80 GB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"

@@ -1,6 +1,6 @@
 //! SQLite-backend-specific scripting behaviors that are NOT part of the shared
 //! Datomic-model suite (`mentat_script::model_tests`, run in
-//! `tests/script_model.rs`): Mentat's honest refusal to run arbitrary Datalog
+//! `script_model.rs`): Mentat's honest refusal to run arbitrary Datalog
 //! against a historical basis (it has no as-of query rewrite), and the instant
 //! OUTPUT path through the as-of `datoms` reconstruction. The portable model
 //! behaviors live in the shared suite so both backends prove them once.

@@ -6,7 +6,7 @@
 //! This proves the shared layer (arg parsing, db-value shape, prim dispatch,
 //! tx-report/with wrapping, as-of/since, inst/uuid builders) without any DB
 //! toolchain. The same behaviors are re-proven against the real SQLite
-//! backend in its own crate (`crates/sqlite/mentat/tests/script_model.rs`).
+//! backend in its own crate (`crates/sqlite/mentat/tests/it/script_model.rs`).
 //!
 //! The fake is a toy triple store, not a Datalog engine. It understands only
 //! the handful of query shapes these model tests use; that is enough to

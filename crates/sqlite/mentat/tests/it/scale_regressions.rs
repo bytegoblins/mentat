@@ -428,7 +428,7 @@ fn test_reverse_pull_uses_the_vaet_index() {
         .join("\n");
     assert!(plan.contains("idx_datoms_vaet (v=? AND a=?)"), "{plan}");
     // The puller's SQL is this one: pin the predicate it relies on.
-    let src = include_str!("../../query-pull/src/lib.rs");
+    let src = include_str!("../../../query-pull/src/lib.rs");
     assert!(
         src.contains("index_vaet IS DISTINCT FROM 0"),
         "Puller::referrers must keep the predicate that matches idx_datoms_vaet"

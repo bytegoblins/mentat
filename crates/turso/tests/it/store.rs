@@ -169,3 +169,72 @@ fn as_of() {
     assert_ne!(now, then);
     assert_eq!(format!("{then:?}"), "Scalar(Some(Scalar(Long(36))))");
 }
+
+/// Explain mode, and the partial-index terms on Turso: a constant on an
+/// indexed attribute seeks `idx_datoms_avet`, a constant ref `idx_datoms_vaet`,
+/// and the terms drop no rows, including for `:p/age`, indexed by schema
+/// alteration after its datoms were written.
+#[test]
+fn explain_and_partial_index_terms() {
+    use mentat_transaction::query::QueryExplanation;
+
+    let mut store = TursoStore::open_in_memory().unwrap();
+    for tx in TXS {
+        store.transact(tx).unwrap();
+    }
+    let plan = |q: &str| match store.q_explain(q, None, None, true).unwrap() {
+        QueryExplanation::ExecutionPlan {
+            query,
+            steps,
+            analysis,
+        } => {
+            let a = analysis.expect("analyze was asked for");
+            assert!(a.stats.counters.iter().any(|(k, _)| *k == "rows_read"));
+            let plan: Vec<String> = steps.into_iter().map(|s| s.detail).collect();
+            (query.sql, plan.join("; "), a.stats.rows)
+        }
+        _ => panic!("expected SQL for {q}"),
+    };
+
+    let (sql, p, rows) = plan(r#"[:find ?e :where [?e :p/name "Ada"]]"#);
+    assert!(sql.contains("index_avet IS NOT 0"), "{sql}");
+    assert!(p.contains("idx_datoms_avet"), "{p}");
+    assert_eq!(rows, 1);
+
+    let (sql, p, rows) = plan("[:find ?n :where [?e :p/age 37] [?e :p/name ?n]]");
+    assert!(sql.contains("index_avet IS NOT 0"), "{sql}");
+    assert!(p.contains("idx_datoms_avet"), "{p}");
+    assert_eq!(rows, 1, "altered to indexed after its datoms were written");
+    assert_eq!(
+        format!(
+            "{:?}",
+            store
+                .q_once("[:find ?n . :where [?e :p/age 37] [?e :p/name ?n]]", None)
+                .unwrap()
+                .results
+        ),
+        r#"Scalar(Some(Scalar(String("Ada"))))"#
+    );
+
+    let ada = match store
+        .q_once(r#"[:find ?e . :where [?e :p/name "Ada"]]"#, None)
+        .unwrap()
+        .results
+    {
+        mentat_query_projector::QueryResults::Scalar(Some(b)) => b.into_entid().unwrap(),
+        r => panic!("{r:?}"),
+    };
+    let q = format!("[:find ?n :where [?x :p/friend {ada}] [?x :p/name ?n]]");
+    let (sql, p, rows) = plan(&q);
+    assert!(sql.contains("index_vaet IS NOT 0"), "{sql}");
+    assert!(p.contains("idx_datoms_vaet"), "{p}");
+    assert_eq!(rows, 2, "Cy and Di (Bo was retracted)");
+    // The same question as a join, which gets no term, has the same answer.
+    let joined = r#"[:find ?n :where [?a :p/name "Ada"] [?x :p/friend ?a] [?x :p/name ?n]]"#;
+    let (sql, _, _) = plan(joined);
+    assert!(!sql.contains("index_vaet"), "{sql}");
+    assert_eq!(
+        store.q_once(&q, None).unwrap().results,
+        store.q_once(joined, None).unwrap().results
+    );
+}

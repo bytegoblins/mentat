@@ -8,9 +8,6 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#[macro_use]
-extern crate mentat;
-
 // TODO: when we switch to `failure`, make this more humane.
 //use query_algebrizer_traits; // For errors;
 
@@ -2146,7 +2143,7 @@ fn test_rule_values_and_shared_variables() {
     );
 }
 
-// Recursive rules compile to WITH RECURSIVE (more in tests/recursive_rules.rs).
+// Recursive rules compile to WITH RECURSIVE (more in recursive_rules.rs).
 // Here the attribute doesn't exist, so the answer is empty, not an error.
 #[test]
 fn test_recursive_rule_on_unknown_attribute() {

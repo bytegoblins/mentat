@@ -169,7 +169,11 @@ fn a_writer_in_another_process() {
 
     let mut a = Store::open(&path).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["a_writer_in_another_process", "--exact", "--nocapture"])
+        .args([
+            "stale_store::a_writer_in_another_process",
+            "--exact",
+            "--nocapture",
+        ])
         .env("MENTAT_STALE_CHILD", &path)
         .output()
         .unwrap();

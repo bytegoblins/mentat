@@ -5,12 +5,12 @@ directory under `crates/sqlite/` (`../fixtures/...`).
 
 | File | What it is | Used by |
 |---|---|---|
-| `cities.schema` | The Seattle communities schema: 30 idents (`:community/*`, `:neighborhood/*`, `:district/*`, `:region/*`), two fulltext attributes. EDN transaction. | `mentat/tests/pull.rs`, `mentat/src/store.rs` tests, `seattle.script` |
+| `cities.schema` | The Seattle communities schema: 30 idents (`:community/*`, `:neighborhood/*`, `:district/*`, `:region/*`), two fulltext attributes. EDN transaction. | `mentat/tests/it/pull.rs`, `mentat/src/store.rs` tests, `seattle.script` |
 | `all_seattle.edn` | Data for `cities.schema`: about 2000 entity maps, with Datomic-style string tempids (`"a17592186045438"`). EDN transaction. | the same |
 | `seattle.script` | A `mentat_cli` script: imports the two files above, runs fulltext, join, cache and ordered queries. Run it from `crates/sqlite/`: `mentat_cli -d /tmp/s.db -f fixtures/seattle.script`. | `cli/tests/batch.rs` (`test_seattle_script_fixture`) |
 | `v1encrypted.db` | A store encrypted with SQLCipher, key `key`. | `db/src/db.rs` `test_sqlcipher_*` (only with `--features sqlcipher`) |
-| `v1empty.db` | An empty store from 2018 (Mozilla Mentat, `PRAGMA user_version = 1`): bootstrap schema only. | `mentat/tests/scale_regressions.rs` |
-| `v1toodle_empty.db` | The same, with the Toodle sample app's schema (`:label/*`, `:item/*`) and no data. | `mentat/tests/scale_regressions.rs` |
+| `v1empty.db` | An empty store from 2018 (Mozilla Mentat, `PRAGMA user_version = 1`): bootstrap schema only. | `mentat/tests/it/scale_regressions.rs` |
+| `v1toodle_empty.db` | The same, with the Toodle sample app's schema (`:label/*`, `:item/*`) and no data. | `mentat/tests/it/scale_regressions.rs` |
 | `old/` | Older pre-release stores, kept for reference only (see `old/README.md`). | nothing |
 
 ## Why the `.db` files are "version 1"

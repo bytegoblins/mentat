@@ -17,7 +17,7 @@
 //! conversion, `Binding→Value` for Mentat) and calls [`install`]. The
 //! Datomic-model test suite (`tests/model.rs`) runs against a fake in-memory
 //! backend here, and against the real backend in its own crate
-//! (`crates/sqlite/mentat/tests/script_model.rs`).
+//! (`crates/sqlite/mentat/tests/it/script_model.rs`).
 
 // TODO: 143 unwrap/expect/panic sites outside tests; remove as they are fixed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

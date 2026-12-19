@@ -3,7 +3,7 @@
 Status: plan, 2026-12-11. Implements TODO.md §3.8a (decision: mentat plans
 its own queries and emits Turso bytecode; the SQL path stays alongside it,
 chosen per query, until the planner is good enough). Spike results:
-`crates/turso/src/vdbe.rs`, `crates/turso/tests/vdbe.rs`.
+`crates/turso/src/vdbe.rs`, `crates/turso/tests/it/vdbe.rs`.
 
 ## 1. Goals and non-goals
 

@@ -23,7 +23,7 @@ cells) overflowed the stack: ~6,000 links on a 2 MB stack in a debug build,
 Stack use during a collection is now bounded by the nesting inside a single
 box's data, not by the length of the object graph.
 
-## Tests (`gc/tests/deep_chains.rs`, new)
+## Tests (`gc/tests/it/deep_chains.rs`, new)
 
 Collect with a 1,000,000-link live chain, collect a dead one, a 500,000-link
 chain through `GcCell`s, and a cycle is still freed; all on a 256 KB stack.

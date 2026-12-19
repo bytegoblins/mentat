@@ -14,7 +14,7 @@ and the SQLite extension.
 See [Transaction functions](./datomic-compat.md#transaction-functions) for
 the sandbox and limits.
 
-This page is tested: `crates/sqlite/mentat/tests/ordered_list_doc.rs` runs
+This page is tested: `crates/sqlite/mentat/tests/it/ordered_list_doc.rs` runs
 each `edn` block below, in order, on the embedded engine, and checks the
 results shown after the queries and the failing transaction.
 

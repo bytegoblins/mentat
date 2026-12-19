@@ -9,7 +9,7 @@
 // specific language governing permissions and limitations under the License.
 
 //! Turso's built-in FTS index under the query shapes mentat will generate.
-//! `cargo test -p mentat_turso --features fts --test fts -- --nocapture`
+//! `cargo test -p mentat_turso --features fts --test it fts:: -- --nocapture`
 
 #![cfg(feature = "fts")]
 // The report is the point of these tests.

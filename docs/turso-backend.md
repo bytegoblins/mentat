@@ -6,7 +6,7 @@ Turso studied at `tursodatabase/turso@6f2c88f` (2026-12-10); crates pinned at
 
 ## 1. What the spike established
 
-`crates/turso/tests/spike.rs` (run with `--nocapture` for the report):
+`crates/turso/tests/it/spike.rs` (run with `--nocapture` for the report):
 
 | Question | Answer |
 |---|---|
@@ -18,7 +18,7 @@ Turso studied at `tursodatabase/turso@6f2c88f` (2026-12-10); crates pinned at
 | Planner | Uses mentat's EAVT/AEVT indexes and the partial `idx_auto_avet_{a}` (`WHERE a = <const>`), including as the seed of joins and `NOT EXISTS` probes. |
 | Hand-written SQL samples | All run with correct results: backtick identifiers, self-joins, correlated `NOT EXISTS`, `UNION` subqueries, `VALUES` inputs, nested aggregates with the `IS NOT NULL` wrapper, `count(DISTINCT(x))`, bare column with `max` (`(the ?x)`), `substr` string match, `LIMIT -1 OFFSET`, `WITH RECURSIVE`. |
 | Materialized views | Join, `NOT EXISTS`, scalar aggregate and grouped `count(DISTINCT)` views over `datoms` are created and stay correct after insert + delete. |
-| Opening an existing rusqlite store | **Fails**: the FTS4 virtual table in its schema cannot be loaded. Migration is export/import, not open-in-place. |
+| Opening an existing rusqlite store | **Fails**: the FTS4 virtual table in its schema cannot be loaded. Not needed: existing stores are not carried over (§7). |
 
 ## 2. Turso's execution and IO model (what is really non-blocking)
 
@@ -115,7 +115,7 @@ ConjoiningClauses ──► planner IR ──┬──► SQL text ──► Tur
   query as its SQL text. Raw programs embed the schema cookie; when it is
   stale, Turso re-prepares the statement by parsing that SQL, so the query
   still returns correct rows from the SQL path (tested in
-  `crates/turso/tests/vdbe.rs`). Mentat caches programs by schema
+  `crates/turso/tests/it/vdbe.rs`). Mentat caches programs by schema
   generation and recompiles on a change only to stay on bytecode.
 - Building programs needs turso_core's `bench` feature (it only makes
   `vdbe::*`, including `ProgramBuilderOpts` and `NullMatchingMask`, public).
@@ -126,7 +126,7 @@ ConjoiningClauses ──► planner IR ──┬──► SQL text ──► Tur
 ## 4. Schema changes for Turso
 
 1. **Fulltext** (decided: Turso's built-in index only; see `TODO.md` §3.6
-   and `crates/turso/tests/fts.rs`). Replace FTS4 + view + `INSTEAD OF` triggers with a plain
+   and `crates/turso/tests/it/fts.rs`). Replace FTS4 + view + `INSTEAD OF` triggers with a plain
    `fulltext_values (rowid INTEGER PRIMARY KEY, text TEXT NOT NULL UNIQUE,
    searchid INT)`, upserted with `INSERT … ON CONFLICT(text) DO UPDATE`, and
    `CREATE INDEX fulltext_idx ON fulltext_values USING fts (text)`
@@ -176,7 +176,8 @@ transaction as its sources. Constraints that shape mentat's design
 
 ## 7. Migration
 
-Turso cannot open existing mentat stores (FTS4). Provide
-`mentat-cli export` (log replay: `timelined_transactions` in tx order) and an
-importer into a fresh Turso store; the removed DuckDB store's importer
-(`crates/duckdb/store/src/import.rs`, in git at fdf22983) is a template.
+Turso cannot open existing mentat stores (FTS4). None is planned (decided
+2026-12-19): existing rusqlite stores are not carried over to Turso, so there
+is no exporter or importer. If one is ever wanted, the removed DuckDB store's
+importer (`crates/duckdb/store/src/import.rs`, in git at fdf22983) replayed
+`timelined_transactions` in tx order and is a template.
