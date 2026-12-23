@@ -4,7 +4,7 @@ members = [
   "crates/edn",
   "crates/core-traits",
   "crates/core",
-  # The typed-relation Datalog (research_notes/minimal-datalog-on-turso.md).
+  # The typed-relation Datalog (docs/research_notes/minimal-datalog-on-turso.md).
   "crates/datalog",
   "crates/mino",
   "crates/mino/vendor/gc",

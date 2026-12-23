@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Logic programming tour</title>
+<meta name="claude:search" content="An interactive guide to logic programming and constraint solving, with deep dives. Covers Datalog evaluation and why it avoids catastrophic backtracking; how Mozilla Mentat, Datomic, Soufflé, DDlog and Feldera (DBSP) are designed; and how Prolog, answer set programming (clingo) and SMT (Z3) work inside. Railway-map demos, a comparison table, real projects and reading. Also: Datalog tutorial, database internals, semi-naive evaluation, incremental view maintenance.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1a0a10);--ink:light-dark(#260811,#f8e9e6);--soft:light-dark(#6b4a53,#c9a5a8);--rule:light-dark(#e3cfd1,#4b2430);--field:light-dark(#fbe3dc,#2c121b);--mar:#6d0f2b;--hot:light-dark(#c9330d,#ff8a66);--link:light-dark(#8a1236,#ffb09a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Barlow,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(32px,5vw,72px) max(5vw,16px)}.in{max-width:1180px;margin:auto}
+.mar{background:var(--mar);color:#fff}.field{background:var(--field)}
+h1,h2,h3{font-family:"Barlow Semi Condensed",Barlow,sans-serif;line-height:1.08;margin:0 0 .5em;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(32px,4vw,44px)}h3{font-size:25px}
+p{margin:0 0 1em;max-width:66ch}a{color:var(--link);text-underline-offset:3px}.mar a{color:#ffd0c2}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);align-items:start}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:44px clamp(24px,4vw,56px)}
+.grid>article,.fam{border-top:3px solid var(--mar);padding-top:16px}
+:root[data-theme=dark] .fam,:root[data-theme=dark] .grid>article{border-color:#b8385c}
+.fam{margin-top:52px}
+pre{position:relative;margin:0 0 1em;padding:16px;background:light-dark(#2b0b15,#0f0509);color:#ffe9e2;font:14px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;border-radius:4px}pre,code{font-variant-ligatures:none}
+.field pre{background:#2b0b15}
+code{font:.9em "JetBrains Mono",ui-monospace,monospace}
+button{font:600 16px Barlow,sans-serif;min-height:44px;padding:0 16px;border:2px solid currentColor;border-radius:4px;background:none;color:inherit;cursor:pointer}
+button.on,button.go{background:#ffd9ce;color:#4d0719;border-color:#ffd9ce}
+.demo button.on,.demo button.go{background:var(--mar);color:#fff;border-color:var(--mar)}
+button:disabled{opacity:.45;cursor:default}:focus-visible{outline:3px solid #ff8a66;outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 14px}
+.demo{background:var(--field);padding:20px;border-radius:4px}.demo p:last-child{margin:0}
+nav{padding:0 max(5vw,16px);background:var(--bg);border-bottom:1px solid var(--rule)}@media(min-width:900px){nav{position:sticky;top:0;z-index:2}}
+nav div{display:flex;gap:22px;overflow-x:auto;max-width:1180px;margin:auto}nav a{flex:none;padding:12px 0;font-weight:600;text-decoration:none}
+svg{display:block;width:100%;height:auto}.st,.tr{cursor:pointer}
+#map text{font:600 18px "Barlow Semi Condensed",sans-serif;fill:#fff}
+#rounds{list-style:none;margin:0;padding:0}#rounds li{padding:7px 0;border-top:1px solid #ffffff40}#rounds b{color:#ffb8a3}
+.say{min-height:3.2em}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;margin-bottom:12px}.bar i{grid-column:1/-1;height:14px;background:var(--mar)}:root[data-theme=dark] .bar i{background:#b8385c}.bar.bad i,:root[data-theme=dark] .bar.bad i{background:var(--hot)}
+.note{color:var(--soft);font-size:15px}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:11px 16px 11px 0;border-top:1px solid var(--rule)}th{font-weight:600}
+.facts{padding:0;margin:0;list-style:none}.facts li{padding:12px 0;border-top:1px solid var(--rule)}
+.facts p{margin:2px 0 0}@media(min-width:821px){.cols{display:grid;grid-template-columns:1fr 1fr;column-gap:56px}.mar .two{align-items:center}}
+label.ck{display:flex;gap:12px;align-items:flex-start;min-height:44px;padding:8px 0;cursor:pointer}input[type=checkbox]{width:22px;height:22px;flex:none;accent-color:var(--hot);margin:2px 0}
+input[type=range]{width:100%;height:44px;accent-color:var(--hot)}
+.big{font:700 38px/1.1 "Barlow Semi Condensed",sans-serif;margin:0 0 8px}
+.trains{display:grid;gap:6px;margin-bottom:14px}.trains div{display:grid;grid-template-columns:84px 1fr;align-items:center}.trains i{height:28px;position:relative;background:light-dark(#fff,#00000040)}.trains b{position:absolute;inset-block:0;color:#fff;font:600 14px/28px Barlow,sans-serif;padding-left:8px;overflow:hidden;white-space:nowrap}
+.tl{position:relative;height:104px;background:light-dark(#fff,#00000040);margin-bottom:6px}.tl b{position:absolute;height:38px;color:#fff;font:600 14px/38px Barlow,sans-serif;padding-left:8px;white-space:nowrap}
+.ax{display:flex;justify-content:space-between;font-size:14px;color:var(--soft);margin-bottom:12px}
+.picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:14px}.picks div{padding:10px 12px;border:2px solid var(--rule)}.picks .y{background:var(--mar);color:#fff;border-color:var(--mar)}
+ol.tr8{padding-left:1.4em;margin:0 0 1em}ol.tr8 li{padding:3px 0}.dead{color:var(--hot);font-weight:600}
+@media(max-width:820px){.two,.grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-top:1px solid var(--rule)}.stack td{border:0;padding:3px 0}.stack td:first-child{font-weight:600}}
+.field .demo{background:light-dark(#fff,#1a0a10)}figure{margin:0;max-width:460px}figcaption{color:var(--soft);font-size:15px;margin-top:10px}
+.dia line{stroke:var(--soft);stroke-width:2.5}.dia rect{stroke:var(--soft);stroke-width:2;fill:var(--field)}.dia rect.m{fill:var(--mar);stroke:var(--mar)}.dia text{font:600 17px "Barlow Semi Condensed",sans-serif;fill:var(--ink)}.dia .s,.dia .l{font:500 15px Barlow,sans-serif}.dia .l{fill:var(--soft)}.dia text.m{fill:#fff}
+#lad text{font:600 16px "Barlow Semi Condensed",sans-serif}.fam h3{margin-top:0}.fam>h3{font-size:32px;margin-bottom:.6em}.fam>h3:not(:first-child){font-size:25px;margin:44px 0 .5em}.fam .grid h3,.fam .two h3{font-size:22px}.fam .grid *+h3{margin-top:28px}.fam>.grid{margin-top:32px}
+.mono td{font:14px/1.5 "JetBrains Mono",ui-monospace,monospace;font-variant-ligatures:none}.gone td{color:var(--hot);text-decoration:line-through}
+code,pre{font-variant-ligatures:none}.kv th{width:128px}.kv code{overflow-wrap:anywhere}s{opacity:.55}.demo pre{background:#2b0b15}
+@media(max-width:900px){.wide thead{display:none}.wide tr{display:grid;padding:14px 0;border-top:1px solid var(--rule)}.wide th,.wide td{border:0;padding:3px 0}.wide td{display:grid;grid-template-columns:104px 1fr}.wide td::before{content:attr(data-l);color:var(--soft)}}
+@media(max-width:600px){.kv tr{display:grid;padding:8px 0;border-top:1px solid var(--rule)}.kv th,.kv td{border:0;padding:2px 0;width:auto}}
+</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><marker id="da" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z" fill="context-stroke"/></marker></defs></svg>
+
+<header class="band mar"><div class="in two">
+<div>
+<h1>Say what is true, and let the computer work out the rest</h1>
+<p>In logic programming and constraint solving you describe facts, rules and limits. The system finds the consequences or the solution. This tour starts with one small railway, then looks inside the systems that put these ideas to work.</p>
+<pre>reach(X) :- start(X).
+reach(Y) :- reach(X), track(X, Y).</pre>
+<p>That is a whole Datalog program: you can reach the start, and you can reach Y if you can reach X and a track runs from X to Y.</p>
+<p>Step through it on the map. Tap a station to start there. Tap a track to close or reopen it.</p>
+</div>
+<div>
+<svg id="map" viewBox="0 0 420 372" role="img" aria-label="Railway map with one-way tracks between eight stations"></svg>
+<div class="row"><button class="go" id="next">Next round</button><button id="reset">Start again</button></div>
+<p class="say" id="say" aria-live="polite"></p>
+<ul id="rounds"></ul>
+</div></div></header>
+
+<nav aria-label="Sections"><div class="scroll"><a href="#datalog">Datalog</a><a href="#backtracking">Backtracking</a><a href="#engines">Datalog engines</a><a href="#family">The wider family</a><a href="#solvers">Inside the solvers</a><a href="#choose">Which to use</a><a href="#world">In the real world</a><a href="#start">Where to start</a></div></nav>
+
+<main>
+<section class="band" id="datalog"><div class="in">
+<h2>Datalog: what follows from the facts?</h2>
+<p>Datalog keeps applying rules until nothing new appears. With a fixed set of facts and no arithmetic, it always finishes, and there is exactly one answer. That makes it a natural language for databases, and for anything where facts chain together.</p>
+<div class="grid">
+<article><h3>How to read a rule</h3>
+<pre>commuter(P) :- lives(P, birch), works(P, fern).</pre>
+<table><tr><th><code>:-</code></th><td>“if”. The left side is true if the right side is.</td></tr><tr><th><code>,</code></th><td>“and”.</td></tr><tr><th><code>P</code></th><td>A capital letter is a variable. Using it twice means “the same value”, which is a database join.</td></tr><tr><th><code>birch</code></th><td>A lower-case word is a fixed value.</td></tr></table>
+<p style="margin-top:14px">Two rules with the same left side mean “or”.</p></article>
+
+<article><h3>Only look at what is new</h3>
+<p>In each round, only the stations found in the last round can lead anywhere new. Working from those alone is called <b>semi-naive evaluation</b>, and most engines use it.</p>
+<p>We timed two ways of writing it in SQL, finding every connection along a 600-stop line:</p>
+<div class="bar"><span>Start from new rows only</span><b>0.95 s</b><i style="width:2.5%"></i></div>
+<div class="bar bad"><span>One query that rescans everything known</span><b>38.4 s</b><i style="width:100%"></i></div>
+<p class="note">The gap comes from having many rounds. In a test with only 8 rounds, the two forms tied.</p></article>
+
+<article><h3>Keep the best, drop the rest</h3>
+<p>For the shortest route, a station reached at cost 9 should be replaced when a route of cost 7 turns up. A rule can say that only the smallest value survives:</p>
+<pre>dist(ash, 0).
+dist(Y, min(D + W)) :- dist(X, D), track(X, Y, W).</pre>
+<p>On a map with loops, plain SQL recursion can’t replace the old value, so it keeps finding longer routes for ever. On 100,000 nodes and 300,000 links, our loop took 1.8 s. The SQL version hadn’t finished after 15 s.</p>
+<p class="note">The way to write <code>min</code> varies between systems.</p></article>
+
+<article><h3>Ask what is missing</h3>
+<pre>cut_off(X) :- station(X), not reach(X).</pre>
+<p>“Not” is only safe once <code>reach</code> is complete, so engines finish it first. Each such step is a <b>stratum</b>. A rule that depends on its own opposite, such as “I’m true if I’m not true”, is refused.</p></article>
+
+<article><h3>Remove duplicates early</h3>
+<p>Datalog results are sets, so an engine can drop repeats after every rule. We asked a Pokédex for pairs of Pokémon that learn Flamethrower and share an egg group. A Pokémon can learn it in many game versions, and each repeat multiplied the work.</p>
+<div class="bar bad"><span>One big query</span><b>1,326 ms</b><i style="width:100%"></i></div>
+<div class="bar"><span>Split into rules, no repeats between them</span><b>10.7 ms</b><i style="width:1%"></i></div>
+<p class="note">Same data and tables: 665,810 learnset rows, on Turso. One dataset, so treat it as an example, not a benchmark.</p></article>
+
+<article><h3>Keep answers up to date</h3>
+<p>Recomputing everything after each change is wasteful. Instead, count how many ways each answer can be derived. It disappears only when the count reaches zero.</p>
+<div class="demo"><p>Pikachu learns Growl in <b id="vers"></b>.</p><div class="row"><button id="add">Add a version</button><button id="rem">Remove one</button></div><p class="big" id="cnt"></p><p id="vis" aria-live="polite"></p></div>
+<p class="note" style="margin-top:12px">Counting breaks down in loops, where facts can keep each other alive. Recursive rules need other methods for deletes.</p></article>
+</div>
+
+<h3 style="margin-top:56px">What each project adds</h3>
+<ul class="facts cols">
+<li><b><a href="https://souffle-lang.github.io/">Soufflé</a></b><p>Compiles Datalog to parallel C++, and picks the fewest indexes that cover all your rules. Built for analysing large programs. <a href="#souffle">How it works</a></p></li>
+<li><b><a href="https://github.com/vmware-archive/differential-datalog">Differential Datalog</a></b><p>Takes changes in and gives changes out, doing work only for what changed. It keeps everything in memory, and was archived in July 2026. <a href="#incremental">How it works</a></p></li>
+<li><b><a href="https://arxiv.org/abs/2203.16684">DBSP</a></b><p>The mathematics for turning a query into one that updates itself, including <a href="#incremental">recursive ones</a>. It powers <a href="https://docs.feldera.com/sql/recursion/">Feldera</a>.</p></li>
+<li><b><a href="https://docs.cozodb.org/en/latest/queries.html">Cozo</a></b><p>An embedded database queried in Datalog, with built-in graph algorithms, and history you switch on per table.</p></li>
+<li><b><a href="https://www.philipzucker.com/tiny-sqlite-datalog/">Tiny SQLite Datalog</a></b><p>Philip Zucker shows how little code it takes: a table is a relation, and SQLite’s row ids mark what is new.</p></li>
+<li><b><a href="https://github.com/evgskv/logica">Logica</a></b><p>Compiles logic rules to SQL for DuckDB, BigQuery, PostgreSQL and SQLite.</p></li>
+</ul>
+</div></section>
+
+<section class="band field" id="backtracking"><div class="in">
+<h2>Why Datalog doesn’t get lost in backtracking</h2>
+<div class="two"><div>
+<p>Take a line where every stop splits into two and joins again. Each split doubles the number of routes. Now ask for a station that can’t be reached:</p>
+<pre>reach(X, Y) :- track(X, Y).
+reach(X, Y) :- track(X, Z), reach(Z, Y).
+
+?- reach(s0, nowhere).</pre>
+<p><b>Prolog</b> tries one route at a time. When a route fails, it backs up and tries the next. It doesn’t remember that it already searched onward from <code>s3</code>, so it does the same search again for every route that arrives there. To answer “no”, it must fail along all of them.</p>
+<p><b>Datalog</b> records the fact “s3 is reachable” once. The second route to <code>s3</code> derives a fact it already has, so nothing further happens.</p></div>
+<div class="demo"><svg id="lad" viewBox="0 0 400 124" role="img" aria-label="A line that splits and rejoins, with the number of times Prolog visits each junction"></svg>
+<label for="ln"><b>Splits: <span id="lv"></span></b></label><input type="range" id="ln" min="1" max="40">
+<table><tr><th>Plain Prolog</th><td id="lp"></td></tr><tr><th>Datalog</th><td id="ld"></td></tr></table>
+<p class="note" id="lt" aria-live="polite"></p></div></div>
+<div class="grid" style="margin-top:48px">
+<article><h3>Three properties do the work</h3>
+<p><b>It stores facts, not attempts.</b> There may be a trillion routes to a station, but there is only one fact that says it’s reachable.</p>
+<p><b>It can’t invent values.</b> Plain Datalog has no lists, nested terms or arithmetic. With 1,000 stations, <code>reach(X, Y)</code> can hold at most a million rows, so it must stop.</p>
+<p><b>Order can’t trap it.</b> Rules run until nothing changes. Reordering them can alter the speed, but not the answer or whether it finishes.</p>
+<p>For a fixed program, the work grows at most <a href="https://en.wikipedia.org/wiki/Datalog#Complexity">polynomially</a> with the data.</p></article>
+<article><h3>What you pay for it</h3>
+<p><b>Memory.</b> Every derived fact is kept. Plain Prolog can walk the same map while holding only its current route.</p>
+<p><b>Answers nobody asked for.</b> Working forwards finds everything reachable from everywhere, even if you only asked about Ash. The usual cure is <b>magic sets</b>: rewrite the program so it only derives facts the question needs.</p>
+<pre>need(ash).
+need(Z)     :- need(X), track(X, Z).
+reach(X, Y) :- need(X), track(X, Y).
+reach(X, Y) :- need(X), track(X, Z), reach(Z, Y).</pre>
+<p>This gives Datalog a sense of direction, as Prolog has, while still remembering what it found.</p></article>
+<article><h3>How it can still blow up</h3>
+<p><b>Large joins.</b> Polynomial isn’t the same as fast. A rule with five loosely connected conditions can build a huge intermediate result, even if few rows survive. This is why join order matters so much.</p>
+<p><b>Asking for the routes.</b> If the answer itself includes the path, there really are 2ⁿ answers, and no engine can avoid listing them. Ask for reachability or the shortest distance instead.</p>
+<p><b>Extensions.</b> Add <code>D + 1</code> or list building and new values can appear for ever. The guarantee to stop is gone, unless something such as <code>min</code> brings it back.</p></article>
+<article><h3>What Prolog can do about it</h3>
+<p><b>Tabling</b> adds the same memory to Prolog. One line changes the split-line search from exponential to linear, and makes loops safe too:</p>
+<pre>:- table reach/2.</pre>
+<p>In fact, tabled Prolog and Datalog with magic sets end up doing much the same work, from opposite directions.</p>
+<p>Prolog programmers also put the most selective goal first, use constraints to rule out branches early, and use cuts to discard choices they know are useless.</p></article>
+</div>
+<h3 style="margin-top:52px">The same trouble elsewhere</h3>
+<p>The phrase “catastrophic backtracking” is best known from <a href="https://en.wikipedia.org/wiki/ReDoS">regular expressions</a>. Matching <code>(a+)+$</code> against <code>aaaa…x</code> tries every way of splitting up the a’s, and each extra letter roughly doubles the time. Engines such as RE2 and Rust’s <code>regex</code> track the set of possible positions instead of one attempt at a time. That is Datalog’s trick: remember states, not histories.</p>
+<table class="wide"><thead><tr><th>System</th><th>How it avoids repeating work</th><th>What remains hard</th></tr></thead><tbody>
+<tr><th>Plain Prolog</th><td data-l="Avoids repeats">It doesn’t, unless the programmer steps in</td><td data-l="Still hard">Repeated subproblems, and loops</td></tr>
+<tr><th>Tabled Prolog</th><td data-l="Avoids repeats">Stores the answers to each distinct goal</td><td data-l="Still hard">Memory, and goals with endless answers</td></tr>
+<tr><th>Datalog</th><td data-l="Avoids repeats">Stores each fact once, and joins only new facts</td><td data-l="Still hard">Large joins, and unneeded facts</td></tr>
+<tr><th>ASP and SMT solvers</th><td data-l="Avoids repeats">Backtrack, but learn a new rule from each dead end</td><td data-l="Still hard">The problems themselves can need exponential time</td></tr></tbody></table>
+</div></section>
+
+<section class="band" id="engines"><div class="in">
+<h2>Inside the Datalog engines</h2>
+<p>These systems share a language family and little else. Each one starts from a different question: how do I embed it, how do I keep history, how do I make it fast, how do I keep it up to date?</p>
+
+<article class="fam" id="mentat"><h3>Mentat: Datalog translated to SQLite</h3>
+<div class="two"><div>
+<p>Mozilla wanted flexible storage that could be embedded in a browser or a phone app, where the shape of the data could grow without rewriting every query. Mentat began in July 2016 in ClojureScript, under the name Datomish. The Rust version began that December.</p>
+<p>Its central decision was to <b>not write a query engine</b>. It stores every fact in one SQLite table and turns each Datalog query into one SQL statement.</p>
+<p>The step in the middle has a lovely name, the <b>algebrizer</b>. It looks up each attribute in the schema, works out which types each variable could have, and turns the query into table aliases, joins and conditions. If the types can’t match, it knows the answer is empty without running any SQL.</p>
+</div><figure><svg class="dia" viewBox="0 0 400 478" role="img" aria-label="Mentat pipeline: text, parser, algebrizer with schema, SQL, SQLite, projector, result"><line x1="130" y1="52" x2="130" y2="92" marker-end="url(#da)"/><text class="l" x="142" y="78" text-anchor="start">parsed query</text><line x1="296" y1="122" x2="246" y2="122" marker-end="url(#da)"/><line x1="130" y1="146" x2="130" y2="186" marker-end="url(#da)"/><text class="l" x="142" y="172" text-anchor="start">algebraic query</text><line x1="130" y1="240" x2="130" y2="280" marker-end="url(#da)"/><text class="l" x="142" y="266" text-anchor="start">SQL and parameters</text><line x1="130" y1="334" x2="130" y2="374" marker-end="url(#da)"/><text class="l" x="142" y="360" text-anchor="start">rows</text><line x1="130" y1="428" x2="130" y2="466" marker-end="url(#da)"/><text class="l" x="142" y="456" text-anchor="start">answer</text><rect class="a" x="20" y="4" width="220" height="48" rx="4"/><text class="t a" x="130.0" y="25.0" text-anchor="middle">Parser</text><text class="s a" x="130.0" y="44.0" text-anchor="middle">reads the query text</text><rect class="m" x="20" y="98" width="220" height="48" rx="4"/><text class="t m" x="130.0" y="119.0" text-anchor="middle">Algebrizer</text><text class="s m" x="130.0" y="138.0" text-anchor="middle">types, joins, conditions</text><rect class="a" x="296" y="98" width="100" height="48" rx="4"/><text class="t a" x="346.0" y="128.0" text-anchor="middle">Schema</text><rect class="a" x="20" y="192" width="220" height="48" rx="4"/><text class="t a" x="130.0" y="213.0" text-anchor="middle">SQL writer</text><text class="s a" x="130.0" y="232.0" text-anchor="middle">one statement</text><rect class="m" x="20" y="286" width="220" height="48" rx="4"/><text class="t m" x="130.0" y="307.0" text-anchor="middle">SQLite</text><text class="s m" x="130.0" y="326.0" text-anchor="middle">plans and runs it</text><rect class="a" x="20" y="380" width="220" height="48" rx="4"/><text class="t a" x="130.0" y="401.0" text-anchor="middle">Projector</text><text class="s a" x="130.0" y="420.0" text-anchor="middle">rows to values</text></svg><figcaption>A query’s path through Mentat. The schema informs the translation, and SQLite does the searching.</figcaption></figure></div>
+<div class="demo" style="margin:28px 0"><p><b>Follow one query:</b> where can you go directly from Birch?</p><div class="row" id="mt"></div><pre id="mo" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:10px"></pre><p class="note" id="mn"></p></div>
+<div class="grid"><div><h3>One table for everything</h3>
+<table class="mono"><thead><tr><th>e</th><th>a</th><th>v</th><th>tx</th></tr></thead><tbody><tr><td>65538</td><td>:station/name</td><td>"ash"</td><td>…458</td></tr><tr><td>65538</td><td>:station/track</td><td>65539</td><td>…458</td></tr><tr><td>65539</td><td>:station/name</td><td>"birch"</td><td>…458</td></tr></tbody></table>
+<p style="margin-top:14px">Each row is a <b>datom</b>: entity, attribute, value, and the transaction that added it. A type tag sits alongside, because SQLite would store a true/false value and a number the same way.</p>
+<p>Two indexes cover every row, by entity (EAVT) and by attribute (AEVT). Two <b>partial</b> indexes cover only what needs them: AVET for attributes you look up by value, and VAET for links between entities. A second table is the log of every addition and removal.</p></div>
+<div><h3>Writing is the clever part</h3>
+<p>A transaction can refer to things that may or may not exist yet, using temporary names. Mentat resolves them in rounds:</p>
+<ol class="tr8"><li>Look up temporary names that come with a unique value, such as a station’s name.</li><li>Use the ids found to resolve facts that link to them. That can unlock more lookups, so repeat.</li><li>If one name matches two different things, reject the whole transaction.</li><li>Give new ids to whatever is left.</li></ol>
+<p>So the same data can be sent twice without creating duplicates. This <a href="https://github.com/mozilla/mentat/wiki/Transacting:-upsert-resolution-algorithm">upsert algorithm</a> is itself a small fixpoint, just like the map at the top of this page.</p></div></div>
+<h3>Where the design hurts</h3>
+<p>To SQLite, every condition is another copy of the same huge table. It has no statistics per attribute, so it can easily choose a bad join order. We ran one query on 4.1 million datoms, three ways:</p>
+<div class="bar bad"><span>One datom table, the planner chooses the order</span><b>15,614 ms</b><i style="width:100%"></i></div>
+<div class="bar"><span>One datom table, joins ordered by hand</span><b>139 ms</b><i style="width:1%"></i></div>
+<div class="bar"><span>An ordinary table per relation</span><b>20 ms</b><i style="width:.3%"></i></div>
+<p class="note">Pokémon weak to Poison that learn both Brine and Ice Beam, run on Turso. The data took 561 MB as datoms, including 155 MB of history log, and 39 MB as ordinary tables.</p>
+<p><b>Why it stopped.</b> In September 2018 the team <a href="https://groups.google.com/g/firefox-dev/c/1mAQw1aWPTw">paused the work</a>. Firefox’s new mobile products needed sync on a tight schedule, and another team built that directly on SQLite. Mentat was meant to back bookmarks and history one day, but couldn’t reach a real market fast enough.</p>
+<p><b>What Mozilla’s version didn’t have.</b> It had no rules, and so no recursion. It kept the full log and could read one transaction from it, but couldn’t run a query as of an earlier time. Rules, as-of and since were added to this fork in 2026.</p>
+<p class="note">Read more: <a href="https://github.com/mozilla/mentat">the archived repository</a>, and <a href="https://mozilla.github.io/mentat/about/">Mozilla’s introduction</a>.</p></article>
+
+<article class="fam" id="datomic"><h3>Datomic: the database as a value</h3>
+<div class="two"><div>
+<p>Datomic is the reason many programmers have heard of Datalog. Mentat’s datoms and query syntax come from it. Its main idea isn’t the language, though. It is that a database <b>never changes</b>: each transaction gives you a new, complete, unchangeable version.</p>
+<p>That splits the usual database server into parts:</p>
+<ul class="facts"><li><b>The transactor</b><p>Handles all writes, one at a time, and builds indexes.</p></li><li><b>Storage</b><p>Any store that can keep blocks of data by key, and swap one pointer safely. DynamoDB is one choice.</p></li><li><b>Peers</b><p>Your application. The query engine runs inside it, reads blocks straight from storage, and keeps them in its own cache.</p></li></ul>
+<p>Blocks never change, so a cached one is never out of date. More readers mean little extra work for the writer.</p></div>
+<figure><svg class="dia" viewBox="0 0 400 372" role="img" aria-label="Datomic: peers send transactions to the transactor, which writes to storage; peers read storage directly"><line x1="236" y1="96" x2="320" y2="144" marker-end="url(#da)"/><text class="l" x="292" y="116" text-anchor="start">transactions</text><line x1="262" y1="150" x2="178" y2="102" marker-end="url(#da)"/><text class="l" x="196" y="142" text-anchor="end">new facts</text><line x1="312" y1="212" x2="264" y2="294" marker-end="url(#da)"/><text class="l" x="302" y="262" text-anchor="start">writes</text><line x1="90" y1="300" x2="90" y2="102" marker-end="url(#da)"/><text class="l" x="80" y="212" text-anchor="end">reads</text><rect class="m" x="4" y="4" width="240" height="92" rx="4"/><text class="t m" x="124.0" y="47.0" text-anchor="middle">Your app, a peer</text><text class="s m" x="124.0" y="66.0" text-anchor="middle">query engine, cache, recent facts</text><rect class="a" x="230" y="150" width="166" height="62" rx="4"/><text class="t a" x="313.0" y="178.0" text-anchor="middle">Transactor</text><text class="s a" x="313.0" y="197.0" text-anchor="middle">one writer</text><rect class="a" x="60" y="300" width="280" height="62" rx="4"/><text class="t a" x="200.0" y="328.0" text-anchor="middle">Storage</text><text class="s a" x="200.0" y="347.0" text-anchor="middle">log and index segments</text></svg><figcaption>Writes go through one process. Reads don’t touch it. This is Datomic Pro. Datomic Cloud arranges the pieces differently.</figcaption></figure></div>
+<div class="demo" style="margin:28px 0"><p><b>Travel through a small database.</b> Choose a moment, then the order in which an index stores the facts.</p>
+<label for="dt"><b id="dv"></b></label><input type="range" id="dt" min="1" max="4"><div class="row" id="di"></div><label class="ck"><input type="checkbox" id="dh"><span>Show history, including removed facts</span></label><div style="overflow-x:auto"><table class="mono" id="do"></table></div><p id="dx" class="note" aria-live="polite" style="margin-top:12px"></p></div>
+<div class="grid"><div><h3>How the indexes work</h3>
+<p>Each index is a shallow, very wide tree. Its leaves are blocks, or <b>segments</b>, holding thousands of datoms each. Finding anything takes only a few reads.</p>
+<p>Rewriting trees on every write would be slow. So a transaction is added to the log, and to a small index held in memory by the transactor and every peer. Now and then the transactor merges that into a new set of trees, sharing all the segments that didn’t change.</p>
+<p>A query merges both parts as it reads. “As of” works the same way: read, then ignore anything newer than the chosen moment.</p>
+<p class="note">Details from a <a href="https://tonsky.me/blog/unofficial-guide-to-datomic-internals/">2014 guide by Nikita Prokopov</a> and the <a href="https://docs.datomic.com/indexes/index-model.html">official index documentation</a>.</p></div>
+<div><h3>How a query runs</h3>
+<pre>[:find ?name
+ :in $ % ?from
+ :where [?a :station/name ?from]
+        (reach ?a ?b)
+        [?b :station/name ?name]]
+
+;; the rules, passed in as %
+[[(reach ?x ?y) [?x :station/track ?y]]
+ [(reach ?x ?y) [?x :station/track ?z]
+                (reach ?z ?y)]]</pre>
+<p>Conditions run <b>in the order you write them</b>. Datomic’s own <a href="https://docs.datomic.com/query/query-executing.html">example</a> gets about 50 times faster by moving the most selective one first. A tool called query-stats shows how many rows each step produced.</p>
+<p>That’s the opposite of SQL’s bargain: more work for you, but no surprises when a planner changes its mind.</p></div></div>
+<h3>What transactions guarantee</h3>
+<p>Kyle Kingsbury’s <a href="https://jepsen.io/analyses/datomic-pro-1.0.7075">Jepsen report</a> from 2024 tested Datomic Pro on DynamoDB with crashes, pauses and network splits. It found no violation of its core safety promises. It did find two things worth knowing:</p>
+<ul class="facts cols"><li><b>Inside a transaction, steps don’t see each other</b><p>They all see the database as it was at the start. Two “add one” functions in the same transaction give 1, not 2.</p></li><li><b>“Single writer” is not quite literal</b><p>Two transactors can briefly be active at once. Safety comes from the pointer swap in storage, which only one can win.</p></li></ul>
+<p style="margin-top:20px"><b>Limits.</b> All writes pass through one process, so it suits read-heavy work. Query results must fit in memory, and history grows for ever unless you mark attributes to be left out of it.</p></article>
+
+<article class="fam" id="souffle"><h3>Soufflé: Datalog compiled like a program</h3>
+<div class="two"><div>
+<p>Soufflé has no transactions, no history and no server. You give it facts, it works out everything that follows, and it stops. It was built for <b>program analysis</b>: asking questions about millions of lines of code.</p>
+<p>The classic question is which objects each variable might point to. In Datalog it takes four rules:</p>
+<pre>// x = new Thing()
+pointsTo(x, o) :- new(x, o).
+// x = y
+pointsTo(x, o) :- assign(x, y), pointsTo(y, o).
+// p.f = y
+field(o, f, q) :- store(p, f, y),
+    pointsTo(p, o), pointsTo(y, q).
+// x = p.f
+pointsTo(x, q) :- load(x, p, f),
+    pointsTo(p, o), field(o, f, q).</pre>
+<p>The rules depend on each other in a loop. By hand, that means worklists and careful ordering. Here the engine does it.</p></div>
+<figure><svg class="dia" viewBox="0 0 400 446" role="img" aria-label="Souffle pipeline: rules, plan, RAM program, then interpreter or C++ compiler"><line x1="200" y1="52" x2="200" y2="94" marker-end="url(#da)"/><text class="l" x="212" y="80" text-anchor="start">parse</text><line x1="200" y1="156" x2="200" y2="200" marker-end="url(#da)"/><text class="l" x="212" y="184" text-anchor="start">specialise</text><line x1="150" y1="262" x2="100" y2="316" marker-end="url(#da)"/><text class="l" x="108" y="290" text-anchor="end">run now</text><line x1="250" y1="262" x2="300" y2="316" marker-end="url(#da)"/><text class="l" x="292" y="290" text-anchor="start">compile</text><line x1="94" y1="378" x2="94" y2="420" marker-end="url(#da)"/><text class="l" x="94" y="440" text-anchor="middle">answers</text><line x1="306" y1="378" x2="306" y2="420" marker-end="url(#da)"/><text class="l" x="306" y="440" text-anchor="middle">answers</text><rect class="a" x="80" y="4" width="240" height="48" rx="4"/><text class="t a" x="200.0" y="34.0" text-anchor="middle">Your rules</text><rect class="m" x="80" y="100" width="240" height="56" rx="4"/><text class="t m" x="200.0" y="125.0" text-anchor="middle">Optimiser</text><text class="s m" x="200.0" y="144.0" text-anchor="middle">order, strata, indexes</text><rect class="m" x="80" y="206" width="240" height="56" rx="4"/><text class="t m" x="200.0" y="231.0" text-anchor="middle">RAM program</text><text class="s m" x="200.0" y="250.0" text-anchor="middle">loops and searches</text><rect class="a" x="4" y="322" width="180" height="56" rx="4"/><text class="t a" x="94.0" y="347.0" text-anchor="middle">Interpreter</text><text class="s a" x="94.0" y="366.0" text-anchor="middle">starts at once</text><rect class="a" x="216" y="322" width="180" height="56" rx="4"/><text class="t a" x="306.0" y="347.0" text-anchor="middle">C++ compiler</text><text class="s a" x="306.0" y="366.0" text-anchor="middle">slower start, faster run</text></svg><figcaption>Soufflé works out a plan ahead of time, then either interprets it or compiles it to C++.</figcaption></figure></div>
+<div class="grid" style="margin-top:32px"><div><h3>What the rules turn into</h3>
+<p>Soufflé folds the general semi-naive method into your particular rules, giving a small imperative program in its own language, called <b>RAM</b>. For our <code>reach</code> it looks roughly like this:</p>
+<pre>reach = {ash};  delta = reach
+while delta is not empty:
+    new = {}
+    for x in delta:
+        for (x, y) in track, by index on x:
+            if y not in reach:
+                add y to new
+    reach = reach + new
+    delta = new</pre>
+<p>There is nothing left to interpret: no rules, no planner, just loops over the right indexes. The authors describe this as applying a <b>Futamura projection</b>, a way to turn an interpreter plus a program into a compiled program.</p>
+<p class="note">Adapted from the example in the <a href="https://souffle-lang.github.io/pdf/cav16.pdf">2016 paper</a>.</p></div>
+<div><h3>The fewest indexes that will do</h3>
+<p>An index sorted by x, then y can answer searches on x, and on x and y together. So one index can serve several searches, as long as each contains the last. Finding the smallest set sounds hard, but there is an <a href="http://www.vldb.org/pvldb/vol12/p141-subotic.pdf">exact and fast method</a>.</p>
+<div class="demo"><p><b>Which columns do your rules search by?</b></p><div class="row" id="ic"></div><p class="big" id="iv" aria-live="polite"></p><ul class="facts" id="io"></ul></div></div>
+<div><h3>Storage made for the job</h3>
+<ul class="facts"><li><b>B-tree</b><p>The default, tuned for many threads adding rows at once.</p></li><li><b>Brie</b><p>A kind of trie, for tightly packed pairs of numbers.</p></li><li><b>Equivalence relation</b><p>For “is the same as”. It uses union-find, so a million equal things take a million entries, not a trillion pairs.</p></li></ul></div>
+<div><h3>Explaining an answer</h3>
+<p>Ask Soufflé why a fact is true and it shows a proof. Storing every proof would be enormous. Instead, each fact keeps only two numbers: the rule that made it, and the height of its shortest proof. The proof is rebuilt on request.</p>
+<p>See <a href="https://souffle-lang.github.io/provenance">provenance</a> in the manual. You can also override the join order for a single rule with <a href="https://souffle-lang.github.io/handtuning"><code>.plan</code></a>.</p></div></div>
+<h3>How much it mattered</h3>
+<p>The authors ran a simple points-to analysis of the whole Java 7 library, with 1.4 million variables, in 2016:</p>
+<table class="wide"><thead><tr><th>Engine</th><th>Simple analysis</th><th>Detailed, context-sensitive analysis</th></tr></thead><tbody><tr><th>Soufflé, 8 cores</th><td data-l="Simple">35 seconds</td><td data-l="Detailed">6 h 44 min, using 206 GB</td></tr><tr><th>bddbddb</th><td data-l="Simple">30 minutes</td><td data-l="Detailed">Not finished in 18 hours</td></tr><tr><th>A Datalog engine on SQLite</th><td data-l="Simple">6 h 20 min</td><td data-l="Detailed">Not finished in 18 hours</td></tr></tbody></table>
+<p style="margin-top:20px"><b>Limits.</b> Change one fact and you run the whole thing again. Everything lives in memory. Compiling a large analysis to C++ can take minutes, which is why the interpreter exists.</p></article>
+
+<article class="fam" id="incremental"><h3>DDlog and Feldera: only do the work that changed</h3>
+<div class="two"><div>
+<p>Suppose a million-row answer is ready and one row of input changes. These systems treat the <b>change</b> as the thing to compute with.</p>
+<p>Each row carries a number, its <b>weight</b>. Adding a row is +1 and removing it is −1. A table with weights is called a Z-set. A change to a table is a Z-set too, so the same operations work on both.</p>
+<p>Joining tables multiplies weights. If A changes by ΔA and B by ΔB, the join changes by:</p>
+<pre>Δ(A ⋈ B) =  ΔA ⋈ B
+          +  A ⋈ ΔB
+          + ΔA ⋈ ΔB</pre>
+<p>Here A and B are the tables before the change. No term joins all of A with all of B, and that’s the entire saving.</p>
+</div><figure><svg class="dia" viewBox="0 0 400 330" role="img" aria-label="Incremental join: changes to A and B each update an index and join against the other side"><line x1="85" y1="20" x2="85" y2="30" marker-end="url(#da)"/><text class="l" x="85" y="14" text-anchor="middle">change to A</text><line x1="315" y1="20" x2="315" y2="30" marker-end="url(#da)"/><text class="l" x="315" y="14" text-anchor="middle">change to B</text><line x1="125" y1="82" x2="160" y2="166" marker-end="url(#da)"/><text class="l" x="2" y="128" text-anchor="start">A and its change</text><line x1="275" y1="82" x2="240" y2="166" marker-end="url(#da)"/><text class="l" x="398" y="128" text-anchor="end">B and its change</text><line x1="200" y1="228" x2="200" y2="266" marker-end="url(#da)"/><rect class="a" x="10" y="34" width="150" height="48" rx="4"/><text class="t a" x="85.0" y="55.0" text-anchor="middle">Index of A</text><text class="s a" x="85.0" y="74.0" text-anchor="middle">all rows so far</text><rect class="a" x="240" y="34" width="150" height="48" rx="4"/><text class="t a" x="315.0" y="55.0" text-anchor="middle">Index of B</text><text class="s a" x="315.0" y="74.0" text-anchor="middle">all rows so far</text><rect class="m" x="90" y="172" width="220" height="56" rx="4"/><text class="t m" x="200.0" y="197.0" text-anchor="middle">Join</text><text class="s m" x="200.0" y="216.0" text-anchor="middle">three small joins</text><rect class="a" x="90" y="272" width="220" height="50" rx="4"/><text class="t a" x="200.0" y="303.0" text-anchor="middle">Output change</text></svg><figcaption>An incremental join. It must remember both inputs, indexed by the join key, so speed is paid for in storage.</figcaption></figure></div>
+<div class="grid" style="margin-top:32px"><div><h3>A recipe for any query</h3>
+<p>The <a href="https://arxiv.org/abs/2203.16684">DBSP paper</a> turns this into a mechanical method. Write <b>I</b> for “add up all changes so far” and <b>D</b> for “take the difference from last time”. The incremental version of a query Q is then:</p>
+<pre>incremental Q = D ∘ Q ∘ I
+
+incremental (P ∘ Q)
+    = (incremental P) ∘ (incremental Q)</pre>
+<p>The second line is what makes it practical. You can convert a big query one operator at a time.</p>
+<ul class="facts"><li><b>Filters and projections</b><p>Need no memory. Just apply them to the change.</p></li><li><b>Joins</b><p>Need both inputs kept.</p></li><li><b>Distinct</b><p>Keeps a count per row, and reports only when it crosses zero.</p></li></ul></div>
+<div><h3>Why loops are the hard part</h3>
+<p>Counting derivations fails when facts support each other in a circle. Close the only track from Ash: Birch still has a track from Dale, Dale is reached from Cove, and Cove from Birch. Every count stays above zero.</p>
+<p>The answer is to record <b>which round</b> each fact arrived in. A fact can then only be supported by an earlier round, and circles fall apart. In differential dataflow, each change carries a pair of times: which input version, and which round.</p></div></div>
+<div class="demo" style="margin:28px 0"><p><b>Change one track</b> and compare the rounds, starting from Ash.</p><div class="row" id="ze"></div><div style="overflow-x:auto"><table id="zt"></table></div><div class="grid" style="gap:16px 32px;margin-top:18px"><p id="zr"></p><p id="zc"></p></div></div>
+<div class="grid"><div><h3>Differential Datalog (DDlog)</h3>
+<p>From VMware Research. You write typed Datalog, and it compiles to a Rust library you call from Rust, C, Java or Go. Your program sends in changes and gets back changes.</p>
+<p>Underneath is Frank McSherry’s <a href="https://github.com/TimelyDataflow/differential-dataflow">differential dataflow</a>, which does the bookkeeping by version and round.</p>
+<p><b>Limits.</b> All data and indexes must fit in one machine’s memory. Changing a rule means recompiling. The <a href="https://github.com/vmware-archive/differential-datalog">repository</a> was archived in July 2026.</p></div>
+<div><h3>Feldera</h3>
+<p>One of DDlog’s authors, Mihai Budiu, went on to co-found Feldera, which is built on DBSP. The biggest change is the language: ordinary SQL, including <a href="https://docs.feldera.com/sql/recursion/">recursive views</a>.</p>
+<p>The other is storage. State can spill to disk, in sorted batches that merge over time and cancel out opposite weights. The team first <a href="https://www.feldera.com/blog/rocksdb-not-a-good-choice-for-high-performance-streaming">tried RocksDB</a>, then wrote their own. In their <a href="https://www.feldera.com/blog/feldera-storage">2024 test</a>, spilling cut peak memory by 25–75% and ran 2–3 times slower.</p>
+<p><b>Limits.</b> The first load does the full work, and big joins need big state. For a one-off question, an ordinary engine is the better choice.</p></div></div></article>
+
+<article class="fam" id="compare"><h3>Side by side</h3>
+<table class="wide"><thead><tr><th></th><th>Mentat</th><th>Datomic</th><th>Soufflé</th><th>DDlog</th><th>Feldera</th></tr></thead><tbody>
+<tr><th>Data lives in</th><td data-l="Mentat">One SQLite file</td><td data-l="Datomic">Unchangeable blocks in a separate store</td><td data-l="Soufflé">Memory</td><td data-l="DDlog">Memory</td><td data-l="Feldera">Memory, spilling to disk</td></tr>
+<tr><th>Shape of data</th><td data-l="Mentat">Datoms</td><td data-l="Datomic">Datoms</td><td data-l="Soufflé">A table per relation</td><td data-l="DDlog">A table per relation</td><td data-l="Feldera">SQL tables</td></tr>
+<tr><th>Join order chosen by</th><td data-l="Mentat">SQLite’s planner</td><td data-l="Datomic">You</td><td data-l="Soufflé">Simple rules, a profile, or you</td><td data-l="DDlog">Mostly you</td><td data-l="Feldera">The SQL compiler</td></tr>
+<tr><th>Recursion</th><td data-l="Mentat">Not in Mozilla’s version</td><td data-l="Datomic">Rules</td><td data-l="Soufflé">Rules, including mutual ones</td><td data-l="DDlog">Rules, kept up to date</td><td data-l="Feldera">Views, kept up to date</td></tr>
+<tr><th>After a change</th><td data-l="Mentat">Run the query again</td><td data-l="Datomic">Run the query again</td><td data-l="Soufflé">Run everything again</td><td data-l="DDlog">Update the answer</td><td data-l="Feldera">Update the answer</td></tr>
+<tr><th>History</th><td data-l="Mentat">Full log</td><td data-l="Datomic">Full, and queryable</td><td data-l="Soufflé">None</td><td data-l="DDlog">None</td><td data-l="Feldera">Not its focus</td></tr>
+<tr><th>Best at</th><td data-l="Mentat">Embedding in an app</td><td data-l="Datomic">Business records and audit</td><td data-l="Soufflé">Huge one-off analyses</td><td data-l="DDlog">Control systems reacting to change</td><td data-l="Feldera">Live dashboards and pipelines</td></tr></tbody></table>
+<p style="margin-top:20px">No single system does all of this. An embedded engine with a table per relation, Soufflé’s rule compilation and DBSP’s change tables would be a new combination.</p></article>
+</div></section>
+
+<section class="band field" id="family"><div class="in">
+<h2>The wider family: from “what follows?” to “what should we choose?”</h2>
+<p>Datalog tells you what must be true. Its relatives search, choose and optimise. That makes them more powerful, and their running time harder to predict.</p>
+
+<article class="fam two" id="prolog"><div><h3>Prolog: can you prove it?</h3>
+<p>Prolog starts from your question and works backwards, trying rules in order and backing up at dead ends. It can also build data as it goes, such as the route itself.</p>
+<pre>route(X, Y, P) :- go(X, Y, [X], R), reverse(R, P).
+
+go(X, X, Seen, Seen).
+go(X, Z, Seen, P) :-
+    track(X, Y), \+ memberchk(Y, Seen),
+    go(Y, Z, [Y|Seen], P).
+
+?- route(ash, fern, P).</pre>
+<p><b>Good for</b> language processing, expert systems and search with custom logic.</p>
+<p><b>Watch for</b> order: without the <code>Seen</code> list, the loop on our map would trap it for ever. <a href="#prolog-inside">Watch it happen</a></p></div>
+<div class="demo" style="background:light-dark(#fff,#1a0a10)"><p><b>How it finds Ash to Fern</b></p>
+<ol class="tr8"><li>From Ash, try the only track: Birch.</li><li>From Birch, try the first track: Cove.</li><li>From Cove, go to Dale.</li><li>Dale leads only to Birch, already visited. <span class="dead">Dead end, back up.</span></li><li>Back at Birch, try the next track: Elm.</li><li>From Elm, go to Fern. Found.</li></ol>
+<p class="big">P = [ash, birch, elm, fern]</p><p>Ask for another answer and it carries on searching from there.</p></div></article>
+
+<article class="fam two" id="asp"><div><h3>Answer set programming: what are the valid choices?</h3>
+<p>You say what may be chosen and what is forbidden. The solver returns complete solutions: none, one or many.</p>
+<pre>train(a;b;c;d;e).   platform(1..3).
+clash(a,b). clash(b,c). clash(a,c).
+clash(c,d). clash(d,e).
+
+% each train gets exactly one platform
+1 { at(T,P) : platform(P) } 1 :- train(T).
+
+% clashing trains can't share
+:- clash(T,U), at(T,P), at(U,P).</pre>
+<p><b>Good for</b> puzzles, timetables, planning and configuration.</p>
+<p><b>Watch for</b> size: solvers first expand rules for every value, which gets expensive with large numbers. <a href="#asp-inside">How it works</a></p></div>
+<div class="demo" style="background:light-dark(#fff,#1a0a10)"><p><b>How many platforms are needed?</b> Trains A, B and C are all in the station at once.</p>
+<div class="row" id="pk"></div><p class="big" id="ac" aria-live="polite"></p><div class="trains" id="trains"></div><button id="an">Show another</button></div></article>
+
+<article class="fam two" id="smt"><div><h3>SMT: can all of this hold at once?</h3>
+<p>An SMT solver such as Z3 takes conditions over numbers, text and more. It finds values that fit, or can prove that none exist.</p>
+<pre>from z3 import *
+e, l = Ints("express local")   # minutes past 9:00
+s = Solver()
+s.add(e >= 0, l >= 0)
+s.add(l >= 5)
+s.add(e + 20 &lt;= 35)
+s.add(Or(e >= l + 10, l >= e + 10))
+s.add(l >= e + 25)
+s.add(l &lt;= 20)
+print(s.check())               # unsat</pre>
+<p><b>Good for</b> checking software, security rules and anything where “it can never happen” needs a proof.</p>
+<p><b>Watch for</b> hard cases: some questions run very long, or come back as “unknown”. <a href="#smt-inside">How it works</a></p></div>
+<div class="demo" style="background:light-dark(#fff,#1a0a10)"><p><b>Find two departure times.</b> Switch conditions on and off.</p><div id="cks"></div><div class="tl" id="tl"></div><div class="ax"><span>9:00</span><span>9:30</span><span>10:00</span></div><p class="big" id="sat" aria-live="polite"></p><p id="why"></p></div></article>
+
+<article class="fam two" id="cp"><div><h3>Constraint optimisation: what is the best plan?</h3>
+<p>These tools also search for valid answers, but you give them a goal, and they look for the best one. MiniZinc is a language for stating the problem, and many solvers can run it.</p>
+<pre>set of int: Works = 1..4;
+array[Works] of int: cost = [3, 4, 5, 2];
+array[Works] of int: gain = [4, 5, 7, 3];
+array[Works] of var bool: build;
+
+constraint sum(w in Works)(cost[w] * build[w]) &lt;= 10;
+solve maximize sum(w in Works)(gain[w] * build[w]);</pre>
+<p><b>Good for</b> rotas, routes, packing, production plans.</p>
+<p><b>Watch for</b> the model: two correct descriptions of the same problem can differ hugely in speed.</p></div>
+<div class="demo" style="background:light-dark(#fff,#1a0a10)"><label for="bud"><b>Budget: <span id="bv"></span> million</b></label><input type="range" id="bud" min="2" max="14"><div class="picks" id="picks"></div><p class="big" id="best" aria-live="polite"></p><p id="cost"></p></div></article>
+<p class="note" style="margin-top:36px">The demos on this page are small programs written in JavaScript. The code samples show how you would write the same problem for each real tool; they haven’t been run through those tools.</p>
+</div></section>
+
+<section class="band" id="solvers"><div class="in">
+<h2>Inside the solvers</h2>
+<p>Prolog, ASP and SMT all search. What separates them is how they search, and what they learn when a guess goes wrong.</p>
+
+<article class="fam" id="prolog-inside"><h3>Prolog: search as a programming language</h3>
+<div class="grid"><div><h3>Unification</h3>
+<p>Unification makes two terms equal by filling in variables, on either side. It does the work of assignment, comparison, taking data apart and building it.</p>
+<table class="mono"><tbody><tr><td>point(X, 2) = point(1, Y)</td><td>X = 1, Y = 2</td></tr><tr><td>[H|T] = [a, b, c]</td><td>H = a, T = [b, c]</td></tr><tr><td>f(X, X) = f(1, 2)</td><td>fails</td></tr></tbody></table>
+<p style="margin-top:14px">Because it has no direction, one definition can run several ways:</p>
+<pre>append([], L, L).
+append([H|T], L, [H|R]) :- append(T, L, R).
+
+?- append([a], [b], X).   % join
+X = [a, b].
+?- append(X, Y, [a, b]).  % split, 3 ways</pre></div>
+<div><h3>Resolution and choice points</h3>
+<p>Prolog keeps a list of goals. It takes the first, finds a rule whose head unifies with it, and puts that rule’s conditions in its place. An empty list means success.</p>
+<p>If other rules could also match, it leaves a <b>choice point</b>. On failure it returns to the newest one, undoes every variable set since then, and tries the next rule.</p>
+<p>The logic doesn’t depend on order, but this search does. It goes deep first, so one endless branch hides every answer after it.</p></div></div>
+<div class="demo" style="margin:28px 0"><p><b>Watch it search</b> for a way from Ash to Fern, with no list of visited stations.</p><div class="row" id="pm"></div><pre id="pc"></pre><table class="kv"><tr><th>Goals left</th><td id="pg"></td></tr><tr><th>Choice points</th><td id="ph"></td></tr><tr><th>Just now</th><td id="pe" aria-live="polite"></td></tr></table><div class="row" style="margin-top:14px"><button class="go" id="pn">Next step</button><button id="pf">Skip ahead 10</button><button id="pr">Start again</button></div></div>
+<div class="grid"><div><h3>The machine underneath</h3>
+<p>Most Prolog compilers target a version of the <b>Warren Abstract Machine</b>, designed by David H. D. Warren in 1983. It has instructions for unifying each argument, and these memory areas:</p>
+<ul class="facts"><li><b>Heap</b><p>Terms built while running.</p></li><li><b>Stack</b><p>Local variables of active rules, and choice points.</p></li><li><b>Trail</b><p>A list of variables to unset when backing up. This makes undoing cheap.</p></li></ul>
+<p style="margin-top:14px">If no choice points remain, a final call can reuse its caller’s frame, so a recursive rule runs like a loop.</p></div>
+<div><h3>Picking the right rule quickly</h3>
+<p>Trying every rule would be slow, and would leave needless choice points. Systems index on the first argument: a call to <code>track(elm, X)</code> jumps straight to the facts about Elm. SWI-Prolog <a href="https://www.swi-prolog.org/pldoc/man?section=jitindex">builds indexes on other arguments</a> as calls need them.</p>
+<h3>Cut and “not”</h3>
+<p><code>!</code>, the <b>cut</b>, discards choice points made since the rule was entered. A “green” cut only saves work. A “red” cut changes the answers, so the rule no longer reads as plain logic.</p>
+<p><code>\+ goal</code> means “I couldn’t prove it”. It’s only trustworthy when the goal’s variables already have values.</p></div>
+<div><h3>Tabling</h3>
+<p>With <code>:- table reach/2.</code>, a goal that has been asked before is paused, and later fed the answers already found. Loops end, and so does repeated work. The cost is memory, and answers can arrive in a different order.</p>
+<p>It’s the closest meeting point between Prolog and Datalog. See <a href="https://www.swi-prolog.org/pldoc/man?section=tabling">SWI-Prolog’s manual</a>.</p>
+<h3>Grammars for free</h3>
+<p>The <code>--&gt;</code> notation turns a grammar into ordinary rules that pass along the remaining text:</p>
+<pre>trip --&gt; ["from"], place, ["to"], place.
+place --&gt; ["ash"].
+place --&gt; ["fern"].
+
+?- phrase(trip, ["from","ash","to","fern"]).</pre></div>
+<div><h3>Constraints instead of guessing</h3>
+<p>Plain Prolog guesses, then checks. With constraints, you state the rules first, and each one narrows the possible values before any guess is made:</p>
+<pre>:- use_module(library(clpfd)).
+
+puzzle([S,E,N,D,M,O,R,Y]) :-
+    Vars = [S,E,N,D,M,O,R,Y],
+    Vars ins 0..9,
+    all_different(Vars),
+      S*1000 + E*100 + N*10 + D
+    + M*1000 + O*100 + R*10 + E
+    #= M*10000 + O*1000 + N*100 + E*10 + Y,
+    S #\= 0, M #\= 0.
+
+?- puzzle(Vars), label(Vars).
+% 9567 + 1085 = 10652</pre></div></div>
+<p><b>Where it came from.</b> Alain Colmerauer and Philippe Roussel created Prolog in Marseille around 1972, for processing human language, building on Robert Kowalski’s work on logic. IBM’s Watson used it to match patterns in parsed text. <a href="https://www.metalevel.at/prolog">The Power of Prolog</a> is the best modern introduction.</p></article>
+
+<article class="fam" id="asp-inside"><h3>Answer set programming: guess a world, then justify it</h3>
+<div class="two"><div>
+<p>An answer set, or <b>stable model</b>, is a set of facts that exactly justifies itself. Nothing in it is there without a reason, and nothing that must follow is missing.</p>
+<p>To test a guess:</p>
+<ol class="tr8"><li>Delete every rule that says “not X” where X is in the guess.</li><li>Remove the remaining “not” conditions, as they hold.</li><li>What’s left is plain Datalog. Run it.</li><li>If the result equals the guess, it’s stable.</li></ol>
+<p>So ASP is Datalog plus the freedom to guess. A program with no “not” and no choices has exactly one answer set: the Datalog answer.</p></div>
+<figure><svg class="dia" viewBox="0 0 400 330" role="img" aria-label="clingo: program goes to gringo, then clasp, then answer sets"><line x1="200" y1="52" x2="200" y2="94" marker-end="url(#da)"/><line x1="200" y1="156" x2="200" y2="206" marker-end="url(#da)"/><text class="l" x="212" y="186" text-anchor="start">rules without variables</text><line x1="200" y1="268" x2="200" y2="304" marker-end="url(#da)"/><text class="l" x="200" y="324" text-anchor="middle">answer sets</text><rect class="a" x="70" y="4" width="260" height="48" rx="4"/><text class="t a" x="200.0" y="25.0" text-anchor="middle">Your program</text><text class="s a" x="200.0" y="44.0" text-anchor="middle">rules with variables</text><rect class="m" x="70" y="100" width="260" height="56" rx="4"/><text class="t m" x="200.0" y="125.0" text-anchor="middle">gringo, the grounder</text><text class="s m" x="200.0" y="144.0" text-anchor="middle">fills in the variables</text><rect class="m" x="70" y="212" width="260" height="56" rx="4"/><text class="t m" x="200.0" y="237.0" text-anchor="middle">clasp, the solver</text><text class="s m" x="200.0" y="256.0" text-anchor="middle">guess, follow, learn</text></svg><figcaption>clingo combines two programs: gringo, which removes the variables, and clasp, which searches.</figcaption></figure></div>
+<div class="demo" style="margin:28px 0"><p><b>Test a guess yourself.</b> Pick a program, then choose which facts are true.</p><div class="row" id="rp"></div><div class="two" style="gap:20px"><pre id="rs" style="margin:0"></pre><div><div class="row" id="ra"></div><p class="big" id="rv" aria-live="polite"></p><p id="rw"></p><p id="rx"></p></div></div></div>
+<div class="grid"><div><h3>Step one: grounding</h3>
+<p>The solver can’t handle variables, so gringo first writes out every useful copy of each rule. It works much like a Datalog engine, using facts already derived to avoid pointless copies.</p>
+<p>This is where ASP usually hits its limit. A rule with three variables, each with 1,000 values, may become a billion rules before any solving begins.</p></div>
+<div><h3>Step two: solving</h3>
+<p>clasp works like a modern SAT solver: guess, follow the consequences, and on a dead end <b>learn a rule</b> that prevents the same mistake.</p>
+<p>It has one extra job. Three closed-off stations can claim to be reachable because each is reachable from another. Ordinary logic accepts that, but a stable model doesn’t. clasp looks for such <b>unfounded sets</b>, and rules them out <a href="https://www.cs.uni-potsdam.de/wv/publications/DBLP_journals/ai/GebserKS12.pdf">as it finds them</a>, because listing them all in advance could take exponential space.</p></div>
+<div><h3>A pattern for most problems</h3>
+<p><b>Generate</b> the choices, <b>define</b> what follows, <b>test</b> what’s forbidden. This finds a round trip that visits each station once:</p>
+<pre>% generate: one way out, one way in
+1 { go(X,Y) : track(X,Y) } 1 :- station(X).
+1 { go(X,Y) : track(X,Y) } 1 :- station(Y).
+
+% define: where the trip gets to
+seen(Y) :- go(ash, Y).
+seen(Y) :- seen(X), go(X, Y).
+
+% test: no station left out
+:- station(X), not seen(X).</pre>
+<p>The “define” step uses recursion, which is awkward in plain SAT. It’s ASP’s strongest advantage.</p></div>
+<div><h3>A real one: Spack</h3>
+<p>Spack installs scientific software, where every package has versions, options and compilers. Its solver is about 800 lines of ASP. From <a href="https://arxiv.org/abs/2210.08404">the paper</a>:</p>
+<pre>% exactly one version of each package
+1 { version(P, V) : possible_version(P, V) } 1
+    :- node(P).
+
+% build it unless an installed copy is chosen
+{ hash(P, H) : installed_hash(P, H) } 1
+    :- node(P).
+build(P) :- not hash(P, _), node(P).
+
+% as few builds as possible
+#minimize { 1@100,P : build(P) }.</pre>
+<p>The <code>@100</code> is a priority: satisfy this goal first, then weaker ones. Most packages solved in under 10 seconds in their tests.</p></div></div>
+<p><b>Going further.</b> clingo can <a href="https://arxiv.org/abs/1705.09811">keep solving as the problem changes</a>, without forgetting what it learned. It can also be <a href="https://arxiv.org/abs/2008.06692">extended with other kinds of reasoning</a>, such as timing constraints, which avoids writing out every possible time.</p></article>
+
+<article class="fam" id="smt-inside"><h3>SMT: a guesser and a team of specialists</h3>
+<div class="two"><div>
+<p>A SAT solver handles only true and false. SMT keeps it as the driver, and adds a specialist for each kind of data: arithmetic, arrays, text and so on.</p>
+<p>The driver sees <code>e &gt;= l + 10</code> as a plain switch, on or off. It picks a combination of switches that satisfies the logic. The arithmetic specialist then checks whether those conditions can hold together. If not, it replies with the <b>small group that clashes</b>, and that becomes a new rule for the driver.</p>
+<p>This design is called DPLL(T), or CDCL(T).</p></div>
+<figure><svg class="dia" viewBox="0 0 400 300" role="img" aria-label="SMT loop: the SAT driver proposes, theory solvers accept or return a clash"><line x1="130" y1="66" x2="130" y2="176" marker-end="url(#da)"/><text class="l" x="120" y="124" text-anchor="end">try these</text><line x1="270" y1="182" x2="270" y2="72" marker-end="url(#da)"/><text class="l" x="280" y="124" text-anchor="start">no, these clash</text><line x1="200" y1="244" x2="200" y2="272" marker-end="url(#da)"/><text class="l" x="200" y="292" text-anchor="middle">yes: an answer</text><rect class="m" x="70" y="4" width="260" height="62" rx="4"/><text class="t m" x="200.0" y="32.0" text-anchor="middle">Driver, a SAT solver</text><text class="s m" x="200.0" y="51.0" text-anchor="middle">sees only on and off</text><rect class="m" x="70" y="182" width="260" height="62" rx="4"/><text class="t m" x="200.0" y="210.0" text-anchor="middle">Specialists</text><text class="s m" x="200.0" y="229.0" text-anchor="middle">arithmetic, arrays, bits</text></svg><figcaption>The conversation inside an SMT solver. Each “no” rules out many combinations at once.</figcaption></figure></div>
+<div class="demo" style="margin:28px 0"><p><b>Follow the conversation.</b> The express leaves between 9:00 and 9:15. The local leaves at 9:06 or later. They must leave 10 minutes apart.</p><label for="sm">The local must leave by <b id="sv"></b></label><input type="range" id="sm" min="6" max="30"><ol class="tr8" id="so"></ol><p class="big" id="sr" aria-live="polite"></p></div>
+<div class="grid"><div><h3>Learning from a dead end</h3>
+<p>The driver’s method is <b>conflict-driven clause learning</b>. A tiny case, with two rules: “if a then b”, and “not both a and b”.</p>
+<ol class="tr8"><li>Guess <code>d</code>, which is unrelated.</li><li>Guess <code>a</code>. The first rule forces <code>b</code>.</li><li>The second rule is now broken.</li><li>Trace the cause: only <code>a</code> is to blame. Learn “not a”.</li><li>Jump back past <code>d</code>, which had nothing to do with it.</li></ol>
+<p>Plain backtracking would undo the last guess and might repeat this mistake under every other value of <code>d</code>. The learned rule stops that for good.</p></div>
+<div><h3>The specialists</h3>
+<ul class="facts"><li><b>Equality and functions</b><p>Groups things known to be equal, using union-find.</p></li><li><b>Linear arithmetic</b><p>A version of the simplex method, with extra steps for whole numbers.</p></li><li><b>Bit-vectors</b><p>Machine integers with overflow. Each bit becomes a switch for the driver.</p></li><li><b>Arrays</b><p>Reading and writing, reduced to rules about equality.</p></li></ul>
+<p style="margin-top:14px">When a problem mixes them, they work together by telling each other which shared values must be equal. This is the <a href="https://courses.cs.washington.edu/courses/cse507/21au/doc/L08.pdf">Nelson–Oppen method</a>.</p></div>
+<div><h3>Proving something is always true</h3>
+<p>Ask for a counterexample. If there isn’t one, you have a proof. Is this common midpoint formula safe for 32-bit numbers?</p>
+<pre>from z3 import *
+lo, hi = BitVecs("lo hi", 32)
+mid = (lo + hi) / 2
+
+s = Solver()
+s.add(0 &lt;= lo, lo &lt;= hi)
+s.add(Not(And(lo &lt;= mid, mid &lt;= hi)))
+print(s.check())   # sat: a counterexample</pre>
+<p><code>lo + hi</code> can overflow and turn negative. Testing might never try numbers that large. With <code>lo + (hi - lo) / 2</code> the answer is <code>unsat</code>, so that version is always safe.</p></div>
+<div><h3>Asking why, and what if</h3>
+<pre>s = Solver()
+s.assert_and_track(l &gt;= e + 25, "wait")
+s.assert_and_track(l &lt;= 20, "deadline")
+s.assert_and_track(e &gt;= 0, "opening")
+s.check()          # unsat
+s.unsat_core()     # which ones clash
+
+s.push()           # try something
+s.add(e == 5)
+s.pop()            # and take it back</pre>
+<p>The <b>unsat core</b> names a set of conditions that clash, though not always the smallest. Z3 also has <code>Optimize</code>, for the best answer rather than any answer.</p></div></div>
+<h3>What it can and can’t decide</h3>
+<table class="stack"><thead><tr><th>Kind of question</th><th>Always answerable?</th></tr></thead><tbody>
+<tr><td>Bit-vectors, and linear arithmetic</td><td>Yes, given enough time</td></tr>
+<tr><td>Multiplying real-number variables</td><td>Yes in theory, but often very slow</td></tr>
+<tr><td>Multiplying whole-number variables</td><td>No. Expect some “unknown” results, or no answer</td></tr>
+<tr><td>“For all” statements in general</td><td>No. Solvers try useful cases, and may give up</td></tr></tbody></table>
+<p class="note" style="margin-top:20px">Read more: <a href="https://theory.stanford.edu/~nikolaj/programmingz3.html">Programming Z3</a>, by its creators, and <a href="https://smt.st/">SAT/SMT by Example</a>, a free book.</p></article>
+<p class="note" style="margin-top:36px">The Mentat query, SQL and results above are real output from this project. The other code samples show how each tool is used, but weren’t run through it. The demos are small JavaScript versions of each idea.</p>
+</div></section>
+
+<section class="band field" id="choose"><div class="in">
+<h2>Which one to use</h2>
+<table class="stack"><thead><tr><th>Your question</th><th>Use</th><th>What you get back</th></tr></thead><tbody>
+<tr><td>What is connected, implied or allowed?</td><td>Datalog</td><td>Every consequence, exactly once</td></tr>
+<tr><td>Is there a way, and what is it?</td><td>Prolog</td><td>One answer at a time, in the order found</td></tr>
+<tr><td>Which combinations obey the rules?</td><td>Answer set programming</td><td>Complete valid solutions</td></tr>
+<tr><td>Can this ever happen?</td><td>SMT, such as Z3</td><td>An example, a proof that it can’t, or “unknown”</td></tr>
+<tr><td>What is the best plan?</td><td>MiniZinc or OR-Tools</td><td>The best solution, or the best found in the time you gave</td></tr>
+</tbody></table>
+<p style="margin-top:20px">They also combine well. Datalog can narrow millions of rows to a few valid candidates, and a solver can then choose between them.</p>
+</div></section>
+
+<section class="band" id="world"><div class="in"><h2>In the real world</h2>
+<div class="grid" id="proj"></div>
+<article class="fam"><h3>When it didn’t work out</h3>
+<ul class="facts">
+<li><b><a href="https://foci.uw.edu/papers/sigcomm23-batfish-lessons.pdf">Batfish</a></b><p>This network checker began in Datalog and was rewritten in Java. Its authors found Datalog “great for prototyping, but not for production use”. They also lost automatic explanations of results when they left.</p></li>
+<li><b><a href="https://goals.rust-lang.org/2025h1/Polonius.html">Rust’s Polonius borrow checker</a></b><p>The Datalog prototype proved the idea but had scaling problems, so the team is building a version inside the compiler instead.</p></li></ul>
+<p>The common thread is that a rule language is a fast way to get the logic right. Specialised code can still win once the problem is settled.</p></article>
+</div></section>
+
+<section class="band mar" id="start"><div class="in"><h2>Where to start</h2><div class="grid" id="read"></div></div></section>
+</main>
+
+<script>{
+const $=i=>document.getElementById(i),S={start:'ash',closed:[],k:1,v:3,p:3,a:0,on:[1,1,1,0,0],b:10};
+const cap=s=>s[0].toUpperCase()+s.slice(1),list=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' and '+a.at(-1);
+/* Datalog */
+const N={ash:[48,72,'s',0,-20],birch:[165,118,'s',-34,30],cove:[290,58,'s',0,-20],dale:[372,165,'s',0,32],elm:[182,238,'s',-38,6],fern:[318,292,'s',0,32],glen:[50,268,'s',0,-20],holt:[160,338,'s',42,6]};
+const T=[['ash','birch'],['birch','cove'],['birch','elm'],['cove','dale'],['dale','birch'],['elm','fern'],['glen','holt']];
+const key=t=>t.join('-');
+function run(){const open=T.filter(t=>!S.closed.includes(key(t))),known=new Set([S.start]);let d=[S.start];const r=[d];while(d.length){const n=[];for(const x of d)for(const[a,b]of open)if(a===x&&!known.has(b)){known.add(b);n.push(b)}r.push(n);d=n}return r}
+function map(){const r=run();S.k=Math.min(S.k,r.length-1);const at={};r.slice(0,S.k+1).forEach((f,i)=>f.forEach(x=>at[x]=i));
+let h='<defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0 10 5 0 10z" fill="context-stroke"/></marker></defs>';
+for(const t of T){const[a,b]=t.map(n=>N[n]),L=Math.hypot(b[0]-a[0],b[1]-a[1]),ux=(b[0]-a[0])/L,uy=(b[1]-a[1])/L,c=S.closed.includes(key(t)),lit=!c&&t[0]in at&&t[1]in at,p=`x1="${a[0]+ux*17}" y1="${a[1]+uy*17}" x2="${b[0]-ux*19}" y2="${b[1]-uy*19}"`;
+h+=`<g class="tr" data-t="${key(t)}" tabindex="0" role="button" aria-label="Track ${cap(t[0])} to ${cap(t[1])}, ${c?'closed':'open'}"><line ${p} stroke="#fff" stroke-opacity="0" stroke-width="34"/><line ${p} stroke="${c?'#c98a99':lit?'#ff8a66':'#f3d3cf'}" stroke-width="7" ${c?'stroke-dasharray="4 9"':'marker-end="url(#ar)"'}/></g>`}
+for(const n in N){const[x,y,,dx,dy]=N[n],i=at[n],now=i===S.k;h+=`<g class="st" data-s="${n}" tabindex="0" role="button" aria-label="Start from ${cap(n)}"><circle cx="${x}" cy="${y}" r="22" fill="#fff" fill-opacity="0"/><circle cx="${x}" cy="${y}" r="${now?15:12}" fill="${i==null?'#6d0f2b':now?'#ff8a66':'#ffd9ce'}" stroke="#fff" stroke-width="4"/><text x="${x+dx}" y="${y+dy}" text-anchor="middle">${cap(n)}</text></g>`}
+$('map').innerHTML=h;
+const end=S.k===r.length-1,prev=S.k?r[S.k-1]:[];$('next').disabled=end;
+$('say').textContent=S.k===0?`Round 0: ${cap(S.start)} is the start.`:end?`Round ${S.k} looks at ${list(prev.map(cap))} and finds nothing new, so the program is finished.`:`Round ${S.k} only looks at ${list(prev.map(cap))}, the newest ${prev.length>1?'stations':'station'}.`;
+$('rounds').innerHTML=r.slice(0,S.k+1).map((f,i)=>`<li>Round ${i}: <b>${f.length?list(f.map(cap)):'nothing new'}</b></li>`).join('')}
+function tap(e){const s=e.target.closest('.st'),t=e.target.closest('.tr');if(!s&&!t)return;if(e.type==='keydown'){if(e.key!=='Enter'&&e.key!==' ')return;e.preventDefault()}
+const q=s?`[data-s="${s.dataset.s}"]`:`[data-t="${t.dataset.t}"]`;if(s){S.start=s.dataset.s;S.k=1}else{const k=t.dataset.t;S.closed=S.closed.includes(k)?S.closed.filter(x=>x!==k):[...S.closed,k];S.k=1}map();if(e.type==='keydown')$('map').querySelector(q).focus()}
+/* counts */
+function count(m){$('vers').textContent=S.v+(S.v===1?' version':' versions');$('cnt').textContent='count = '+S.v;$('rem').disabled=!S.v;$('add').disabled=S.v>8;$('vis').textContent=m||'The answer “Pikachu can learn Growl” is stored once.'}
+/* ASP */
+const C=[[0,1],[1,2],[0,2],[2,3],[3,4]],col=['#8a1236','#0c6f73','#a34a00','#4b3f8f'];
+function sols(k){const o=[];for(let n=0;n<k**5;n++){const a=[0,1,2,3,4].map(i=>Math.floor(n/k**i)%k);if(C.every(([x,y])=>a[x]!==a[y]))o.push(a)}return o}
+function asp(){const s=sols(S.p);S.a=s.length?S.a%s.length:0;$('pk').innerHTML=[2,3,4].map(k=>`<button data-k="${k}" class="${k===S.p?'on':''}" aria-pressed="${k===S.p}">${k} platforms</button>`).join('');
+$('ac').textContent=s.length?`${s.length} valid answers`:'No answer';$('an').disabled=!s.length;
+const span=[[4,38],[14,40],[28,38],[60,26],[80,18]];$('trains').innerHTML=span.map(([l,w],i)=>`<div><span>Train ${'ABCDE'[i]}</span><i><b style="left:${l}%;width:${w}%;background:${s.length?col[s[S.a][i]]:'#7d6a6e'}">${s.length?'P'+(s[S.a][i]+1):'?'}</b></i></div>`).join('')}
+/* SMT: any solution can be moved inside 0..60, so checking that range is complete here */
+const K=[['The local leaves at 9:05 or later',(e,l)=>l>=5],['The express takes 20 minutes and arrives by 9:35',(e,l)=>e+20<=35],['They share a track, so leave 10 minutes apart',(e,l)=>e>=l+10||l>=e+10],['The local waits for express passengers: 25 minutes after it leaves',(e,l)=>l>=e+25],['The local leaves by 9:20',(e,l)=>l<=20]];
+function smt(){let f=null;for(let e=0;e<61&&!f;e++)for(let l=0;l<61;l++)if(K.every((c,i)=>!S.on[i]||c[1](e,l))){f=[e,l];break}
+const t=m=>m>59?'10:00':'9:'+String(m).padStart(2,'0');$('sat').textContent=f?'It fits':'Impossible';
+$('why').textContent=f?`Express at ${t(f[0])}, local at ${t(f[1])}.`:'The express can’t leave before 9:00, so the local can’t leave before 9:25. That contradicts leaving by 9:20.';
+$('tl').innerHTML=f?[['Express',f[0],20,8,'#8a1236'],['Local',f[1],10,56,'#0c6f73']].map(([n,m,w,y,c])=>`<b style="left:${Math.min(m,58)/60*100}%;width:${Math.max(w,14)/60*100}%;top:${y}px;background:${c}">${n}</b>`).join(''):''}
+/* optimisation */
+const W=[['Signals',3,4],['Platform',4,5],['Bridge',5,7],['Lift',2,3]];
+function opt(){let b=[-1,0,0];for(let m=0;m<16;m++){let c=0,g=0;W.forEach((w,i)=>{if(m>>i&1){c+=w[1];g+=w[2]}});if(c<=S.b&&(g>b[0]||g===b[0]&&c<b[2]))b=[g,m,c]}
+$('bud').value=S.b;$('bv').textContent=S.b;$('picks').innerHTML=W.map((w,i)=>`<div class="${b[1]>>i&1?'y':''}"><b>${w[0]}</b><br>costs ${w[1]}, gains ${w[2]}${b[1]>>i&1?'<br>Build':''}</div>`).join('');
+$('best').textContent=`Best gain: ${b[0]}`;$('cost').textContent=`Spends ${b[2]} of ${S.b} million, after checking all 16 combinations.`}
+/* real projects */
+const P=[['Datalog',[
+['CodeQL','https://codeql.github.com/docs/ql-language-reference/about-the-ql-language/','Treats your code as a database and finds bugs and security holes with queries. Its language is based on Datalog.'],
+['Glean, at Meta','https://engineering.fb.com/2024/12/19/developer-tools/glean-open-source-code-indexing/','Stores facts about huge codebases to power code navigation and dead-code detection.'],
+['RDFox on Samsung phones','https://ceur-ws.org/Vol-4085/paper5.pdf','Runs Datalog rules over personal data on the Galaxy S25, on the device itself.'],
+['Biscuit','https://www.biscuitsec.org/','Login tokens that carry their own access rules, written in a Datalog-style language.'],
+['Instant','https://www.instantdb.com/essays/architecture','An app backend with a small Datalog engine in the browser. The service is closing, but the architecture essay is still a good read.'],
+['egg and egglog','https://egraphs-good.github.io/','Tools for building program optimisers. The newer one, egglog, is based on Datalog.']]],
+['Answer set programming',[
+['Spack','https://arxiv.org/abs/2210.08404','Works out compatible versions and build options for scientific software, across tens of thousands of packages.'],
+['Mercedes-Benz car assembly','https://arxiv.org/abs/1804.10437','Research on routing driverless transport vehicles around the Ludwigsfelde plant, replacing hand-coded routes.'],
+['Train scheduling','https://arxiv.org/abs/2003.08598','Routes and times real trains by adding timing constraints to answer set programming.']]],
+['SMT',[
+['Zelkova, at AWS','https://aws.amazon.com/blogs/security/protect-sensitive-data-in-the-cloud-with-automated-reasoning-zelkova','Translates access policies into logic to check, for example, whether a storage bucket is open to the public.'],
+['Formulog','https://arxiv.org/abs/2009.08361','Joins Datalog and an SMT solver, for writing concise program checkers.']]],
+['Constraint solving',[
+['OR-Tools, from Google','https://developers.google.com/optimization','A free toolkit for routing, scheduling and packing.'],
+['PubGrub','https://github.com/astral-sh/pubgrub','Finds compatible package versions and explains clearly when there are none. The Python tool uv uses it.']]]];
+const R=[['Try it in the browser',[
+['clingo','https://potassco.org/clingo/run/','Answer set programming, with examples such as n-queens and graph colouring.'],
+['Z3 guide','https://microsoft.github.io/z3guide/','Lessons and a playground.'],
+['SWISH','https://swish.swi-prolog.org/','SWI-Prolog in a shared notebook.'],
+['Percival','https://percival.ink/','Datalog notebooks with charts.']]],
+['Read',[
+['Drinking with Datalog','https://ianthehenry.com/posts/drinking-with-datalog/','Ian Henry works out which cocktails his bar can make, mistakes included. A friendly first read.'],
+['Notes on Datalog','https://www.philipzucker.com/notes/Languages/datalog/','Philip Zucker’s huge, informal collection of tricks and links.'],
+['Some Silly Z3 Scripts I Wrote','https://hillelwayne.com/post/z3-examples/','Hillel Wayne on small, practical uses of Z3.'],
+['Constraint Solving with MiniZinc','https://hillelwayne.com/post/minizinc/','Hillel Wayne schedules a conference, then hits the limits of a naive model.'],
+['Solving NYT Pips','https://www.righto.com/2025/10/solve-nyt-pips-with-constraints.html','Ken Shirriff solves the domino puzzle with MiniZinc and compares solvers.'],
+['The Power of Prolog','https://www.metalevel.at/prolog','Markus Triska’s free online book.']]]];
+const sec=([h,l])=>`<article><h3>${h}</h3><ul class="facts">${l.map(([n,u,d])=>`<li><b><a href="${u}">${n}</a></b><p>${d}</p></li>`).join('')}</ul></article>`;
+$('proj').innerHTML=P.map(sec).join('');$('read').innerHTML=R.map(sec).join('');
+/* events */
+$('map').addEventListener('click',tap);$('map').addEventListener('keydown',tap);
+$('next').onclick=()=>{S.k++;map()};$('reset').onclick=()=>{S.start='ash';S.closed=[];S.k=0;map()};
+$('add').onclick=()=>{S.v++;count(S.v===1?'The answer just appeared.':'Nothing visible changed, only the count.')};
+$('rem').onclick=()=>{S.v--;count(S.v?'Nothing visible changed, only the count.':'The answer just disappeared.')};
+$('pk').onclick=e=>{const k=e.target.dataset.k;if(k){S.p=+k;S.a=0;asp();$('pk').querySelector('.on').focus()}};$('an').onclick=()=>{S.a++;asp()};
+$('cks').onchange=e=>{S.on[+e.target.dataset.i]=e.target.checked?1:0;smt()};$('bud').oninput=e=>{S.b=+e.target.value;opt()};
+/* deep dives: own scope, state kept in S */
+Object.assign(S,{ln:4,mt:0,dt:4,di:'EAVT',dh:0,ic:[1,3,5,7],ze:0,pm:0,pk:0,rp:0,ra:['p'],sm:9});
+const deep=(()=>{
+const btns=(id,names,cur,fn)=>{const el=$(id);el.innerHTML=names.map((n,i)=>`<button data-i="${i}" class="${cur(i)?'on':''}" aria-pressed="${!!cur(i)}">${n}</button>`).join('');el.onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.i;fn(i);el.children[i]?.focus()}};
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+/* ladder: calls to reach when nothing matches */
+const calls=n=>4*2**n-3,facts=n=>3*n+1;
+function ladder(){const n=S.ln;$('ln').value=n;$('lv').textContent=n;$('lp').textContent=calls(n).toLocaleString('en')+' visits';$('ld').textContent=facts(n).toLocaleString('en')+' visits, one per station';
+const s=calls(n)/1e6,t=s<1?'under a second':s<90?Math.round(s)+' seconds':s<5400?Math.round(s/60)+' minutes':s<129600?Math.round(s/3600)+' hours':Math.round(s/86400)+' days';$('lt').textContent=`At a million visits a second, Prolog needs ${t}.`;
+let h='';const m=Math.min(n,4),w=88;for(let i=0;i<=m;i++){const x=24+i*w;if(i<m)h+=`<path d="M${x} 50 l${w/2} -28 l${w/2} 28 M${x} 50 l${w/2} 28 l${w/2} -28" fill="none" stroke="var(--soft)" stroke-width="3"/><circle cx="${x+w/2}" cy="22" r="6" fill="var(--soft)"/><circle cx="${x+w/2}" cy="78" r="6" fill="var(--soft)"/>`}
+for(let i=0;i<=m;i++)h+=`<circle cx="${24+i*w}" cy="50" r="17" fill="var(--mar)"/><text x="${24+i*w}" y="56" text-anchor="middle" fill="#fff">${2**i}</text>`;
+$('lad').innerHTML=h+`<text x="4" y="106" fill="var(--soft)">Prolog’s visits to each junction${n>4?' (first four splits)':''}</text>`}
+/* Mentat: real output */
+const M=[['Query',`[:find ?n
+ :where [?a :station/name "birch"]
+        [?a :station/track ?b]
+        [?b :station/name ?n]]`,'Three patterns, joined wherever a variable repeats.'],
+['Algebra',`datoms00   a = :station/name (65536)
+           v = "birch", so its type is string
+datoms01   a = :station/track (65537)
+datoms02   a = :station/name (65536)
+
+?a         datoms00.e = datoms01.e
+?b         datoms01.v = datoms02.e
+?n         datoms02.v`,'A simplified view. Each pattern is one alias of the datoms table, and each repeated variable is one equality.'],
+['SQL',"SELECT DISTINCT `datoms02`.v AS `?n`\nFROM `datoms` AS `datoms00`,\n     `datoms` AS `datoms01`,\n     `datoms` AS `datoms02`\nWHERE `datoms00`.a = 65536\n  AND `datoms00`.v = $v0          -- \"birch\"\n  AND `datoms01`.a = 65537\n  AND `datoms02`.a = 65536\n  AND `datoms00`.e = `datoms01`.e\n  AND `datoms01`.v = `datoms02`.e\n  AND `datoms00`.value_type_tag = 10\n  AND `datoms00`.index_avet IS NOT 0",'Real output, with line breaks added. The last line lets the planner use the partial AVET index. It was added in this fork.'],
+['Plan',`SEARCH datoms00 USING COVERING INDEX idx_datoms_avet
+       (a=? AND value_type_tag=? AND v=?)
+SEARCH datoms01 USING COVERING INDEX idx_datoms_aevt
+       (a=? AND e=?)
+SEARCH datoms02 USING COVERING INDEX idx_datoms_aevt
+       (a=? AND e=?)
+USE HASH TABLE FOR DISTINCT`,'Real output from Turso. Three index lookups: find Birch, follow its tracks, read the names.'],
+['Recursive',"-- (reach ?x ?y), as compiled by this fork\nWITH RECURSIVE rec(x, y) AS (\n  SELECT e, v FROM datoms\n   WHERE a = 65537\n  UNION\n  SELECT rec.x, d.v FROM rec, datoms AS d\n   WHERE d.a = 65537 AND rec.y = d.e)\nSELECT ...",'Names shortened. Notice that it finds what every station can reach, even if you ask only about Ash. This is the waste that magic sets remove.'],
+['Rows',`| ?n      |
+| "cove"  |
+| "elm"   |`,'Real output.']];
+function ment(){btns('mt',M.map(m=>m[0]),i=>i===S.mt,i=>{S.mt=i;ment()});$('mo').textContent=M[S.mt][1];$('mn').textContent=M[S.mt][2]}
+/* datoms: e a v t op */
+const D=[['ash','name','Ash',1,1],['birch','name','Birch',1,1],['cove','name','Cove',1,1],['birch','platforms',2,2,1],['ash','track','birch',2,1],['birch','track','cove',2,1],['birch','platforms',2,3,0],['birch','platforms',3,3,1],['birch','track','cove',4,0]];
+const TX=['the stations are named','tracks and platforms are added','Birch gets a third platform','the track from Birch to Cove closes'];
+const O={EAVT:[0,1,2],AEVT:[1,0,2],AVET:[1,2,0],VAET:[2,1,0]},OX={EAVT:'Sorted by entity. Good for “tell me everything about Birch”.',AEVT:'Sorted by attribute. Good for “every station’s name”.',AVET:'Sorted by attribute, then value. Good for “which station is called Birch?”. Here, names and platforms are marked as indexed.',VAET:'Links only, sorted by where they point. Good for “which tracks lead to Birch?”.'};
+function dview(T,ix,hist){let r=D.filter(d=>d[3]<=T);if(!hist)r=r.filter(d=>d[4]&&!r.some(x=>!x[4]&&x[0]===d[0]&&x[1]===d[1]&&x[2]===d[2]&&x[3]>d[3]));if(ix==='VAET')r=r.filter(d=>d[1]==='track');if(ix==='AVET')r=r.filter(d=>d[1]!=='track');
+return r.slice().sort((a,b)=>{for(const i of O[ix]){const p=String(a[i]),q=String(b[i]);if(p!==q)return p<q?-1:1}return a[3]-b[3]||a[4]-b[4]})}
+function datom(){$('dt').value=S.dt;$('dv').textContent=`As of transaction ${S.dt}: ${TX[S.dt-1]}`;$('dh').checked=!!S.dh;btns('di',Object.keys(O),i=>Object.keys(O)[i]===S.di,i=>{S.di=Object.keys(O)[i];datom()});
+const ord=[...O[S.di],3],nm=['entity','attribute','value','tx'],r=dview(S.dt,S.di,S.dh);
+$('do').innerHTML=`<thead><tr>${ord.map(i=>`<th>${nm[i]}</th>`).join('')}${S.dh?'<th>added?</th>':''}</tr></thead><tbody>${r.map(d=>`<tr class="${d[4]?'':'gone'}">${ord.map(i=>`<td>${i===1?':'+d[1]:d[i]}</td>`).join('')}${S.dh?`<td>${d[4]?'yes':'removed'}</td>`:''}</tr>`).join('')||'<tr><td>No links yet</td></tr>'}</tbody>`;$('dx').textContent=OX[S.di]}
+/* fewest indexes: chain cover by bipartite matching */
+const sets=[1,2,4,3,5,6,7],nmS=m=>['x','y','z'].filter((_,i)=>m>>i&1).join(', ');
+function cover(q){const sub=(a,b)=>a!==b&&(a&b)===a,mt={};const aug=(a,seen)=>{for(const b of q)if(sub(a,b)&&!seen.has(b)){seen.add(b);if(mt[b]==null||aug(mt[b],seen)){mt[b]=a;return true}}return false};for(const a of q)aug(a,new Set());
+const next={};for(const b in mt)next[mt[b]]=+b;return q.filter(a=>mt[a]==null).map(a=>{const c=[a];while(next[c.at(-1)]!=null)c.push(next[c.at(-1)]);return c})}
+function idx(){btns('ic',sets.map(nmS),i=>S.ic.includes(sets[i]),i=>{const m=sets[i];S.ic=S.ic.includes(m)?S.ic.filter(x=>x!==m):[...S.ic,m];idx()});const c=cover(sets.filter(s=>S.ic.includes(s)));
+$('iv').textContent=c.length?`${S.ic.length} ${S.ic.length>1?'searches':'search'}, ${c.length} ${c.length>1?'indexes':'index'}`:'Pick a search';
+$('io').innerHTML=c.map(ch=>{let p=0,o=[];for(const m of ch){o.push(...['x','y','z'].filter((_,i)=>(m&~p)>>i&1));p=m}return`<li><b>Sorted by ${o.join(', then ')}</b><p>Serves ${ch.map(m=>'{'+nmS(m)+'}').join(' and ')}</p></li>`}).join('')}
+/* incremental: changes per round */
+const E=[['Close Ash to Birch','ash-birch',0],['Close Cove to Dale','cove-dale',0],['Open Ash to Elm','ash-elm',1]],G=T.slice(0,6).map(key);
+function rounds(ts){const known=new Set(['ash']);let d=['ash'];const r=[d];while(d.length){const n=[];for(const x of d)for(const t of ts){const[a,b]=t.split('-');if(a===x&&!known.has(b)){known.add(b);n.push(b)}}if(!n.length)break;r.push(n);d=n}return r}
+function counting(ts,rem){const inn=new Set(rounds(ts).flat()),c={};for(const x of inn)c[x]=x==='ash'?1:0;for(const t of ts){const[a,b]=t.split('-');if(inn.has(a))c[b]++}let q=[rem];while(q.length){const[a,b]=q.pop().split('-');c[b]--;if(!c[b]){inn.delete(b);for(const t of ts)if(t!==rem&&t.startsWith(b+'-'))q.push(t)}}return[inn,c]}
+function incr(){btns('ze',E.map(e=>e[0]),i=>i===S.ze,i=>{S.ze=i;incr()});const[,t,add]=E[S.ze],aft=add?[...G,t]:G.filter(x=>x!==t),a=rounds(G),b=rounds(aft),L=Math.max(a.length,b.length);let h='<thead><tr><th>Round</th><th>New before</th><th>New after</th><th>Change</th></tr></thead><tbody>';
+for(let i=0;i<L;i++){const p=a[i]||[],q=b[i]||[],ch=[...q.filter(x=>!p.includes(x)).map(x=>'+'+cap(x)),...p.filter(x=>!q.includes(x)).map(x=>'−'+cap(x))];h+=`<tr><td>${i}</td><td>${p.map(cap).join(', ')||'–'}</td><td>${q.map(cap).join(', ')||'–'}</td><td><b>${ch.join(', ')||'none'}</b></td></tr>`}$('zt').innerHTML=h+'</tbody>';
+const A=a.flat(),B=b.flat(),lost=A.filter(x=>!B.includes(x)),got=B.filter(x=>!A.includes(x));
+$('zr').innerHTML='<b>By round:</b> '+(lost.length?`${list(lost.map(cap))} can no longer be reached. Correct.`:got.length?`${list(got.map(cap))} can now be reached.`:'the rounds shift, but the changes cancel out. The final answer is the same, so nothing is sent on.');
+if(add)$('zc').innerHTML='<b>By counting:</b> also fine here. Adding facts is never the problem.';else{const[k,c]=counting(G,t),bad=[...k].filter(x=>!B.includes(x));$('zc').innerHTML='<b>By counting:</b> '+(bad.length?`${cap(t.split('-')[1])} still has a count of ${c[t.split('-')[1]]}, so ${list(bad.map(cap))} wrongly stay reachable.`:'correct this time, because the lost station wasn’t held up by a loop.')}}
+/* a very small Prolog: constants are lower case, variables are not */
+const F=['ash-birch','birch-cove','birch-elm','cove-dale','dale-birch','elm-fern'],F2=['ash-birch','birch-elm','birch-cove','cove-dale','dale-birch','elm-fern'];
+const RR=[['reach',['X','Y'],[['track','X','Y']]],['reach',['X','Y'],[['track','X','Z'],['reach','Z','Y']]]],LR=[['reach',['X','Y'],[['reach','X','Z'],['track','Z','Y']]],['reach',['X','Y'],[['track','X','Y']]]];
+const PM=[['Tracks as listed',RR,F],['Elm track listed first',RR,F2],['Rule calls itself first',LR,F]];
+function prolog(mode,max){const[,rules,fs]=PM[mode],cl=[...fs.map(f=>['track',f.split('-'),[]]),...rules];let id=0,goals=[['reach','ash','fern']],b={},cps=[],st=[],seen=new Set();
+const isV=x=>/^[A-Z]/.test(x),val=x=>{while(isV(x)&&x in b)x=b[x];return x},show=g=>`${g[0]}(${g.slice(1).map(val).join(', ')})`;
+const unify=(as,bs)=>{for(let i=0;i<as.length;i++){const p=val(as[i]),q=val(bs[i]);if(p===q)continue;if(isV(p))b[p]=q;else if(isV(q))b[q]=p;else return false}return true};
+const ren=(c,n)=>[c[0],c[1].map(x=>isV(x)?x+n:x),c[2].map(g=>[g[0],...g.slice(1).map(x=>isV(x)?x+n:x)])];
+const can=(g,from)=>{for(let i=from;i<cl.length;i++){if(cl[i][0]!==g[0])continue;const s=b;b={...b};const ok=unify(ren(cl[i],'?')[1],g.slice(1));b=s;if(ok)return i}return-1};
+const snap=(e,end)=>st.push({g:goals.map(show),c:cps.map(c=>c.d),e,end});snap('The question.');
+const name=i=>i<fs.length?`fact track(${fs[i].replace('-',', ')})`:`rule ${i-fs.length+1}`;
+let from=0,pre='';while(st.length<max){if(!goals.length){snap(pre+'No goals left. Found a way.',1);break}const g=goals[0],i=can(g,from);
+if(i<0){if(!cps.length){snap('No choices left. The answer is no.',1);break}const c=cps.pop();goals=c.goals;b=c.b;from=c.i;pre='Dead end, so back up. ';if(st.length)st.at(-1);continue}
+const loop=g[0]==='reach'?(()=>{const k=show(g).replace(/[A-Z]\d+/g,'_'),s=seen.has(k);seen.add(k);return s&&from===0})():false;
+const text=show(g),j=can(g,i+1);if(j>=0)cps.push({goals,b:{...b},i:j,d:`${text}: next is ${name(j)}`});const r=ren(cl[i],++id);unify(r[1],g.slice(1));goals=[...r[2],...goals.slice(1)];
+snap(`${pre}${text} matches ${name(i)}.${loop?' It has asked this before, so it’s going round in circles.':''}`);st.at(-1).loop=loop;pre='';from=0}return st}
+function plog(){btns('pm',PM.map(p=>p[0]),i=>i===S.pm,i=>{S.pm=i;S.pk=0;plog()});const[,r,f]=PM[S.pm],st=prolog(S.pm,121);S.pk=Math.min(S.pk,st.length-1);const s=st[S.pk];
+$('pc').textContent=f.map(x=>`track(${x.replace('-',', ')}).`).reduce((a,x,i)=>a+x+(i%2?'\n':'  '),'')+'\n'+r.map((c,i)=>`${c[0]}(${c[1].join(', ')}) :- ${c[2].map(g=>`${g[0]}(${g.slice(1).join(', ')})`).join(', ')}.   % rule ${i+1}`).join('\n');
+const more=(a,n)=>a.slice(0,n).map(x=>`<code>${esc(x)}</code>`).join('<br>')+(a.length>n?`<br>and ${a.length-n} more`:'');
+$('pg').innerHTML=s.g.length?more(s.g,3):'none';$('ph').innerHTML=s.c.length?more(s.c.slice().reverse(),3):'none';$('pe').textContent=`Step ${S.pk}. ${s.e}`+(S.pk===120?' This demo stops here. Prolog would carry on until it ran out of memory or patience.':'');$('pn').disabled=$('pf').disabled=S.pk===st.length-1}
+/* stable models: head, positive, negative */
+const A=[['Either, or',[['p',[],['q']],['q',[],['p']]]],['Contradiction',[['p',[],['p']]]],['One answer',[['p',[],[]],['r',['p','q'],[]],['s',['p'],['q']]]],['A loop of stations',[['closed',[],[]],['birch',[],['closed']],['birch',['dale'],[]],['cove',['birch'],[]],['dale',['cove'],[]]]]];
+const atoms=P=>[...new Set(P.flatMap(r=>[r[0],...r[1],...r[2]]))].sort();
+function reduct(P,I){const R=P.filter(r=>!r[2].some(x=>I.includes(x))),m=new Set();let ch=1;while(ch){ch=0;for(const r of R)if(!m.has(r[0])&&r[1].every(x=>m.has(x))){m.add(r[0]);ch=1}}return[...m].sort()}
+const same=(a,b)=>a.length===b.length&&a.every(x=>b.includes(x)),setS=a=>a.length?'{'+a.join(', ')+'}':'the empty set';
+const supported=(P,I)=>atoms(P).every(x=>I.includes(x)===P.some(r=>r[0]===x&&r[1].every(y=>I.includes(y))&&!r[2].some(y=>I.includes(y))));
+function stable(P){const at=atoms(P),o=[];for(let m=0;m<1<<at.length;m++){const I=at.filter((_,i)=>m>>i&1);if(same(I,reduct(P,I)))o.push(I)}return o}
+function red(){const P=A[S.rp][1],at=atoms(P),I=S.ra.filter(x=>at.includes(x)),m=reduct(P,I),ok=same(I,m);
+btns('rp',A.map(a=>a[0]),i=>i===S.rp,i=>{S.rp=i;S.ra=i===3?atoms(A[3][1]):i===2?['p','q']:['p'];red()});btns('ra',at,i=>I.includes(at[i]),i=>{const x=at[i];S.ra=I.includes(x)?I.filter(y=>y!==x):[...I,x];red()});
+$('rs').innerHTML=P.map(([h,p,n])=>{const out=n.some(x=>I.includes(x)),b=[...p,...n.map(x=>out?'not '+x:`<s>not ${x}</s>`)].join(', '),t=h+(b?' :- '+b:'')+'.';return out?`<s>${t}</s>`:t}).join('\n');
+$('rv').textContent=ok?'Stable':'Not stable';$('rw').textContent=`Your guess is ${setS(I)}. Running the rules that are left gives ${setS(m)}.`+(!ok&&supported(P,I)?' Each fact does have a rule behind it, but they only hold each other up. This is an unfounded set.':'');
+const s=stable(P);$('rx').textContent=s.length?`This program has ${s.length===1?'one answer set':s.length+' answer sets'}: ${s.map(setS).join(' and ')}.`:'This program has no answer sets at all.'}
+/* tiny CDCL(T): one either/or, difference constraints checked by Bellman-Ford */
+function theory(cs){/* each c: u - v <= w */const V=['0','e','l'],d={0:0,e:0,l:0},p={};let x=null;for(let k=0;k<=V.length;k++){x=null;for(const c of cs)if(d[c.v]+c.w<d[c.u]){d[c.u]=d[c.v]+c.w;p[c.u]=c;x=c.u}if(!x)return{ok:1,e:d.e-d[0],l:d.l-d[0]}}for(let i=0;i<V.length;i++)x=p[x].v;const cy=[];let y=x;do{cy.push(p[y]);y=p[y].v}while(y!==x);return{ok:0,core:cy}}
+const tm=m=>'9:'+String(m).padStart(2,'0');
+function smtRun(L){const base=[{u:'0',v:'e',w:0,n:'express at 9:00 or later'},{u:'e',v:'0',w:15,n:'express by 9:15'},{u:'0',v:'l',w:-6,n:'local at 9:06 or later'},{u:'l',v:'0',w:L,n:`local by ${tm(L)}`}],br=[{u:'l',v:'e',w:-10,n:'express 10 minutes after the local'},{u:'e',v:'l',w:-10,n:'local 10 minutes after the express'}],out=[];
+for(const b of br){out.push(`<b>Driver:</b> try “${b.n}”.`);const r=theory([...base,b]);if(r.ok){out.push('<b>Arithmetic:</b> that works.');return{out,e:r.e,l:r.l}}out.push(`<b>Arithmetic:</b> no. These clash: ${list(r.core.map(c=>c.n))}.`);out.push(`<b>Driver:</b> learns never to try “${b.n}” with those again.`)}out.push('<b>Driver:</b> no options are left.');return{out,no:1}}
+function sm(){$('sm').value=S.sm;$('sv').textContent=tm(S.sm);const r=smtRun(S.sm);$('so').innerHTML=r.out.map(x=>`<li>${x}</li>`).join('');$('sr').textContent=r.no?'Impossible':`Express at ${tm(r.e)}, local at ${tm(r.l)}`}
+$('ln').oninput=e=>{S.ln=+e.target.value;ladder()};$('dt').oninput=e=>{S.dt=+e.target.value;datom()};$('dh').onchange=e=>{S.dh=e.target.checked?1:0;datom()};$('sm').oninput=e=>{S.sm=+e.target.value;sm()};
+$('pn').onclick=()=>{S.pk++;plog()};$('pf').onclick=()=>{S.pk+=10;plog()};$('pr').onclick=()=>{S.pk=0;plog()};
+const all=()=>{ladder();ment();datom();idx();incr();plog();red();sm()};all.t={calls,cover,sets,rounds,counting,G,prolog,stable,A,smtRun,dview,E};return all})();
+function start(d){Object.assign(S,d||{});$('cks').innerHTML=K.map((c,i)=>`<label class="ck"><input type="checkbox" id="c${i}" data-i="${i}" ${S.on[i]?'checked':''}><span>${c[0]}</span></label>`).join('');map();count();asp();smt();opt();deep()}
+const h=window.claude?.hot;h?.snapshot?.(()=>S);h?.ready?h.ready(start):start(h?.data);
+}</script></body></html>

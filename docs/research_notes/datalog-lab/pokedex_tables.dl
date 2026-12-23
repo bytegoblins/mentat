@@ -1,0 +1,37 @@
+% The lab's queries on the Pokédex's own tables, used in place. Declarations
+% from `:propose`, shortened to the columns needed.
+.rel pokemon(id: int, name "identifier": text, species "species_id": int) key id table "pokemon"
+.rel move(id: int, name "identifier": text) key id table "moves"
+.rel type(id: int, name "identifier": text) key id table "types"
+.rel egg_group(id: int, name "identifier": text) key id table "egg_groups"
+.rel version(id: int, name "identifier": text) key id table "version_groups"
+.rel method(id: int, name "identifier": text) key id table "pokemon_move_methods"
+.rel learns(pokemon "pokemon_id": pokemon, move "move_id": move, version "version_group_id": version, method "pokemon_move_method_id": method, level: int) table "pokemon_moves"
+.rel in_egg_group(species "species_id": int, egg_group "egg_group_id": egg_group) table "pokemon_egg_groups"
+.rel has_type(pokemon "pokemon_id": pokemon, type "type_id": type) table "pokemon_types"
+.rel efficacy(attack "damage_type_id": type, target "target_type_id": type, factor "damage_factor": int) table "type_efficacy"
+q1a(G, P) :- move(id: M, name: flamethrower), method(id: H, name: "level-up"),
+    learns(pokemon: I, move: M, method: H), pokemon(I, P, S),
+    in_egg_group(S, E), egg_group(E, G).
+
+q1c(P) :- move(id: M, name: flamethrower), version(id: V, name: "scarlet-violet"),
+    learns(pokemon: I, move: M, version: V), pokemon(id: I, name: P).
+
+q2(P) :- type(id: A, name: poison), efficacy(A, T, 200), has_type(I, T),
+    pokemon(id: I, name: P),
+    learns(pokemon: I, move: B), move(id: B, name: brine),
+    learns(pokemon: I, move: C), move(id: C, name: "ice-beam").
+
+q3(N, L) :- pokemon(id: I, name: pikachu), version(id: V, name: "scarlet-violet"),
+    learns(pokemon: I, move: M, version: V, level: L), move(id: M, name: N).
+
+% Q1b, pairs that share an egg group, three ways.
+%  - split so that no step repeats a row
+fire(I) :- move(id: M, name: flamethrower), learns(pokemon: I, move: M).
+fire_group(P, E) :- fire(I), pokemon(I, P, S), in_egg_group(S, E).
+q1b(A, B) :- fire_group(A, E), fire_group(B, E), A < B.
+%  - the way you would first write it
+can(I, M) :- learns(pokemon: I, move: M).
+group(I, E) :- pokemon(id: I, species: S), in_egg_group(S, E).
+q1b_plain(A, B) :- can(I, M), can(J, M), move(id: M, name: flamethrower),
+    group(I, E), group(J, E), pokemon(id: I, name: A), pokemon(id: J, name: B), A < B.

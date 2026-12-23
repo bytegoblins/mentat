@@ -24,7 +24,7 @@ Background and evidence for the review items: the deep-dive write-up
 A minimal Datalog on Turso with declared, typed relations in place of the
 `datoms` schema. It is a separate crate, and the `datoms` code below keeps
 working. Language: `crates/datalog/src/lib.rs`. Design, decisions and
-measurements: `research_notes/minimal-datalog-on-turso.md`. Property tests:
+measurements: `docs/research_notes/minimal-datalog-on-turso.md`. Property tests:
 `crates/datalog-ephyra/README.md`.
 
 Built: facts, keys, rules, `not`, sums and counts, recursion with
@@ -32,8 +32,6 @@ Built: facts, keys, rules, `not`, sums and counts, recursion with
 updates and deletes, existing SQLite tables, `frozen` and `.store`.
 
 Housekeeping:
-- [ ] Commit it: the crate, `crates/datalog-ephyra`, the research notes and
-      `crates/turso/examples` are all untracked so far.
 - [ ] CI: a job for `cargo test -p mentat_datalog` and `make test-ephyra`.
       Neither runs today, and a plain `cargo test` skips both.
 - [ ] Trim `target/` (8.6 GB on 2026-12-23, of which `target/ephyra` 0.9).

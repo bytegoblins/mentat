@@ -9,7 +9,7 @@
 // specific language governing permissions and limitations under the License.
 
 //! Runs an annotated SQL script on the pinned Turso, for schema and fixpoint
-//! experiments. See `research_notes/datalog-lab/README.md`.
+//! experiments. See `docs/research_notes/datalog-lab/README.md`.
 //!
 //!     schema_lab DB SCRIPT [TIMEOUT_SECS]
 //!

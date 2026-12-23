@@ -13,6 +13,7 @@ mdbook serve docs      # live preview
 
 Kept alongside the book (not part of it): design notes and plans
 (`design/`, `superpowers/`, `*-plan.md`, `turso-backend.md`,
-`datalog-planner.md`), benchmark write-ups (`benchmarks/`),
+`datalog-planner.md`), research for the new Datalog engine (`research_notes/`,
+`reports/`), benchmark write-ups (`benchmarks/`),
 `RESUME-CHECKPOINT.md`, `crates-io-publishing.md` and `CONTRIBUTING.md`. Some of these describe the PostgreSQL and DuckDB backends,
 which were removed in December 2026; they are history.

@@ -1,0 +1,2 @@
+--@ query Q1b as rules: can(p) deduplicated first
+WITH can AS MATERIALIZED (SELECT DISTINCT x.pokemon_id AS p FROM moves m, pokemon_moves x WHERE m.identifier = 'flamethrower' AND x.move_id = m.id), g AS MATERIALIZED (SELECT DISTINCT p.identifier AS n, eg.egg_group_id AS g FROM can, pokemon p, pokemon_egg_groups eg WHERE p.id = can.p AND eg.species_id = p.species_id) SELECT DISTINCT a.n, b.n FROM g a, g b WHERE a.g = b.g AND a.n < b.n;

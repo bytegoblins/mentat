@@ -1,0 +1,2 @@
+--@ query Q1b as rules, B
+WITH can AS MATERIALIZED (SELECT DISTINCT xp.v AS p FROM "moves.identifier" m, "pokemon_moves.move_id" xm, "pokemon_moves.pokemon_id" xp WHERE m.v = 'flamethrower' AND xm.v = m.e AND xp.e = xm.e), g AS MATERIALIZED (SELECT DISTINCT n.v AS n, eg.v AS g FROM can, "pokemon.identifier" n, "pokemon.species_id" s, "pokemon_egg_groups.species_id" es, "pokemon_egg_groups.egg_group_id" eg WHERE n.e = can.p AND s.e = can.p AND es.v = s.v AND eg.e = es.e) SELECT DISTINCT a.n, b.n FROM g a, g b WHERE a.g = b.g AND a.n < b.n;

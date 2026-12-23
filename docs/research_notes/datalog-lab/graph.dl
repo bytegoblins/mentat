@@ -1,0 +1,33 @@
+% The lab's fixpoint experiments, for crates/datalog. See graph.sh.
+.rel chain(x: int, y: int)
+.rel edge(x: int, y: int, w: int)
+
+% Everything reachable along the chain, three ways to write it.
+left(A, B) :- chain(A, B).
+left(A, C) :- left(A, B), chain(B, C).
+right(A, B) :- chain(A, B).
+right(A, C) :- chain(A, B), right(B, C).
+both(A, B) :- short(A, B).
+both(A, C) :- both(A, B), both(B, C).
+short(A, B) :- chain(A, B), B <= 120.
+
+% Everything node 1 reaches, and how far it is.
+reach(A, B) :- edge(A, B, _).
+reach(A, C) :- reach(A, B), edge(B, C, _).
+reach_r(A, B) :- edge(A, B, _).
+reach_r(A, C) :- edge(A, B, _), reach_r(B, C).
+.rel dist_r(from: int, to: int, d: int) key from, to merge min(d)
+dist_r(A, A, 0) :- edge(x: A).
+dist_r(A, A, 0) :- edge(y: A).
+dist_r(A, C, D) :- edge(A, B, W), dist_r(B, C, E), D = E + W.
+.rel dist(from: int, to: int, d: int) key from, to merge min(d)
+dist(A, A, 0) :- edge(x: A).
+dist(A, C, D) :- dist(A, B, E), edge(B, C, W), D = E + W.
+
+% Connected components: each node takes the smallest label near it.
+.rel comp(node: int, label: int) key node merge min(label)
+comp(X, X) :- edge(x: X).
+comp(X, X) :- edge(y: X).
+comp(Y, L) :- comp(X, L), edge(x: X, y: Y).
+comp(Y, L) :- comp(X, L), edge(x: Y, y: X).
+
