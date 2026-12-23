@@ -2,7 +2,7 @@
 # One-time host bootstrap for the scale suite on a fresh AL2023 box (tested on
 # r6id.metal). Idempotent-ish: re-running skips finished steps.
 #   - RAID-0 every "Instance Storage" NVMe disk -> XFS at /nvme
-#   - toolchain: gcc/clang/rustup 1.90/python3.11 (bench.py's sqlite-ext backend)
+#   - toolchain: gcc/clang/rustup 1.90/python3.11 (bench.py)
 set -euxo pipefail
 NV=/nvme
 
@@ -21,5 +21,4 @@ command -v rustup >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --p
 source ~/.cargo/env
 rustup toolchain install 1.90 --profile minimal -c rustfmt -c clippy
 
-python3.11 -c 'import sqlite3; sqlite3.connect(":memory:").enable_load_extension(True)'
 echo BOOTSTRAP_OK

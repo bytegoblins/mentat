@@ -70,6 +70,52 @@ pub enum Term {
     Param(String),
     /// Only in comparisons and rule heads.
     Calc(Arith, Box<Term>, Box<Term>),
+    /// `distance(A, B)` and the like. In the same places.
+    Call(Func, Box<Term>, Box<Term>),
+}
+
+/// A function of two texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Func {
+    StartsWith,
+    EndsWith,
+    Contains,
+    /// The number of characters to change to get from one to the other.
+    Distance,
+}
+
+impl Func {
+    pub(crate) const ALL: [Func; 4] = [
+        Func::StartsWith,
+        Func::EndsWith,
+        Func::Contains,
+        Func::Distance,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Func::StartsWith => "starts_with",
+            Func::EndsWith => "ends_with",
+            Func::Contains => "contains",
+            Func::Distance => "distance",
+        }
+    }
+
+    pub(crate) fn named(name: &str) -> Option<Func> {
+        Func::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// `LIKE` would ignore case, and give `%` and `_` a meaning.
+    pub(crate) fn sql(self, a: &str, b: &str) -> String {
+        match self {
+            Func::StartsWith => format!("(substr({a}, 1, length({b})) = {b})"),
+            Func::EndsWith => {
+                format!("(substr({a}, length({a}) - length({b}) + 1) = {b})")
+            }
+            Func::Contains => format!("(instr({a}, {b}) > 0)"),
+            Func::Distance => format!("edit_distance({a}, {b})"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +238,8 @@ pub struct Relation {
     pub merge: Option<(Merge, String)>,
     /// The existing table to use.
     pub table: Option<String>,
+    /// Columns that `match` can look into.
+    pub search: Vec<String>,
     /// Whether earlier states can be queried.
     pub history: bool,
     /// Its rows can't change after the first load.

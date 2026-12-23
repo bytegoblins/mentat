@@ -2,8 +2,8 @@
 
 mentat implements Datomic's data model, transaction language, Datalog and
 pull. This page lists what matches Datomic, what differs, and what is
-missing, for the `mentat` library (and so the CLI, the C ABI and the SQLite
-extension). The Turso store and the browser build share the same front end,
+missing, for the `mentat` library. The Turso
+store, the CLI and the browser build share the same front end,
 minus fulltext, single-entity pull and scripting (see
 [Architecture](architecture.md#what-each-build-supports)).
 
@@ -21,7 +21,7 @@ minus fulltext, single-entity pull and scripting (see
 | Upsert (`:db.unique/identity`) | Complete, for tempids only; see [Upsert and moving a unique value](#upsert-and-moving-a-unique-value) |
 | Transaction metadata | Complete: annotate `"datomic.tx"` |
 | Negative tempids | Not supported: use string tempids |
-| `:db/fn` (database functions) | In mino rather than Clojure, with the `mino` feature or in the SQLite extension; see [Transaction functions](#transaction-functions) |
+| `:db/fn` (database functions) | In mino rather than Clojure, with the `mino` feature; see [Transaction functions](#transaction-functions) |
 
 ### Lookup refs in a list of values
 
@@ -157,7 +157,7 @@ it against earlier transactions or the clock, which Datomic does.
 ### Transaction functions
 
 Where the scripting interpreter is (the `mentat` library built with `mino`,
-and the SQLite extension; not the CLI, which runs on the Turso store), an ident
+not the CLI, which runs on the Turso store), an ident
 carrying `:db/fn` is a transaction function. Its value is mino (a Clojure
 dialect) source for `(fn [db & args] ...)` returning tx-data, which is
 spliced into the calling transaction, and may itself invoke tx-functions,
@@ -174,7 +174,7 @@ built-ins or lookup refs:
 ```
 
 The function sees the database as of the start of the transaction, as in
-Datomic, and runs in the same sandbox as `edn_eval`: no filesystem or
+Datomic, and runs in the same [sandbox](scripting.md#security) as scripts: no filesystem or
 network, and bounded steps, heap and depth. `MENTAT_TXFN_MAX_DEPTH`
 (default 16) bounds tx-functions calling tx-functions. The store defines the
 `:db/fn` attribute the first time a transaction installs a function. Use

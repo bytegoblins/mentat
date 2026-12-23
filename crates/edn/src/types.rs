@@ -12,7 +12,6 @@
 
 use std::cmp::{Ord, Ordering, PartialOrd};
 use std::collections::{BTreeMap, BTreeSet, LinkedList};
-use std::f64;
 use std::fmt::{Display, Formatter};
 
 use jiff::Timestamp;
@@ -672,7 +671,6 @@ mod test {
 
     use std::cmp::Ordering;
     use std::collections::{BTreeMap, BTreeSet, LinkedList};
-    use std::f64;
     use std::iter::FromIterator;
 
     use crate::parse;

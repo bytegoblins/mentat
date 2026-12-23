@@ -90,10 +90,7 @@ impl Env {
             if let Some(t) = cur.aliases.borrow().get(alias) {
                 return Some(t.clone());
             }
-            match &cur.parent {
-                Some(p) => cur = p,
-                None => return None,
-            }
+            cur = cur.parent.as_ref()?;
         }
     }
 
@@ -103,10 +100,7 @@ impl Env {
             if let Some(v) = cur.bindings.borrow().get(sym) {
                 return Some(v.clone());
             }
-            match &cur.parent {
-                Some(p) => cur = p,
-                None => return None,
-            }
+            cur = cur.parent.as_ref()?;
         }
     }
 

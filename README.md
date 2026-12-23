@@ -10,9 +10,6 @@ It ships as:
 
 - **The `mentat` library** (package `mentatdb`): a store on SQLite, through
   rusqlite. A REPL/batch CLI (`crates/sqlite/cli`) is built on it.
-- **A SQLite loadable extension** (`mentat_sqlite_ext`), so any SQLite host
-  can call mentat from SQL through `edn_t`, `edn_q`, `edn_pull` and
-  `edn_eval`.
 - **A Turso store** (`crates/turso`) on
   [Turso](https://github.com/tursodatabase/turso), the Rust rewrite of SQLite.
   It is meant to become the only storage engine (see [`TODO.md`](TODO.md));
@@ -22,11 +19,26 @@ It ships as:
 
 Every one of these parses queries, transactions and schema with the same
 `edn`, `core-traits` and `core` crates and compiles Datalog with the same
-algebrizer, so a query means the same thing everywhere. Mentat descends from
-Mozilla's [Project Mentat](https://github.com/mozilla/mentat).
+algebrizer, so a query means the same thing everywhere.
 
 Datomic is a trademark of its owner; this project is an independent
 reimplementation of the model, not affiliated with or endorsed by Datomic.
+
+## Origins
+
+This repository is a fork of a fork:
+
+1. [mozilla/mentat](https://github.com/mozilla/mentat): the original Project
+   Mentat, started at Mozilla in 2016 and no longer developed there.
+2. [gregburd/mentat](https://codeberg.org/gregburd/mentat) on Codeberg: Greg
+   Burd's fork, which carried it on from 2020.
+3. This repository, forked from the Codeberg one in December 2026. Its focus is
+   Turso as the only storage engine, and a new typed Datalog engine in
+   [`crates/datalog`](crates/datalog) (experimental). The PostgreSQL and DuckDB
+   backends were removed here; the Codeberg repository has them.
+
+The full history of all three is kept, along with their copyright notices. This
+fork is not affiliated with or endorsed by Mozilla.
 
 ## New to EDN or Datalog?
 
@@ -50,8 +62,8 @@ in [`docs/src/`](docs/src/).
 
 - [Architecture](docs/src/architecture.md): the front end, the storage
   seam, and the crate map.
-- [Scripting](docs/src/scripting.md): the mino `mentat.store/*` surface and
-  `edn_eval`, with the security model.
+- [Scripting](docs/src/scripting.md): the mino `mentat.store/*` surface,
+  with the security model.
 
 ---
 
@@ -71,7 +83,7 @@ Add it to a Rust project:
 # From crates.io (the package is `mentatdb`; the crate is still `mentat`):
 mentatdb = "1.12"
 # or track the repo:
-# mentat = { package = "mentatdb", git = "https://codeberg.org/gregburd/mentat" }
+# mentat = { package = "mentatdb", git = "https://github.com/bytegoblins/mentat" }
 ```
 
 If several threads read the store at once, also add this to your project's
@@ -125,37 +137,6 @@ The embedded side also ships a CLI (`crates/sqlite/cli`).
 
 ---
 
-## SQLite loadable extension (`mentat_sqlite_ext`)
-
-`crates/sqlite/ext` builds `libmentat_sqlite.so`, a SQLite loadable extension
-with four SQL functions. Any SQLite host can load it: the `sqlite3` CLI,
-Python's `sqlite3`, or an application that calls `sqlite3_load_extension`. It
-embeds its own copy of the mentat engine (with its own SQLite) and reaches the
-host only through the host's API table, so it never shares a file handle with
-the host. For that reason `db_path` must not be the host's own database file.
-
-```bash
-cargo build --release -p mentat_sqlite_ext   # -> target/release/libmentat_sqlite.so
-```
-
-```sql
--- sqlite3
-.load ./target/release/libmentat_sqlite
-SELECT edn_t('/tmp/demo.mentat', '[{:db/ident :person/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one}]');
-SELECT edn_t('/tmp/demo.mentat', '[{:person/name "Alice"} {:person/name "Bob"}]');
-
--- edn_q returns JSON, so json_each() turns it into rows you can join.
-SELECT json_extract(r.value, '$[1]') AS name
-FROM json_each(edn_q('/tmp/demo.mentat',
-       '[:find ?e ?name :where [?e :person/name ?name]]', '{}'), '$.results') AS r;
-```
-
-The functions are registered `SQLITE_DIRECTONLY`, so they can't be called from
-views or triggers in a database schema you don't control. Host SQLite 3.30 or
-newer is required. It is a workspace member but not a default member. See [`crates/sqlite/ext/README.md`](crates/sqlite/ext/README.md).
-
----
-
 ## Browser build and Turso store
 
 `crates/turso` stores mentat's tables in Turso; `crates/wasm` compiles that
@@ -179,7 +160,7 @@ The page needs a web server: browsers will not load ES modules or wasm from
 
 `benchmarks/scale/` is a scale and load suite (bulk load, point lookup, ref
 traversal, aggregates, pull, as-of/since, `:in` bindings, concurrency) for the
-embedded store and the SQLite extension; see
+embedded store; see
 [`benchmarks/scale/README.md`](benchmarks/scale/README.md). Past results,
 including runs of the removed PostgreSQL and DuckDB backends, are in
 [`benchmarks/results/`](benchmarks/results/).
@@ -210,22 +191,9 @@ Tuning also runs on its own after a number of queries.
 
 Mentat embeds [mino](docs/src/scripting.md), a Clojure-dialect interpreter
 (`crates/mino`), which exposes a `mentat.store/*` surface for scripting
-transactions and queries. Use it from Rust (the `mino` feature of `mentat`)
-or from SQL through the
-SQLite extension's `edn_eval(db_path, script)`, where `(mentat.store/open)`
-with no argument opens the store at `db_path`:
+transactions and queries from Rust (the `mino` feature of `mentat`).
 
-```sql
-SELECT edn_eval('/tmp/demo.mentat', '
-  (let [conn (mentat.store/open)]
-    (mentat.store/transact conn [{:person/name "Bob"}])
-    (mentat.store/q (mentat.store/db conn)
-                    (quote [:find ?name :where [?e :person/name ?name]])))');
-```
-
-### Security: `edn_eval`
-
-The extension builds the interpreter **sandboxed** and **resource-limited**:
+The interpreter is **sandboxed** and **resource-limited**:
 
 - **Sandboxed.** It is built with `mino_rs::Interpreter::sandboxed()`: the
   language, regex, bignum, atoms, and the `mentat.store/*` surface are present,
@@ -236,7 +204,7 @@ The extension builds the interpreter **sandboxed** and **resource-limited**:
   Exceeding one throws an `:eval/limit` error instead of hanging, exhausting
   memory, or overflowing the stack.
 
-The extension runs inside your own process, so the sandbox mainly stops a
+The interpreter runs inside your own process, so the sandbox mainly stops a
 script from reaching the host filesystem.
 
 ---

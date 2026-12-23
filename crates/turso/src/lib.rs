@@ -16,10 +16,12 @@
 //! See `TODO.md` section 3 and `docs/turso-backend.md`.
 
 mod conn;
+mod distance;
 pub mod store;
 pub mod vdbe;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod wasm_io;
 
 pub use conn::{TursoConn, TursoOptions};
+pub use distance::distance;
 pub use store::TursoStore;

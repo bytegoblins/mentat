@@ -19,6 +19,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use sql_traits::conn::{SqlConn, SqlValue};
 
@@ -50,17 +51,20 @@ impl Store {
 }
 
 /// What we know since the database was opened.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Known {
     /// Stored relations whose rows are right.
     ready: RefCell<BTreeSet<String>>,
     hashes: RefCell<BTreeMap<String, i64>>,
+    /// Indexes for `match` that were up to date when we first looked.
+    pub fresh: RefCell<BTreeSet<String>>,
 }
 
 impl Known {
-    pub fn forget_all(&self) {
-        self.ready.borrow_mut().clear();
-        self.hashes.borrow_mut().clear();
+    pub fn restore(&self, old: &Known) {
+        self.ready.replace(old.ready.borrow().clone());
+        self.hashes.replace(old.hashes.borrow().clone());
+        self.fresh.replace(old.fresh.borrow().clone());
     }
 
     pub fn rules_changed(&self) {
@@ -129,6 +133,7 @@ fn saved(schema: &Schema, rel: &str) -> Rel {
         history: false,
         frozen: true,
         unique: true,
+        search: Vec::new(),
         indexes,
     }
 }
@@ -177,18 +182,28 @@ fn hash(v: impl Hash) -> i64 {
 }
 
 impl<C: SqlConn> Db<C> {
-    /// The schema for reading `rule`, in which stored relations are tables.
-    /// Fills those that need it.
-    pub(crate) fn with_stores(&self, schema: &Schema, rule: &IrRule) -> Result<Schema> {
+    /// The schema for reading `rule`, in which stored relations are tables, and
+    /// those relations. Fills those that need it.
+    pub(crate) fn with_stores(
+        &self,
+        schema: &Arc<Schema>,
+        rule: &IrRule,
+    ) -> Result<(Arc<Schema>, Vec<String>)> {
         self.stores_for(schema, rule, &mut Vec::new())
     }
 
     /// `busy`: those being filled, which have to use their rules.
-    fn stores_for(&self, schema: &Schema, rule: &IrRule, busy: &mut Vec<String>) -> Result<Schema> {
-        let mut out = schema.clone();
+    fn stores_for(
+        &self,
+        schema: &Arc<Schema>,
+        rule: &IrRule,
+        busy: &mut Vec<String>,
+    ) -> Result<(Arc<Schema>, Vec<String>)> {
+        let mut found = Vec::new();
         if self.state.stores.is_empty() {
-            return Ok(out);
+            return Ok((Arc::clone(schema), found));
         }
+        let mut out = (**schema).clone();
         let names: Vec<String> = self.state.stores.iter().map(Store::rel).collect();
         let (mut open, mut seen) = (vec![rule], BTreeSet::new());
         while let Some(r) = open.pop() {
@@ -209,12 +224,20 @@ impl<C: SqlConn> Db<C> {
                     g.retain(|n| *n != a.rel);
                 }
                 out.rels.insert(a.rel.clone(), saved(schema, &a.rel));
+                found.push(a.rel.clone());
             }
         }
-        Ok(out)
+        Ok((Arc::new(out), found))
     }
 
-    fn fill(&self, schema: &Schema, name: &str, busy: &mut Vec<String>) -> Result<()> {
+    pub(crate) fn fill_stores(&self, schema: &Arc<Schema>, stores: &[String]) -> Result<()> {
+        for s in stores {
+            self.fill(schema, s, &mut Vec::new())?;
+        }
+        Ok(())
+    }
+
+    fn fill(&self, schema: &Arc<Schema>, name: &str, busy: &mut Vec<String>) -> Result<()> {
         if self.known.ready.borrow().contains(name) {
             return Ok(());
         }
@@ -232,7 +255,7 @@ impl<C: SqlConn> Db<C> {
             busy.push(name.to_string());
             let inner = self.stores_for(schema, &all, busy);
             busy.pop();
-            let inner = inner?;
+            let (inner, _) = inner?;
             let cols: Vec<String> = rel
                 .cols
                 .iter()
@@ -268,7 +291,7 @@ impl<C: SqlConn> Db<C> {
 
     pub(crate) fn drop_store(&self, name: &str) -> Result<()> {
         self.known.ready.borrow_mut().remove(name);
-        self.indexed.borrow_mut().retain(|i| i.0 != name);
+        Arc::make_mut(&mut self.indexed.borrow_mut()).retain(|i| i.0 != name);
         let sql = format!("DROP TABLE IF EXISTS {}", quote(&table(name)));
         self.conn.execute_batch(&sql)?;
         let sql = "DELETE FROM _dl_stored WHERE rel = ?";

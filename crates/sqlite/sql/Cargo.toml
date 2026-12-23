@@ -33,3 +33,6 @@ version = "=1.22.0"
 package = "mentat_sql_traits"
 path = "../sql-traits"
 version = "=1.22.0"
+
+# Does not use the workspace lints.
+[lints]

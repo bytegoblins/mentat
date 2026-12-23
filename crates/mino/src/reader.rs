@@ -501,7 +501,7 @@ impl<'a> Reader<'a> {
                             _ => {
                                 return Err(ReadError::Malformed(format!(
                                     "invalid UUID string: {}",
-                                    &**s
+                                    **s
                                 )))
                             }
                         },

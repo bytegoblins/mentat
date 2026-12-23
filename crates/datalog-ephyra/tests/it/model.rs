@@ -327,6 +327,27 @@ pub enum Expr {
     /// Only on its own in a comparison.
     Param(V),
     Calc(Arith, Box<Expr>, Box<Expr>),
+    /// Of two texts, none of them calculated.
+    Call(Func, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Func {
+    StartsWith,
+    EndsWith,
+    Contains,
+    Distance,
+}
+
+impl Func {
+    pub fn name(self) -> &'static str {
+        match self {
+            Func::StartsWith => "starts_with",
+            Func::EndsWith => "ends_with",
+            Func::Contains => "contains",
+            Func::Distance => "distance",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -476,6 +497,37 @@ pub enum Step {
     Drop(usize),
     Reopen,
     Analyze,
+    /// Steps in one transaction, or a part of one.
+    Tx(Vec<Step>, End),
+}
+
+/// How a transaction ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Commit,
+    Rollback,
+    /// Without saying so.
+    Dropped,
+    /// `what_if`, the only one that fits inside another.
+    WhatIf,
+}
+
+impl Step {
+    /// It, and the steps in it.
+    pub fn all(&self) -> Vec<&Step> {
+        let mut out = vec![self];
+        if let Step::Tx(steps, _) = self {
+            out.extend(steps.iter().flat_map(Step::all));
+        }
+        out
+    }
+
+    pub fn all_mut(&mut self, f: &mut dyn FnMut(&mut Step)) {
+        f(self);
+        if let Step::Tx(steps, _) = self {
+            steps.iter_mut().for_each(|s| s.all_mut(f));
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -485,6 +537,10 @@ pub struct Case {
     pub old: [usize; BASE.len()],
     /// Has ints near the largest and the smallest.
     pub big: bool,
+    /// Someone watches all relations.
+    pub watch: bool,
+    /// Programs without declarations are prepared the first time, and kept.
+    pub prepared: bool,
     pub facts: Vec<(usize, Row)>,
     pub defs: Vec<Def>,
     pub steps: Vec<Step>,
@@ -528,7 +584,7 @@ impl Case {
 pub fn each_var(e: &Expr, f: &mut dyn FnMut(usize)) {
     match e {
         Expr::Var(v) => f(*v),
-        Expr::Calc(_, a, b) => {
+        Expr::Calc(_, a, b) | Expr::Call(_, a, b) => {
             each_var(a, f);
             each_var(b, f);
         }
@@ -544,6 +600,15 @@ fn each_calc(e: &Expr, f: &mut dyn FnMut(&Expr, &Expr)) {
     }
 }
 
+/// Whether the caller gives a part of it.
+fn asks(e: &Expr) -> bool {
+    match e {
+        Expr::Param(_) => true,
+        Expr::Calc(_, a, b) | Expr::Call(_, a, b) => asks(a) || asks(b),
+        Expr::Var(_) | Expr::Const(_) => false,
+    }
+}
+
 /// The type of a calculation, or nothing if it isn't allowed. The numbers have
 /// to stay small and exact, so that neither overflow nor the order of a sum
 /// matters: ints are multiplied by a constant only, and reals are halved.
@@ -552,6 +617,16 @@ pub fn expr_ty(e: &Expr) -> Option<Ty> {
     match e {
         Expr::Var(v) => Some(VARS[*v].1),
         Expr::Const(v) | Expr::Param(v) => v.ty(),
+        Expr::Call(f, a, b) => {
+            let text = |e: &Expr| {
+                !matches!(e, Expr::Calc(..) | Expr::Call(..)) && expr_ty(e) == Some(Ty::Text)
+            };
+            let ty = match f {
+                Func::Distance => Ty::Int,
+                _ => Ty::Bool,
+            };
+            (text(a) && text(b)).then_some(ty)
+        }
         Expr::Calc(op, a, b) => {
             if matches!((&**a, &**b), (Expr::Param(_), _) | (_, Expr::Param(_))) {
                 return None;
@@ -655,9 +730,10 @@ impl Case {
         for l in body {
             match l {
                 Lit::Let(v, e) => {
-                    let plain = matches!(e, Expr::Var(_) | Expr::Const(_));
+                    let plain = !matches!(e, Expr::Calc(..));
                     if expr_ty(e) != Some(VARS[*v].1)
                         || matches!(e, Expr::Param(_))
+                        || (asks(e) && !at.params)
                         || (recursive && !plain)
                     {
                         return None;
@@ -710,8 +786,9 @@ impl Case {
                     let param = match (a, b) {
                         (Expr::Param(_), _) => return None,
                         (Expr::Var(v), Expr::Param(_)) => at.params && atoms.contains(v),
+                        (Expr::Call(..), Expr::Param(_)) => at.params,
                         (_, Expr::Param(_)) => return None,
-                        _ => true,
+                        _ => at.params || !(asks(a) || asks(b)),
                     };
                     let var = |e: &Expr| matches!(e, Expr::Var(_));
                     let same = x == y;
@@ -783,7 +860,7 @@ impl Case {
             if !known
                 || !ty_ok
                 || expr_ty(e).is_none()
-                || matches!(e, Expr::Param(_))
+                || asks(e)
                 || (calc && recursive && !merged)
                 || (zeros && divides(e))
             {
@@ -992,13 +1069,20 @@ impl Case {
             Step::Insert(r, rows) => rows.iter().all(|row| row_ok(*r, row)),
             Step::Drop(d) => *d < self.defs.len(),
             Step::Reopen | Step::Analyze => true,
+            Step::Tx(steps, end) => steps.iter().all(|s| {
+                let fits = match s {
+                    Step::Tx(_, inner) => *end != End::WhatIf && *inner == End::WhatIf,
+                    s => *s != Step::Reopen,
+                };
+                fits && self.step_ok(s)
+            }),
         }
     }
 
     fn bodies(&self) -> Vec<&[Lit]> {
         let rules = self.defs.iter().flat_map(|d| &d.rules);
         let mut out: Vec<&[Lit]> = rules.map(|r| &r.body[..]).collect();
-        for s in &self.steps {
+        for s in self.steps.iter().flat_map(Step::all) {
             let Step::Run {
                 decl,
                 changes,
@@ -1065,7 +1149,8 @@ impl Case {
             }
             _ => false,
         };
-        self.defs.iter().flat_map(|d| &d.rules).any(rule) || self.steps.iter().any(step)
+        self.defs.iter().flat_map(|d| &d.rules).any(rule)
+            || self.steps.iter().flat_map(Step::all).any(step)
     }
 
     /// Whether the engine should accept every part of this, except where the
@@ -1209,6 +1294,10 @@ impl Text {
             Expr::Var(v) => VARS[*v].0.into(),
             Expr::Const(v) => const_text(v),
             Expr::Param(v) => self.param(v),
+            Expr::Call(f, a, b) => {
+                let (a, b) = (self.expr(a), self.expr(b));
+                format!("{}({a}, {b})", f.name())
+            }
             Expr::Calc(op, a, b) => {
                 let mut part = |e: &Expr| match e {
                     Expr::Calc(..) => format!("({})", self.expr(e)),
@@ -1257,6 +1346,9 @@ impl Text {
             .map(|l| match l {
                 Lit::Is(a) => self.atom(c, a),
                 Lit::Not(a) => format!("not {}", self.atom(c, a)),
+                Lit::Cmp(Op::Eq, a @ Expr::Call(..), Expr::Const(V::Bool(yes))) => {
+                    format!("{}{}", if *yes { "" } else { "not " }, self.expr(a))
+                }
                 Lit::Cmp(op, a, b) => {
                     let op = match op {
                         Op::Eq => "=",
@@ -1370,6 +1462,33 @@ impl Text {
     }
 }
 
+impl Text {
+    fn step(&mut self, c: &Case, s: &Step) {
+        match s {
+            Step::Run {
+                decl,
+                changes,
+                queries,
+                fail,
+            } => {
+                self.src += "% run\n";
+                self.run(c, decl.as_ref(), changes, queries, *fail);
+            }
+            Step::Insert(r, rows) => {
+                self.src += &format!("% insert into {}: {rows:?}\n", BASE[*r].name);
+            }
+            Step::Drop(d) => self.src += &format!("% drop the rules of d{d}\n"),
+            Step::Reopen => self.src += "% open it again\n",
+            Step::Analyze => self.src += "% analyze\n",
+            Step::Tx(steps, end) => {
+                self.src += "% begin\n";
+                steps.iter().for_each(|s| self.step(c, s));
+                self.src += &format!("% end: {end:?}\n");
+            }
+        }
+    }
+}
+
 /// As a script, for reading.
 impl fmt::Debug for Case {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -1387,24 +1506,17 @@ impl fmt::Debug for Case {
         }
         for (n, s) in self.steps.iter().enumerate() {
             t.src += &format!("% step {n}\n");
-            match s {
-                Step::Run {
-                    decl,
-                    changes,
-                    queries,
-                    fail,
-                } => t.run(self, decl.as_ref(), changes, queries, *fail),
-                Step::Insert(r, rows) => {
-                    t.src += &format!("% insert into {}: {rows:?}\n", BASE[*r].name);
-                }
-                Step::Drop(d) => t.src += &format!("% drop the rules of d{d}\n"),
-                Step::Reopen => t.src += "% open it again\n",
-                Step::Analyze => t.src += "% analyze\n",
-            }
+            t.step(self, s);
         }
         writeln!(f)?;
         if self.big {
             writeln!(f, "% with large ints")?;
+        }
+        if self.watch {
+            writeln!(f, "% watched")?;
+        }
+        if self.prepared {
+            writeln!(f, "% prepared")?;
         }
         for (r, n) in self.old.iter().enumerate().filter(|o| *o.1 > 0) {
             writeln!(f, "% there before: {}", OLD[r][n - 1].0)?;

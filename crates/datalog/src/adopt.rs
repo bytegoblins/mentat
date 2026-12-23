@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use sql_traits::conn::{SqlConn, SqlValue};
 
-use crate::check::{Base, Rel};
+use crate::check::{Base, Rel, RESERVED};
 use crate::compile::quote;
 use crate::error::{Error, Result};
 
@@ -287,12 +287,11 @@ fn snake(name: &str, taken: &mut BTreeSet<String>) -> String {
         lower = c.is_ascii_lowercase() || c.is_ascii_digit();
     }
     let mut out = out.trim_matches('_').to_string();
-    let reserved = [
-        "int", "real", "text", "bool", "not", "true", "false", "null", "delete", "update",
-    ];
+    let reserved =
+        |name: &str| RESERVED.contains(&name) || ["true", "false", "null"].contains(&name);
     if !out.starts_with(|c: char| c.is_ascii_lowercase()) || out.starts_with("sqlite_") {
         out.insert_str(0, "t_");
-    } else if reserved.contains(&out.as_str()) {
+    } else if reserved(&out) {
         out.push('_');
     }
     let base = out.clone();

@@ -16,11 +16,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::ast::{Agg, Arith, Atom, Literal, Merge, Op, Relation, Rule, Term, Value};
+use crate::ast::{Agg, Arith, Atom, Func, Literal, Merge, Op, Relation, Rule, Term, Value};
 use crate::compile::quote;
 use crate::demand::one_step;
 use crate::error::{Error, Pos, Result};
 use crate::path::expand;
+use crate::search::{self, Search};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Base {
@@ -141,6 +142,8 @@ pub(crate) struct Rel {
     pub adopted: bool,
     pub history: bool,
     pub frozen: bool,
+    /// The columns that `match` can look into.
+    pub search: Vec<usize>,
     /// Whether an index keeps the rows, or their keys, apart. False only for
     /// an adopted table without a key.
     pub unique: bool,
@@ -157,6 +160,8 @@ pub(crate) enum T {
     Param(String),
     /// Never in a positive atom that `check` returns.
     Calc(Arith, Box<T>, Box<T>),
+    /// Of two texts. Never in a positive atom, either.
+    Call(Func, Box<T>, Box<T>),
     /// A calculation of an int, to refuse if it goes too far. SQL would go on
     /// with a real, which is rounded and so may equal another number. Left out
     /// where the result is looked at anyway: in the head of a query and of a
@@ -175,7 +180,7 @@ impl T {
     pub fn each_var<'a>(&'a self, f: &mut dyn FnMut(&'a str)) {
         match self {
             T::Var(v) => f(v),
-            T::Calc(_, a, b) => {
+            T::Calc(_, a, b) | T::Call(_, a, b) => {
                 a.each_var(f);
                 b.each_var(f);
             }
@@ -232,7 +237,7 @@ pub(crate) struct IrRule {
 pub(crate) fn subst(t: &mut T, var: &str, to: &T) {
     match t {
         T::Var(v) if v == var => *t = to.clone(),
-        T::Calc(_, a, b) => {
+        T::Calc(_, a, b) | T::Call(_, a, b) => {
             subst(a, var, to);
             subst(b, var, to);
         }
@@ -266,6 +271,9 @@ pub(crate) struct Schema {
 /// A `delete` or an `update`.
 pub(crate) struct Change {
     pub rel: Rel,
+    pub pos: Pos,
+    /// It has no conditions of its own.
+    pub alone: bool,
     /// Its first atom is the row to change.
     pub rule: IrRule,
     /// The columns to change; none for a `delete`.
@@ -280,12 +288,28 @@ pub(crate) struct Query {
     pub params: BTreeMap<String, Base>,
 }
 
+/// Not for relations.
+pub(crate) const RESERVED: [&str; 12] = [
+    "int",
+    "real",
+    "text",
+    "bool",
+    "not",
+    "delete",
+    "update",
+    "starts_with",
+    "ends_with",
+    "contains",
+    "distance",
+    "match",
+];
+
 /// Names of ours, and names SQLite refuses.
 fn check_name(name: &str, pos: Pos) -> Result<()> {
     if name.starts_with("sqlite_") {
         return Err(Error::at(pos, "names can't start with `sqlite_`"));
     }
-    if ["int", "real", "text", "bool", "not", "delete", "update"].contains(&name) {
+    if RESERVED.contains(&name) {
         return Err(Error::at(pos, format!("`{name}` is a reserved word")));
     }
     Ok(())
@@ -392,6 +416,30 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
             );
             return Err(Error::at(d.pos, m));
         }
+        let mut search = Vec::new();
+        for c in &d.search {
+            let i = cols.iter().position(|x| x.name == *c).ok_or_else(|| {
+                let m = format!("`search {c}`: `{}` has no such column", d.name);
+                Error::at(d.pos, m)
+            })?;
+            if cols[i].ty.base != Base::Text || search.contains(&i) {
+                let m = format!("`search {c}`: name text columns, each of them once");
+                return Err(Error::at(d.pos, m));
+            }
+            search.push(i);
+        }
+        if !search.is_empty() && merge.is_some() {
+            let m = format!("rules compute `{}`, so it can't have `search`", d.name);
+            return Err(Error::at(d.pos, m));
+        }
+        if !search.is_empty() && d.table.is_some() && !d.frozen {
+            let m = format!(
+                "`{}` uses an existing table, which others may change without telling us, so \
+                 `search` needs `frozen` here too",
+                d.name
+            );
+            return Err(Error::at(d.pos, m));
+        }
         let unique = d.table.is_none() || !key.is_empty();
         let mut indexes: Vec<Vec<usize>> = Vec::new();
         if d.table.is_none() {
@@ -415,6 +463,7 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
             frozen: d.frozen,
             history: d.history && d.table.is_none() && d.merge.is_none(),
             unique,
+            search,
             indexes,
         };
         out.insert(d.name.clone(), rel);
@@ -515,11 +564,11 @@ impl Env {
                 };
                 *v = ok;
             }
-            T::Calc(..) | T::Fits(_) => {
+            T::Calc(..) | T::Call(..) | T::Fits(_) => {
                 let have = self.settle(t, pos)?;
                 if have != want.base && (have, want.base) != (Base::Int, Base::Real) {
                     let m = format!(
-                        "this calculation gives {}, but {} is {}",
+                        "this gives {}, but {} is {}",
                         have.name(),
                         place(),
                         want.show()
@@ -551,6 +600,19 @@ impl Env {
                     y
                 }
             }
+            T::Call(f, a, b) => {
+                for t in [a, b] {
+                    if let T::Param(p) = &**t {
+                        self.params.entry(p.clone()).or_insert(Base::Text);
+                    }
+                    let have = self.settle(t, pos)?;
+                    if have != Base::Text {
+                        let m = format!("`{}` needs text, not {}", f.name(), have.name());
+                        return Err(Error::at(pos, m));
+                    }
+                }
+                result(*f)
+            }
             t => self
                 .base(t)
                 .ok_or_else(|| Error::at(pos, "can't tell the type of this calculation"))?,
@@ -580,10 +642,19 @@ impl Env {
                 (x, _) => x,
             },
             T::Var(v) => self.vars.get(v).map(|t| t.base),
+            T::Call(f, ..) => Some(result(*f)),
             T::Fits(_) => Some(Base::Int),
             T::Const(v) => Base::of(v),
             T::Param(p) => self.params.get(p).copied(),
         }
+    }
+}
+
+/// What a function gives.
+fn result(f: Func) -> Base {
+    match f {
+        Func::StartsWith | Func::EndsWith | Func::Contains => Base::Bool,
+        Func::Distance => Base::Int,
     }
 }
 
@@ -973,7 +1044,7 @@ impl Schema {
                     let m = format!("`${p}`: a stored rule can't use a parameter");
                     return Err(Error::at(a.pos, m));
                 }
-                T::Calc(..) | T::Fits(_) => Type::plain(env.settle(t, a.pos)?),
+                T::Calc(..) | T::Call(..) | T::Fits(_) => Type::plain(env.settle(t, a.pos)?),
             };
             types.push(match a.agg {
                 None | Some(Agg::Min | Agg::Max) => ty,
@@ -1035,6 +1106,8 @@ impl Schema {
         let mut lits: Vec<(L, Pos)> = Vec::new();
         for l in body {
             lits.push(match l {
+                Literal::Is(a) if a.name == MATCH => (L::Is(matching(a)?), a.pos),
+                Literal::Not(a) if a.name == MATCH => (L::Not(matching(a)?), a.pos),
                 Literal::Is(a) => (L::Is(self.atom(a)?), a.pos),
                 Literal::Not(a) => (L::Not(self.atom(a)?), a.pos),
                 Literal::Compare(op, a, b, pos) => {
@@ -1102,8 +1175,8 @@ impl Schema {
         // `X = Y + 1` likewise, unless a column already gives X its value:
         // then it is a condition.
         let sum = |l: &L| match l {
-            L::Cmp(Op::Eq, T::Var(x), t @ T::Calc(..))
-            | L::Cmp(Op::Eq, t @ T::Calc(..), T::Var(x))
+            L::Cmp(Op::Eq, T::Var(x), t @ (T::Calc(..) | T::Call(..)))
+            | L::Cmp(Op::Eq, t @ (T::Calc(..) | T::Call(..)), T::Var(x))
                 if !env.vars.contains_key(x) && !t.has(x) =>
             {
                 Some((x.clone(), t.clone()))
@@ -1127,6 +1200,8 @@ impl Schema {
                 lits.push((L::Cmp(Op::Ne, d, T::Const(Value::Int(0))), pos));
             }
         }
+
+        self.find_searches(&mut lits, &mut env)?;
 
         let missing = |t: &T, env: &Env| {
             let mut out = None;
@@ -1159,7 +1234,7 @@ impl Schema {
                         }
                     }
                     for t in [&*a, &*b] {
-                        if matches!(t, T::Calc(..)) {
+                        if matches!(t, T::Calc(..) | T::Call(..)) {
                             env.settle(t, *pos)?;
                         }
                     }
@@ -1187,7 +1262,7 @@ impl Schema {
             if let Some(v) = missing(t, &env) {
                 return Err(unbound(&v, pos));
             }
-            if matches!(t, T::Calc(..)) {
+            if matches!(t, T::Calc(..) | T::Call(..)) {
                 env.settle(t, pos)?;
             }
         }
@@ -1236,6 +1311,89 @@ impl Schema {
         let body = lits.into_iter().map(|(l, _)| l).collect();
         let aggs = Vec::new();
         Ok((IrRule { head, body, aggs }, env))
+    }
+
+    /// Turn each `match` into an atom that gives the rowid and the score of the
+    /// texts it finds, and join that to the atom that has the text.
+    fn find_searches(&self, lits: &mut [(L, Pos)], env: &mut Env) -> Result<()> {
+        for n in 0..lits.len() {
+            let pos = lits[n].1;
+            let (L::Is(a) | L::Not(a)) = &lits[n].0 else {
+                continue;
+            };
+            if a.rel != MATCH {
+                continue;
+            }
+            let (text, words, score) = (a.args[0].clone(), a.args[1].clone(), a.args[2].clone());
+            let words = match words {
+                Some(t @ (T::Const(Value::Text(_)) | T::Param(_))) => t,
+                Some(T::Const(_)) => {
+                    return Err(Error::at(
+                        pos,
+                        "`match` needs the words to look for as text",
+                    ))
+                }
+                _ => {
+                    let m = "`match` needs to know the words before it starts: give a text, or \
+                             a parameter such as `$words`";
+                    return Err(Error::at(pos, m));
+                }
+            };
+            if let T::Const(Value::Text(s)) = &words {
+                search::check(s).map_err(|e| Error::at(pos, e.message))?;
+            }
+            env.place(&mut words.clone(), &Type::plain(Base::Text), pos, &|| {
+                "what `match` looks for".into()
+            })?;
+            let mut other = None;
+            let mut found = None;
+            for (i, (l, _)) in lits.iter().enumerate() {
+                let L::Is(a) = l else { continue };
+                let Some(rel) = self.stored(&a.rel) else {
+                    continue;
+                };
+                for (c, col) in rel.cols.iter().enumerate() {
+                    if a.args[c] != text {
+                        continue;
+                    }
+                    if rel.search.contains(&c) {
+                        found.get_or_insert((i, rel, col));
+                    } else {
+                        other.get_or_insert((rel, col));
+                    }
+                }
+            }
+            let Some((at, rel, col)) = found else {
+                let m = match other {
+                    Some((r, c)) => format!(
+                        "`match` can't look into {0}.{1}: add `search {1}` to the declaration \
+                         of `{0}`",
+                        r.name, c.name
+                    ),
+                    None => "`match` needs a text that comes straight from a relation, in the \
+                             same rule or query, from a column declared with `search`"
+                        .to_string(),
+                };
+                return Err(Error::at(pos, m));
+            };
+            let atom = Search {
+                rel: rel.name.clone(),
+                col: col.name.clone(),
+                words,
+            };
+            let width = rel.cols.len();
+            let row = T::Var(format!("#row{at}"));
+            env.place(&mut row.clone(), &Type::plain(Base::Int), pos, &String::new)?;
+            if let L::Is(a) = &mut lits[at].0 {
+                a.args.truncate(width);
+                a.args.push(Some(row.clone()));
+            }
+            if let L::Is(a) | L::Not(a) = &mut lits[n].0 {
+                a.rel = atom.atom();
+                a.args = vec![Some(row), score];
+            }
+        }
+        Ok(())
     }
 
     /// The rows to change: those of the first atom, for each match. An
@@ -1312,6 +1470,8 @@ impl Schema {
         }
         Ok(Change {
             rel: rel.clone(),
+            pos: a.pos,
+            alone: body.is_empty(),
             rule,
             cols,
             params: env.params,
@@ -1409,6 +1569,14 @@ impl Schema {
 
     fn place_atom(&self, a: &mut IrAtom, env: &mut Env, pos: Pos) -> Result<()> {
         let name = a.rel.clone();
+        if name == MATCH || Search::of(&name).is_some() {
+            // The score. The rest has its types already, or gets them later.
+            if let Some(Some(t)) = a.args.last_mut() {
+                let ty = Type::plain(Base::Real);
+                env.place(t, &ty, pos, &|| "the score of a `match`".into())?;
+            }
+            return Ok(());
+        }
         let rel = self.rels.get(&name);
         for (i, slot) in a.args.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
@@ -1427,6 +1595,35 @@ impl Schema {
         }
         Ok(())
     }
+}
+
+/// How a program writes a search: `match(Text, Words)`, or with a score.
+const MATCH: &str = "match";
+
+/// The text, the words, and the score or nothing.
+fn matching(a: &Atom) -> Result<IrAtom> {
+    if a.args.iter().any(|a| a.column.is_some()) || !(2..=3).contains(&a.args.len()) {
+        let m = "write `match(Text, \"some words\")`, or `match(Text, \"some words\", Score)`";
+        return Err(Error::at(a.pos, m));
+    }
+    let mut args = Vec::new();
+    for arg in &a.args {
+        args.push(match &arg.term {
+            Term::Const(Value::Null) => {
+                return Err(Error::at(arg.pos, "this is never null"));
+            }
+            Term::Any if args.len() < 2 => {
+                return Err(Error::at(arg.pos, "`match` needs a value here, not `_`"));
+            }
+            Term::Any => None,
+            t => Some(term(t)),
+        });
+    }
+    args.resize(3, None);
+    Ok(IrAtom {
+        rel: MATCH.to_string(),
+        args,
+    })
 }
 
 /// Whether `t` grows with `var`: `V + W`, `V - W` and `V * 2` do, `W - V`
@@ -1496,5 +1693,6 @@ fn term(t: &Term) -> T {
         Term::Const(v) => T::Const(v.clone()),
         Term::Param(p) => T::Param(p.clone()),
         Term::Calc(op, a, b) => T::Calc(*op, Box::new(term(a)), Box::new(term(b))),
+        Term::Call(f, a, b) => T::Call(*f, Box::new(term(a)), Box::new(term(b))),
     }
 }

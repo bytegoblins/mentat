@@ -2,6 +2,7 @@
 // single binary: one link and one copy of the crate's dependencies instead of
 // one per file. Run one module with `cargo test --test it <module>::`.
 
+mod distance;
 mod fts;
 mod spike;
 mod store;

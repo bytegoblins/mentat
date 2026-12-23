@@ -7,8 +7,7 @@ references to follow.
 A pattern is used two ways:
 
 - inside a query's find spec, `(pull ?e PATTERN)`, once per result row;
-- for one entity: `.pull PATTERN ENTID` in the CLI, or `edn_pull(db_path,
-  pattern, entity)` in the SQLite extension. (From Rust, put
+- for one entity: `.pull PATTERN ENTID` in the CLI. (From Rust, put
   `(pull ...)` in a query; `Pullable` pulls attribute entids, not patterns.)
 
 ## Basic usage

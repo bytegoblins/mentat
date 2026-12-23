@@ -28,3 +28,6 @@ serde = { version = "1.0.0", optional = true }
 [dev-dependencies]
 gc = { package = "mino_gc", path = ".", features = ["derive"] }
 serde_json = { version = "1.0.66" }
+
+# Does not use the workspace lints.
+[lints]

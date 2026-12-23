@@ -1272,3 +1272,160 @@ fn errors_say_where_and_why() {
     let e = error(FAMILY, "% a comment\n?- parent(ann, X),\n   parnt(X, Y).");
     assert!(e.starts_with("line 3, column 4: "), "{e}");
 }
+
+const DEX: &str = r#"
+.rel species(id: int, name: text, nick: text?) key id
+species(1, jolteon, null). species(2, espeon, eon). species(3, entei, "%"). species(4, "Entei", "50%").
+species(5, eon, "É").
+"#;
+
+#[test]
+fn parts_of_texts() {
+    let names = |cond: &str| ask(DEX, &format!("?- species(name: N), {cond}."));
+    assert_eq!(names("ends_with(N, eon)"), ["eon", "espeon", "jolteon"]);
+    assert_eq!(names("starts_with(N, e)"), ["entei", "eon", "espeon"]);
+    assert_eq!(names("contains(N, te)"), ["Entei", "entei", "jolteon"]);
+    assert_eq!(names("not contains(N, e)"), Vec::<String>::new());
+    assert_eq!(names("not ends_with(N, eon), starts_with(N, e)"), ["entei"]);
+    assert_eq!(names("starts_with(jolteon, N)"), ["jolteon"]);
+    assert_eq!(
+        names("ends_with(jolteon, N)"),
+        ["eon", "jolteon"].map(String::from)
+    );
+    assert_eq!(names("contains(N, \"\")").len(), 5);
+    // `%` is a character like any other. A null matches nothing.
+    let nick = |cond: &str| ask(DEX, &format!("?- species(id: I, nick: K), {cond}."));
+    assert_eq!(nick("contains(K, \"%\")"), ["3|%", "4|50%"]);
+    assert_eq!(nick("not contains(K, \"%\")"), ["2|eon", "5|É"]);
+    assert_eq!(nick("contains(K, \"é\")"), Vec::<String>::new());
+    // Between two columns.
+    let both = "?- species(id: I, name: N, nick: K), ends_with(N, K).";
+    assert_eq!(ask(DEX, both), ["2|espeon|eon"]);
+    assert_eq!(
+        ask(DEX, "?- species(id: 3, name: N), B = contains(N, x)."),
+        ["entei|false"]
+    );
+    assert_eq!(ask(DEX, "?- species(id: 1), contains(abc, b)."), [""]);
+    assert_eq!(
+        ask(DEX, "?- species(id: I), contains(abc, d)."),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn typing_mistakes() {
+    let near = |cond: &str| ask(DEX, &format!("?- species(name: N), {cond}."));
+    assert_eq!(near("distance(N, enteii) <= 2"), ["Entei", "entei"]);
+    assert_eq!(near("distance(N, netei) = 1"), ["entei"]);
+    assert_eq!(
+        near("D = distance(N, entei), D < 2"),
+        ["Entei|1", "entei|0"]
+    );
+    assert_eq!(near("distance(N, entei) + 1 = 2"), ["Entei"]);
+    assert_eq!(near("X = N, X != N"), Vec::<String>::new());
+    // In rules, sums, recursion, and changes.
+    let rules = "near(A, B, D) :- species(name: A), species(name: B), A < B, D = distance(A, B).
+        best(A, min(D)) :- near(A, _, D).
+        close(A, B) :- species(name: A), species(name: B), distance(A, B) <= 4.
+        group(A, B) :- close(A, B).
+        group(A, C) :- group(A, B), close(B, C), not contains(C, spe).";
+    let q = |q: &str| ask(&format!("{DEX} {rules}"), q);
+    assert_eq!(q("?- best(N, D), D < 3."), ["Entei|1"]);
+    assert_eq!(q("?- near(entei, jolteon, D)."), ["5"]);
+    assert_eq!(
+        q("?- group(entei, X)."),
+        ["Entei", "entei", "eon", "espeon", "jolteon"]
+    );
+    let change =
+        "update species(id: I, nick: near) :- species(id: I, name: N), distance(N, entei) < 2.
+        delete species(id: _, name: N) :- ends_with(N, eon).
+        ?- species(id: I, name: N, nick: K).";
+    assert_eq!(ask(DEX, change), ["3|entei|near", "4|Entei|near"]);
+}
+
+#[test]
+fn functions_take_parameters() {
+    let mut db = db();
+    db.run(DEX).unwrap();
+    let src = "?- species(name: N), distance(N, $name) <= $most, not starts_with(N, $not).";
+    let mut p = db.prepare(src).unwrap();
+    for (name, most, not, want) in [
+        ("enteii", 1, "J", vec!["entei"]),
+        ("enteii", 2, "E", vec!["entei"]),
+        ("espeom", 1, "x", vec!["espeon"]),
+    ] {
+        let args = [
+            ("name", name.into()),
+            ("most", most.into()),
+            ("not", not.into()),
+        ];
+        assert_eq!(show(&db.run_with(src, &args).unwrap()[0].rows), want);
+        assert_eq!(show(&db.run_prepared(&mut p, &args).unwrap()[0].rows), want);
+    }
+}
+
+#[test]
+fn errors_about_functions() {
+    let e = |program: &str| error(DEX, program);
+    for (program, want) in [
+        ("?- ends_with(N, eon).", "`N` has no value"),
+        (
+            "?- species(id: 1), not ends_with(N, eon).",
+            "`N` has no value",
+        ),
+        (
+            "?- species(id: 1), D = distance(N, eon).",
+            "`N` has no value",
+        ),
+        (
+            "?- species(id: I), contains(I, a).",
+            "`contains` needs text, not int",
+        ),
+        (
+            "?- species(name: N), contains(N, 5).",
+            "`contains` needs text, not int",
+        ),
+        (
+            "?- species(name: N), distance(N, a).",
+            "`distance` is a number: compare it",
+        ),
+        (
+            "?- species(name: N), not distance(N, a).",
+            "`distance` is a number: compare it",
+        ),
+        (
+            "?- species(name: N), distance(N, a) < b.",
+            "can't compare int with text",
+        ),
+        (
+            "?- species(name: N), contains(N, _).",
+            "a function takes texts and variables",
+        ),
+        ("?- species(name: N), contains(N).", "expected `,`"),
+        (
+            "?- species(id: distance(a, b)).",
+            "a relation can't hold this",
+        ),
+        (
+            "species(9, contains(a, b), null).",
+            "a relation can't hold this",
+        ),
+        (".rel contains(a: text)", "`contains` is a reserved word"),
+        (
+            "match(X) :- species(name: X).",
+            "`match` is a reserved word",
+        ),
+        (
+            "f(X) :- species(name: N), X = contains(N, a) + 1.",
+            "`+` needs numbers, not bool",
+        ),
+    ] {
+        let got = e(program);
+        assert!(got.contains(want), "{program}: {got}");
+    }
+    // What is still being worked out may only be passed on.
+    let growing = ".rel best(a: text, b: text) key a merge min(b)
+        best(A, B) :- species(name: A, nick: B).
+        best(A, B) :- best(_, B), species(name: A), contains(B, A).";
+    assert!(e(growing).contains("is still being worked out here"));
+}

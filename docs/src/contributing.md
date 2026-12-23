@@ -20,11 +20,10 @@ cargo test -p mentatdb --features mino     # with scripting
 cargo test -p mino-rs          # the interpreter
 cargo test -p mentat_turso     # the Turso store
 cargo test -p mentat_wasm --target wasm32-unknown-unknown   # the browser build, in Node
-cargo build -p mentat_sqlite_ext && crates/sqlite/ext/test/smoke.sh   # the SQLite extension
 ```
 
-`crates/turso`, `crates/wasm` and `crates/sqlite/ext` are workspace members
-but not default members, so a plain `cargo test` skips them.
+`crates/turso` and `crates/wasm` are workspace members but not default
+members, so a plain `cargo test` skips them.
 
 ## Project structure
 
@@ -43,7 +42,7 @@ deny `dbg!`, `todo!`, `unimplemented!`, printing to stdout or stderr, and
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --exclude mentat_sqlite_ext -- -D warnings
+cargo clippy --workspace -- -D warnings
 ```
 
 ## Submitting changes

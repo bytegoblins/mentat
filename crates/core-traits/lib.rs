@@ -54,7 +54,7 @@ pub use crate::value_type_set::ValueTypeSet;
 #[macro_export]
 macro_rules! bail {
     ($e:expr) => {
-        return Err($e.into());
+        return Err($e.into())
     };
 }
 

@@ -151,8 +151,7 @@ impl Interpreter {
 
     /// Like [`Interpreter::new`], but a no-arg `(mentat.store/open)` opens the
     /// store at `path` instead of a fresh in-memory one. Hosts that own a
-    /// database (e.g. the SQLite extension's `edn_eval(db_path, script)`) use
-    /// this so scripts act on that database without naming a path themselves.
+    /// database use this so scripts act on it without naming a path themselves.
     pub fn with_default_path(path: &str) -> Self {
         Self::build(Some(path.to_string()))
     }

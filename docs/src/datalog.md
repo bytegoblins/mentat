@@ -2,7 +2,7 @@
 
 mentat implements the Datomic dialect of Datalog. Queries are written in EDN (Extensible Data Notation).
 
-The examples below are typed at the CLI (`cargo run -p mentat_cli -- -d my.db`): `.q QUERY [OPTIONS]` runs a query. The same query text works with `Store::q_once` in Rust, `edn_q` in the SQLite extension, and `query` in the browser build.
+The examples below are typed at the CLI (`cargo run -p mentat_cli -- -d my.db`): `.q QUERY [OPTIONS]` runs a query. The same query text works with `Store::q_once` in Rust and `query` in the browser build.
 
 ## Query Structure
 
@@ -44,8 +44,6 @@ Returns a flat array of values (single variable, all matches):
 .q [:find [?name ...] :where [?e :person/name ?name]]
 ```
 
-The SQLite extension returns it as `{"result":["Alice","Bob","Carol"]}`.
-
 ### Tuple
 
 Returns a single tuple (first match only):
@@ -54,8 +52,6 @@ Returns a single tuple (first match only):
 .q [:find [?name ?age] :where [?e :person/name ?name] [?e :person/age ?age]]
 ```
 
-The SQLite extension returns it as `{"result":["Alice",30]}`.
-
 ### Scalar
 
 Returns a single value (first match, first variable):
@@ -63,8 +59,6 @@ Returns a single value (first match, first variable):
 ```
 .q [:find ?name . :where [?e :person/name ?name]]
 ```
-
-The SQLite extension returns it as `{"result":"Alice"}`.
 
 ## Where Clauses
 
@@ -425,8 +419,8 @@ Either may be a variable bound through `:in`.
 
 ## Query Options
 
-Options are a JSON object, passed after the query (`.q`), as `edn_q`'s third
-argument, or as `query`'s second argument in the browser:
+Options are a JSON object, passed after the query (`.q`), or as `query`'s
+second argument in the browser:
 
 | Key | Type | Description |
 |-----|------|-------------|

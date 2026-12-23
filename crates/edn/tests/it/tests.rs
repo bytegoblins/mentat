@@ -14,7 +14,6 @@ extern crate ordered_float;
 extern crate uuid;
 
 use std::collections::{BTreeMap, BTreeSet, LinkedList};
-use std::f64;
 use std::iter::FromIterator;
 
 use num::bigint::ToBigInt;

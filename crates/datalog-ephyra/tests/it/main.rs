@@ -22,6 +22,7 @@ mod engine;
 mod gen;
 mod model;
 mod reference;
+mod search;
 mod syntax;
 
 use ephyra::{check, check_shrinker, Config, GenExt};
@@ -72,6 +73,14 @@ fn no_text_breaks_the_engine() {
     let cfg = Config::default().tests(3_000).name("wild");
     let cases = syntax::wild.with_shrink(syntax::less_wild);
     engine::report(check(&cfg, cases, syntax::never_breaks));
+}
+
+/// `match`, through every kind of change.
+#[test]
+fn searches_match_the_reference() {
+    let cfg = Config::default().tests(1_500).name("searches");
+    let cases = search::case.with_shrink(search::less);
+    engine::report(check(&cfg, cases, search::agrees));
 }
 
 /// The lockfile here is a copy, so the tests could end up on an old Turso.

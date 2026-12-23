@@ -39,3 +39,6 @@ version = "=1.22.0"
 [dependencies.mentat_query_algebrizer]
 path = "../query-algebrizer"
 version = "=1.22.0"
+
+# Does not use the workspace lints.
+[lints]

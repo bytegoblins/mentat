@@ -1,5 +1,6 @@
 # The build toolchain (the published crates' MSRV is rust-version in Cargo.toml).
-# Bump together with RUST_TOOLCHAIN in the CI workflows and flake.nix.
+# The GitHub workflows read it from here. flake.nix has its own copy, still 1.96.0:
+# its locked rust-overlay predates 1.100.1 (`nix flake update rust-overlay` first).
 [toolchain]
-channel = "1.96.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

@@ -318,7 +318,7 @@ fn store_read_wal_star(it: &mut Interp, args: &[Value]) -> Result<Value, Throw> 
             "store-read-wal*: path must be a string",
         ));
     };
-    let wal_path = format!("{}.wal", &**p);
+    let wal_path = format!("{}.wal", **p);
     let Ok(text) = std::fs::read_to_string(&wal_path) else {
         return Ok(Value::Nil); // no WAL file
     };

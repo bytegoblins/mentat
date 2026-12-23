@@ -1,175 +1,31 @@
-# .github/workflows/release.yml
-#
-# Build and publish release artifacts when a version tag (v*) is pushed.
-# Produces tarballs of the CLI and the SQLite loadable extension
-# and attaches them to a GitHub Release.
+# When a version tag is pushed, build the CLI and attach it to a GitHub Release.
 
 name: release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
 permissions:
   contents: write
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  RUST_TOOLCHAIN: "1.96.0"
-
 jobs:
-  # The mirror will replay v0.14.0 and the old pg_mentat v1.2.1..v1.6.1 tags to
-  # GitHub; each would otherwise start a release build. Gate: only tags
-  # >= v1.7.0 (the first merged-repo release) proceed.
-  gate:
-    name: gate tag >= v1.7.0
+  release:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Check tag version
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          echo "tag: ${TAG}"
-          case "${TAG}" in
-            v0.*|v1.[0-6].*|v1.[0-6])
-              echo "::notice::${TAG} is a pre-merge tag; skipping release build."
-              exit 1
-              ;;
-          esac
-          # Belt-and-suspenders numeric check: TAG must sort >= v1.7.0.
-          MIN="v1.7.0"
-          LOWEST="$(printf '%s\n%s\n' "${TAG}" "${MIN}" | sort -V | head -1)"
-          if [ "${LOWEST}" != "${MIN}" ] && [ "${TAG}" != "${MIN}" ]; then
-            echo "::notice::${TAG} sorts below ${MIN}; skipping."
-            exit 1
-          fi
-          echo "${TAG} >= ${MIN}: proceeding."
-      - uses: actions/checkout@v4
-      # The Cargo workspace version (which the Nix flake's cargoVersion reads)
-      # must say the tag's version. A half-bumped release fails here, before
-      # anything is built or published.
-      - name: Check the version matches the tag
-        run: |
-          set -eu
-          VER="${GITHUB_REF_NAME#v}"
-          ws=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          echo "Cargo.toml = $ws"
-          [ "$ws" = "$VER" ] || { echo "::error::Cargo.toml is $ws, tag is $VER"; exit 1; }
-
-  build-cli:
-    name: Build mentat-cli (Linux x86_64)
-    needs: gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      # The CLI runs on Turso (pure Rust): no system SQLite or OpenSSL. A C
-      # compiler is still needed for Turso's aegis crate.
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              build-essential
-
-      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          # rust-toolchain.toml lists these; installing them here keeps cargo
-          # from adding them mid-build (a rustup race there failed v1.10.1's
-          # release build: "detected conflict: bin/cargo-fmt").
-          components: rustfmt, clippy
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: release-cli-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: release-cli-${{ runner.os }}-
-
-      - name: Build mentat-cli
-        run: cargo build --release --locked -p mentat_cli
-
-      - name: Package CLI tarball
-        run: |
-          BIN="$(ls target/release/mentat_cli target/release/mentat-cli 2>/dev/null | head -1)"
-          if [ -z "${BIN}" ]; then echo "ERROR: mentat-cli binary not found" >&2; exit 1; fi
-          STAGING="mentat-cli-linux-x86_64"
-          mkdir -p "${STAGING}"
-          cp "${BIN}" "${STAGING}/mentat-cli"
-          tar czf "mentat-cli-linux-x86_64.tar.gz" "${STAGING}"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mentat-cli-linux-x86_64
-          path: mentat-cli-linux-x86_64.tar.gz
-          retention-days: 5
-
-  # SQLite loadable extension (crates/sqlite/ext) -> libmentat_sqlite.so.
-  build-sqlite-ext:
-    name: Build SQLite extension (Linux x86_64)
-    needs: gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev sqlite3
-      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          # rust-toolchain.toml lists these; installing them here keeps cargo
-          # from adding them mid-build (a rustup race there failed v1.10.1's
-          # release build: "detected conflict: bin/cargo-fmt").
-          components: rustfmt, clippy
-      - name: Build + smoke test
-        run: |
-          cargo build --release --locked -p mentat_sqlite_ext
-          (cd crates/sqlite/ext && EXT="$GITHUB_WORKSPACE/target/release/libmentat_sqlite" bash test/smoke.sh)
+      - uses: actions/checkout@v7
+      - name: Check that Cargo.toml has the tag's version
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install
+      - run: cargo build --release --locked -p mentat_cli
       - name: Package
         run: |
-          STAGING="mentat-sqlite-ext-linux-x86_64"
-          mkdir -p "${STAGING}"
-          cp target/release/libmentat_sqlite.so crates/sqlite/ext/README.md "${STAGING}/"
-          tar czf "${STAGING}.tar.gz" "${STAGING}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mentat-sqlite-ext-linux-x86_64
-          path: mentat-sqlite-ext-linux-x86_64.tar.gz
-          retention-days: 5
-
-  release:
-    name: Create GitHub Release
-    needs: [build-cli, build-sqlite-ext]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Gather tarballs
-        run: |
-          mkdir -p release-assets
-          find artifacts -name "*.tar.gz" -exec mv {} release-assets/ \;
-          ls -la release-assets/
-
-      - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: release-assets/*.tar.gz
-          fail_on_unmatched_files: true
+          dir=mentat-cli-linux-x86_64
+          mkdir "$dir"
+          cp target/release/mentat_cli "$dir/mentat-cli"
+          tar czf "$dir.tar.gz" "$dir"
+      - name: Create the release
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes mentat-cli-linux-x86_64.tar.gz
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}

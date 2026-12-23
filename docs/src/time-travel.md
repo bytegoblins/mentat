@@ -118,9 +118,8 @@ gives `{:person/age 30}`.
 ## From Rust
 
 `Store::q_once_as_of(query, inputs, tx)` and `Store::q_once_since(query,
-inputs, tx)` are the Rust forms of `asOf` and `since`. The SQLite
-extension's `edn_q` and the browser build's `query` take the same options
-object as the CLI.
+inputs, tx)` are the Rust forms of `asOf` and `since`. The browser
+build's `query` takes the same options object as the CLI.
 
 ## How it works
 

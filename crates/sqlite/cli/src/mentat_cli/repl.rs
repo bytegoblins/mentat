@@ -313,7 +313,7 @@ impl Repl {
         true
     }
 
-    /// `.q QUERY [OPTIONS]`: the options are edn_q's JSON, via the shared
+    /// `.q QUERY [OPTIONS]`: the options are JSON, read by the shared
     /// `options_from_json`.
     fn query(&mut self, args: &str) -> Result<QueryOutput, Error> {
         let (query, inputs, temporal) = self.query_and_options(args)?;
@@ -511,7 +511,7 @@ impl Repl {
         match query_output.results {
             QueryResults::Scalar(v) => {
                 if let Some(val) = v {
-                    writeln!(output, "| {}\t |", &self.binding_as_string(&val))?;
+                    writeln!(output, "| {}\t |", self.binding_as_string(&val))?;
                 }
             }
 

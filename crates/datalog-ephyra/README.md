@@ -11,8 +11,9 @@ plain evaluator in memory (`reference.rs`), which must agree on every answer.
 
 | Property | What it checks |
 |---|---|
-| `programs_match_the_reference` | rules and queries over fixed facts: recursion, `merge`, sums, paths, `not`, arithmetic, nulls and all types, with and without starting from the caller's values |
-| `histories_match_the_reference` | up to 18 steps on one database: changes, `frozen`, `.store`, new and dropped rules, failing programs, reopening the file. After each step all relations are compared, and at the end every earlier state with `as of` |
+| `programs_match_the_reference` | rules and queries over fixed facts: recursion, `merge`, sums, paths, `not`, arithmetic, functions of texts, nulls and all types, with and without starting from the caller's values |
+| `histories_match_the_reference` | a series of steps on one database: changes, `frozen`, `.store`, new and dropped rules, failing programs, reopening the file, and transactions of several steps. After each step all relations are compared, and at the end every earlier state with `as of` |
+| `searches_match_the_reference` | `match` with prefixes, phrases, typing mistakes and scores, after changes, undone ones, reopening, and with `as of` |
 | `programs_parse_as_written` | any statement, however spaced, parses as what was written, and so does the text kept for the catalog |
 | `no_text_breaks_the_engine` | pieces of programs in any order never cause a panic or a raw database error, and an error leaves nothing behind |
 
@@ -34,6 +35,13 @@ fixing the bug. `cargo test -p mentat_datalog` then keeps checking it: a plain
 
 Besides rules, changes, `frozen`, `.store` and `as of`:
 
+- **Transactions of several steps**, in a quarter of the steps: committed, rolled
+  back, dropped, or a `what_if`, also one inside another. Everything is compared
+  inside them too.
+- **A watcher** on every relation, in 60% of the cases. After each step it must
+  have been told exactly how the rows differ, once.
+- **Prepared programs**, in half: each is prepared the first time and kept,
+  whatever happens to the rules after that.
 - **Existing tables**, in 30% of the cases (`OLD` in `model.rs`): other names and
   types for the columns, `NUMERIC`, `COLLATE NOCASE`, no key, and rows that are there
   twice. What `Db::propose` says about them must be accepted.

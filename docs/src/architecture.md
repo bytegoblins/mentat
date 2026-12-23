@@ -42,10 +42,9 @@ The front end reaches the database through one trait, `SqlConn`
 (`crates/sqlite/sql-traits/conn.rs`): run a batch, run a statement, run a
 query with positional or named parameters. Two implementations exist:
 
-- `SqliteConn` over a rusqlite connection, used by the `mentat` library, the
-  CLI, the C ABI and the SQLite extension.
+- `SqliteConn` over a rusqlite connection, used by the `mentat` library.
 - `TursoConn` over a `turso_core` connection (`crates/turso`), used by the
-  Turso store and the browser build.
+  Turso store, the CLI and the browser build.
 
 Both lay out the store the same way (schema version 3 of
 `crates/sqlite/db/src/db.rs`):
@@ -85,8 +84,7 @@ crates/
 │   ├── query-sql/       algebraic query → SQL
 │   ├── query-projector{,-traits}/    rows → results
 │   ├── query-pull{,-traits}/         pull
-│   ├── cli/             REPL and batch CLI (mentat_cli)
-│   └── ext/             SQLite loadable extension (mentat_sqlite_ext)
+│   └── cli/             REPL and batch CLI (mentat_cli)
 ├── turso/               the store on Turso (mentat_turso)
 └── wasm/                the Turso store for the browser (mentat_wasm)
 ```
@@ -97,24 +95,24 @@ SQLite-specific; `TODO.md` plans to move them to an engine-neutral
 
 ## What each build supports
 
-| Feature | `mentat` library | SQLite extension | Turso store, CLI | Browser |
-|---|---|---|---|---|
-| Datalog queries, rules, aggregates | yes | yes | yes | yes |
-| `(pull ...)` in `:find` | yes | yes | yes | yes |
-| Pull API for one entity | yes | `edn_pull` | no (the CLI's `.pull` runs a pull query) | no |
-| Transact, `:db.fn/cas`, `:db/retractEntity` | yes | yes | yes | yes |
-| As-of, since, history patterns | yes | yes | yes | yes |
-| `:in` scalar, collection, tuple, relation | yes | yes | yes | yes |
-| Fulltext (`:db/fulltext`, `(fulltext ...)`) | yes | yes | no (refused) | no |
-| mino scripting | `mino` feature | `edn_eval` | no | no |
-| Automatic value indexes | yes | yes | no | no |
-| Transaction observers (`Store::register_observer`, `store_register_observer` in C) | yes | no | no | no |
-| Persistence | file | file | file | `localStorage` (replayed log) |
+| Feature | `mentat` library | Turso store, CLI | Browser |
+|---|---|---|---|
+| Datalog queries, rules, aggregates | yes | yes | yes |
+| `(pull ...)` in `:find` | yes | yes | yes |
+| Pull API for one entity | yes | no (the CLI's `.pull` runs a pull query) | no |
+| Transact, `:db.fn/cas`, `:db/retractEntity` | yes | yes | yes |
+| As-of, since, history patterns | yes | yes | yes |
+| `:in` scalar, collection, tuple, relation | yes | yes | yes |
+| Fulltext (`:db/fulltext`, `(fulltext ...)`) | yes | no (refused) | no |
+| mino scripting | `mino` feature | no | no |
+| Automatic value indexes | yes | no | no |
+| Transaction observers (`Store::register_observer`) | yes | no | no |
+| Persistence | file | file | `localStorage` (replayed log) |
 
 Not supported anywhere: query subscriptions (an observer is told which
 transactions touched the attributes it watches, not query results), excision,
 multiple named stores in one database, and joins of Datalog results against arbitrary SQL
-tables (the SQLite extension's JSON output can be joined with `json_each`).
+tables.
 These existed only in the PostgreSQL backend, removed in December 2026.
 
 The options object is the same in every build: `{"inputs": [...]}` binds the

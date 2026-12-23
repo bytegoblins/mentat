@@ -5,12 +5,8 @@ pure-Rust Clojure-dialect interpreter, and exposes a `mentat.store/*` primitive
 surface for scripting transactions and queries in a single evaluated program.
 Upstream mino is archived; this project maintains the interpreter from here on.
 
-It is available two ways:
-
-- **Rust**: `mentat::ScriptInterpreter`, behind the `mentat` crate's `mino`
-  feature, runs scripts against `Store`s.
-- **SQL**: the SQLite extension's `edn_eval(db_path, script)`, on by default;
-  `(mentat.store/open)` opens the store at `db_path`.
+From Rust, `mentat::ScriptInterpreter`, behind the `mentat` crate's `mino`
+feature, runs scripts against `Store`s.
 
 The Turso store and the browser build have no scripting yet.
 
@@ -61,20 +57,6 @@ Datomic's split between a mutable connection and immutable database values:
                   '[:find ?name :where [?e :person/name ?name]]))
 ```
 
-From SQL:
-
-```sql
-SELECT edn_eval('/tmp/people.mentat', '
-  (let [conn (mentat.store/open)]
-    (mentat.store/transact conn [{:person/name "Bob"}])
-    (mentat.store/q (mentat.store/db conn)
-                    (quote [:find ?name :where [?e :person/name ?name]])))');
-```
-
-(`(quote ...)` rather than `'...`, which would end the SQL string.)
-`edn_eval` returns the result as EDN text (`pr-str`). A mino exception
-becomes a SQLite error carrying the mino message.
-
 ### Temporal reads
 
 `q`, `pull`, `entity`, `read`, `entities` and `datoms` honor `as-of` and
@@ -90,10 +72,9 @@ replaces the call with the tx-data the function returns. Calls may nest up to
 `MENTAT_TXFN_MAX_DEPTH` deep (default 16). A transaction function cannot
 transact on its own; it returns tx-data, which joins the invoking transaction.
 
-## Security: `edn_eval`
+## Security
 
-The SQLite extension runs scripts it receives as SQL, so the interpreter is
-built to hold against a hostile script:
+The interpreter is built to hold against a hostile script:
 
 - **Sandboxed: no host access.** The interpreter is built with
   `mino_rs::Interpreter::sandboxed()`: the language, regex, bignum, atoms,
@@ -106,9 +87,3 @@ built to hold against a hostile script:
   single step that allocates without bound (`(range 1e11)`), and deep non-tail
   recursion that would overflow the stack. Exceeding one throws an
   `:eval/limit` error.
-
-The functions are registered `SQLITE_DIRECTONLY`, so a database schema you
-don't control cannot call them from a view or trigger.
-
-The embedded `ScriptInterpreter` uses the same sandboxed interpreter, with
-step/heap/depth limits set by the host.

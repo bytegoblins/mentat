@@ -1,23 +1,16 @@
-# .github/workflows/ci.yml
-#
-# GitHub CI for the mentat mirror. Codeberg's .forgejo/workflows/ci.yml is the
-# canonical gate; this mirrors it (Codeberg push-mirrors to GitHub, so both run
-# on every push) and adds the browser build. It exercises the ways to deploy
-# mentat:
-#   a) SQLite   — test-sqlite, test-mino, test-sqlite-ext
-#                 (the embedded library + CLI + the loadable extension)
-#   b) Browser  — test-wasm (the Turso store built for wasm32-unknown-unknown,
-#                 tested in Node; the playground on Pages, see docs.yml)
-# plus fmt / clippy / cargo-deny / nix-build.
-#
-# The other .github workflows publish (release.yml) or build the book (docs.yml); this one
-# is the test matrix.
+# The runner image already has rustup, a C compiler (for the bundled SQLite and
+# Turso's aegis) and Node. The Rust version and its components come from
+# rust-toolchain.toml.
 
 name: ci
 
 on:
   push:
+    branches: [master]
   pull_request:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -25,201 +18,52 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  RUST_TOOLCHAIN: "1.96.0"
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  # --- b) Browser: the Turso store built for wasm32-unknown-unknown -------
-  test-wasm:
-    name: test-wasm (browser build in Node, Turso store)
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain ${{ env.RUST_TOOLCHAIN }} --target wasm32-unknown-unknown
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Install wasm-bindgen-cli (must match crates/wasm)
-        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
-      # Pure wasm: no rusqlite and no C (-sys) crate in the browser build.
-      - name: Browser build has no C
-        run: |
-          if cargo tree -p mentat_wasm --target wasm32-unknown-unknown -e normal,no-dev \
-              | grep -E 'rusqlite|libsqlite3|sqlite-wasm|-sys v'; then exit 1; fi
-      - name: Node tests (cargo test --target wasm32-unknown-unknown)
-        run: cargo test -p mentat_wasm --target wasm32-unknown-unknown
-      - name: Turso store against rusqlite
-        run: cargo test -p mentat_turso
-
-  # --- lint / hygiene ----------------------------------------------------
-  fmt:
-    name: fmt
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain ${{ env.RUST_TOOLCHAIN }} --component rustfmt
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
-
-  clippy:
-    name: clippy (-D warnings)
+  lint:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              build-essential pkg-config libsqlite3-dev libssl-dev
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain ${{ env.RUST_TOOLCHAIN }} --component clippy
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - &cache
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
-            ~/.cargo/git
             target
-          key: ci-clippy-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ci-clippy-${{ runner.os }}-
-      # SQLite side + shared front-end + mino + Turso + wasm.
-      - name: cargo clippy
-        run: cargo clippy --workspace --exclude mentat_sqlite_ext -- -D warnings
+          # No restore-keys: old builds would pile up in target.
+          key: ${{ github.job }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: scripts/ci-tools.sh cargo-deny
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo deny check
 
-  deny:
-    name: cargo deny
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain ${{ env.RUST_TOOLCHAIN }}
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Install cargo-deny
-        run: cargo install --locked cargo-deny
-      - name: cargo deny check
-        run: cargo deny check
-
-  # --- a) SQLite: the embedded library + CLI + C ABI + scripting --------
-  test-sqlite:
-    name: test-sqlite (+ mino feature)
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              build-essential pkg-config libsqlite3-dev libssl-dev
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain ${{ env.RUST_TOOLCHAIN }}
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ci-sqlite-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ci-sqlite-${{ runner.os }}-
-      - name: cargo test (default members)
-        run: cargo test
-      - name: cargo test -p mentatdb --features mino
-        run: cargo test -p mentatdb --features mino
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - *cache
+      # The default members: the SQLite store, the CLI, mino and the front end.
+      - run: cargo test
+      - run: cargo test -p mentatdb --features mino
+      - run: cargo test -p mentat_turso -p mentat_datalog
 
-  test-mino:
-    name: test-mino
+  # The Turso store in Node, as the browser runs it.
+  wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install && rustup target add wasm32-unknown-unknown
+      - *cache
+      - run: scripts/ci-tools.sh wasm-bindgen
+      - name: No C in the browser build
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain ${{ env.RUST_TOOLCHAIN }}
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ci-mino-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ci-mino-${{ runner.os }}-
-      - name: cargo test -p mino-rs
-        run: cargo test -p mino-rs
-      - name: cargo test -p mentat_script
-        run: cargo test -p mentat_script
-
-  test-sqlite-ext:
-    name: test-sqlite-ext (loadable extension)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install build deps + sqlite3 CLI
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              build-essential pkg-config libsqlite3-dev libssl-dev sqlite3
-          sqlite3 --version
-      - name: Install Rust
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain ${{ env.RUST_TOOLCHAIN }} --component clippy
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ci-sqlite-ext-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ci-sqlite-ext-${{ runner.os }}-
-      - name: clippy + unit tests
-        run: |
-          cargo clippy -p mentat_sqlite_ext -- -D warnings
-          cargo test -p mentat_sqlite_ext
-      - name: Build the loadable extension
-        run: cargo build -p mentat_sqlite_ext
-      - name: Only the init symbol is exported (no leaked sqlite3_* API)
-        run: |
-          nm -D --defined-only target/debug/libmentat_sqlite.so | awk '{print $3}' \
-            | grep -E '^sqlite3_' | tee /tmp/syms
-          test "$(cat /tmp/syms)" = "sqlite3_mentatsqlite_init"
-      - name: Load + query smoke test (edn_t/edn_q/edn_pull/edn_eval + json_each JOIN)
-        working-directory: crates/sqlite/ext
-        run: bash test/smoke.sh
-
-  # --- Nix flake: builds the SQLite CLI ----------------------------------
-  nix-build:
-    name: nix-build
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v27
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-      - name: Build mentat-cli
-        run: nix build --option sandbox relaxed .#mentat-cli
+          tree=$(cargo tree -p mentat_wasm --target wasm32-unknown-unknown -e normal --prefix none)
+          # js-sys and web-sys bind to JavaScript.
+          if grep -vE '^(js|web)-sys ' <<< "$tree" | grep -E '^(rusqlite|libsqlite3|sqlite-wasm)|-sys v'; then exit 1; fi
+      - run: cargo test -p mentat_wasm --target wasm32-unknown-unknown

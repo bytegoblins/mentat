@@ -150,23 +150,6 @@ fn main() -> mentat::Result<()> {
 
 The [embedded tutorial](embedded/tutorial.md) covers the Rust API in depth.
 
-## From SQL (the SQLite extension)
-
-```sh
-cargo build --release -p mentat_sqlite_ext   # target/release/libmentat_sqlite.so
-```
-
-```sql
-.load ./target/release/libmentat_sqlite
-SELECT edn_t('/tmp/people.mentat', '[{:db/ident :person/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one}]');
-SELECT edn_t('/tmp/people.mentat', '[{:person/name "Alice"} {:person/name "Bob"}]');
-SELECT edn_q('/tmp/people.mentat', '[:find ?name :where [_ :person/name ?name]]', '{}');
-```
-
-The first argument is the path of mentat's own store file, which must not be
-the host's database. `crates/sqlite/ext/README.md` documents the functions
-and their JSON.
-
 ## In the browser
 
 `crates/wasm` compiles the Turso store to WebAssembly. Build the playground

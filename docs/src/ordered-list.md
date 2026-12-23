@@ -9,8 +9,7 @@ way Datomic users do.
 A transaction function runs inside the transaction, against the database as
 of the start of that transaction, so two clients moving items at once can't
 interleave their reads and writes. The functions below work wherever the
-scripting interpreter is: the embedded store built with the `mino` feature,
-and the SQLite extension.
+scripting interpreter is: the embedded store built with the `mino` feature.
 See [Transaction functions](./datomic-compat.md#transaction-functions) for
 the sandbox and limits.
 

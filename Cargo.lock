@@ -1850,15 +1850,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mentat_sqlite_ext"
-version = "1.22.0"
-dependencies = [
- "mentatdb",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "mentat_transaction"
 version = "1.22.0"
 dependencies = [

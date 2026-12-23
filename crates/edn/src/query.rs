@@ -859,18 +859,15 @@ impl Pattern {
                 // Not every parseable value is suitable for the entity field!
                 // As such, this is a failable constructor.
                 let e_v = e.to_pattern_value_place();
-                if let Some(v_e) = v.to_pattern_non_value_place() {
-                    return Some(Pattern {
-                        source: src,
-                        entity: v_e,
-                        attribute: k.to_reversed().into(),
-                        value: e_v,
-                        tx,
-                        added,
-                    });
-                } else {
-                    return None;
-                }
+                let v_e = v.to_pattern_non_value_place()?;
+                return Some(Pattern {
+                    source: src,
+                    entity: v_e,
+                    attribute: k.to_reversed().into(),
+                    value: e_v,
+                    tx,
+                    added,
+                });
             }
         }
         Some(Pattern {

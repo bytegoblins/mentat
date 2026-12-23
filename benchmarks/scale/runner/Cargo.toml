@@ -14,3 +14,6 @@ path = "src/main.rs"
 [dependencies]
 mentat = { package = "mentatdb", path = "../../../crates/sqlite/mentat", version = "=1.22.0" }
 serde_json.workspace = true
+
+# Does not use the workspace lints.
+[lints]

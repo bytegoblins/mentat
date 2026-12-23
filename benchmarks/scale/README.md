@@ -7,7 +7,6 @@ releases.
 | backend | what runs | how the suite drives it |
 |---|---|---|
 | `embedded` | the `mentat` Rust crate (`Store`) | `runner/`: the `mentat-scale` binary, one `Store` per thread |
-| `sqlite-ext` | `crates/sqlite/ext`, `libmentat_sqlite.so` in a host SQLite | `bench.py`: Python `sqlite3` + `load_extension`, one process per client |
 
 There is no Turso target yet (TODO.md §3.7).
 
@@ -23,7 +22,7 @@ gen.py            dataset generator (scales xs/s/m/l/xl); writes store/*.edn, me
 schema.edn        the issue-tracker schema
 queries/*.edn     the Datalog queries every backend runs (q1..q4, since, inputs, pull)
 runner/           Rust crate `mentat_scale_runner` -> `mentat-scale` (embedded backend)
-bench.py          correctness checks; sqlite-ext load+bench; medians
+bench.py          correctness checks; medians
 run.sh            the driver
 report.py         timings.csv + loads.csv -> summary.md tables (+ findings.md if present)
 compare.py        diff two result dirs, flag regressions
@@ -57,7 +56,7 @@ exact expected answers.
 | `ref_traversal` | q2: issues assigned to a random user (email -> ref -> title, state) | the set of (issue, state) pairs matches truth |
 | `aggregate` | q3: count by state (full scan of one attribute) | counts sum to n_issues and equal the per-state truth |
 | `predicate_scan` | q4: open issues with priority >= 4 | row count equals truth |
-| `pull` | `edn_pull('[*]', e)` on a random issue (embedded: `(pull ?e [*])`) | title, state and priority of fixed issues |
+| `pull` | `(pull ?e [*])` on a random issue | title, state and priority of fixed issues |
 | `as_of` | q2 with `{"asOf": t_mid}` | returns the **pre-update** states |
 | `since` | `[:find ?i :where [?i :issue/state _]]` with `{"since": t_since}` | distinct ?i equals the number of updates in the last history file |
 | `input_bindings` | `:in $ [?email ...]` with 100 random emails | the right names for a fixed set |
@@ -71,9 +70,6 @@ Concurrency model:
 - **embedded**: threads, one `Store` per thread on the same file (`Store` is
   `!Sync`). Exactly one writer, because each `Store` keeps its own partition
   map and two writers would allocate the same tx id.
-- **sqlite-ext**: processes, each with its own host connection. Since the
-  store cache (1.10.0) each process reuses its open mentat store across
-  calls; before it, every call was a `Store::open`.
 
 ## Output
 
@@ -104,7 +100,7 @@ a win.
 ### Locally, at a small scale (a quick check that nothing is broken)
 
 ```bash
-cargo build --release -p mentat_scale_runner -p mentat_sqlite_ext
+cargo build --release -p mentat_scale_runner
 SCALES=xs REPS=1 MIN_S=2 MAX_S=10 MIXED_S=5 CLIENTS="1 4" benchmarks/scale/run.sh
 ```
 
@@ -114,7 +110,7 @@ SCALES=xs REPS=1 MIN_S=2 MAX_S=10 MIXED_S=5 CLIENTS="1 4" benchmarks/scale/run.s
 # r6id.metal (128 vCPU, 1 TiB, 4x1.9 TB NVMe), AL2023, us-east-2.
 rsync -a --exclude .git --exclude target ./ HOST:/nvme/mentat/
 ssh HOST 'bash /nvme/mentat/benchmarks/scale/ec2/bootstrap.sh'   # RAID-0 /nvme, toolchains
-ssh HOST 'cd /nvme/mentat && cargo build --release -p mentat_sqlite_ext -p mentat_scale_runner'
+ssh HOST 'cd /nvme/mentat && cargo build --release -p mentat_scale_runner'
 ssh HOST 'bash /nvme/mentat/benchmarks/scale/ec2/tune.sh'        # THP, governor, NUMA, writeback
 ssh HOST 'cd /nvme/mentat && PY=python3.11 DATA_ROOT=/nvme/data SCALES="s m l" SUSTAINED_S=1800 MENTAT_GIT=<sha> \
           nohup setsid benchmarks/scale/run.sh > /nvme/run.log 2>&1 &'
@@ -126,31 +122,26 @@ ssh HOST 'cd /nvme/mentat && PY=python3.11 DATA_ROOT=/nvme/data SCALES="s m l" S
   already-loaded stores), or `sustained` (only the sustained run). Several
   invocations can share one `OUT` dir: raw.csv, loads.csv and checks.txt are
   appended, and env.txt records every invocation's knobs.
-- `SCALES`, `BACKENDS` (default `embedded sqlite-ext`): select what runs.
+- `SCALES`, `BACKENDS` (only `embedded`): select what runs.
 - `SCENARIOS`: the single-client query scenarios. `SCENARIOS=` (empty) means none.
 - `EXTRA`: `write_mixed concurrency_sweep cold_vs_warm`.
 - `CLIENTS`, `REPS`, `MIN_S`, `MIN_N`, `MAX_S`: sampling.
 - `PROBE_S`: the per-call ceiling (default 20 s).
 - `LOAD_MAX_S`: the per-backend bulk-load cap (default 5400 s). A backend
   that cannot load a scale in time gets a `ceiling` row with its achieved
-  rate, and its scenarios for that scale are skipped. `EXT_LOAD_MAX_S`
-  overrides it for sqlite-ext.
+  rate, and its scenarios for that scale are skipped.
 - `MIXED_S`, `MIXED_READERS`, `SUSTAINED_S`, `SUSTAINED_CLIENTS`.
-- `EXT_SCENARIO_FILTER`: scenarios to skip on sqlite-ext.
 - `OPEN_PAR`: embedded stores opened at once (default 8). 128 concurrent
   `Store::open` calls OOM-killed the runner at 10M datoms.
 - `CHECK_TIMEOUT_S`: per-call cap for the as_of check (default 120). A
   timeout is a SKIP.
-- `DATA_ROOT`, `WORK`, `OUT`, `PY`, `RUNNER`, `SQLITE_EXT`, `MENTAT_GIT`.
-- `SUSTAINED_S` > 0 also runs `sustained` for sqlite-ext when it is in
-  BACKENDS (`bench.py mixed … sustained`: 1 writer + SUSTAINED_CLIENTS reader
-  processes).
+- `DATA_ROOT`, `WORK`, `OUT`, `PY`, `RUNNER`, `MENTAT_GIT`.
 
 The first full run is `benchmarks/results/scale-2026-09-27T010840Z/`, on
 r6id.metal at s/m/l/xl. Read its `summary.md` (findings plus tables) before
 comparing against it. Several of its phases overlapped, and its
-`findings.md` lists them. It also covered the PostgreSQL and DuckDB backends,
-which were removed in 2026-12; `compare.py` reports their rows as missing
+`findings.md` lists them. It also covered the SQLite extension and the PostgreSQL
+and DuckDB backends, all removed in 2026-12; `compare.py` reports their rows as missing
 from any newer run.
 
 ## Compare two runs
@@ -171,12 +162,6 @@ instance type only.
   `crates/sqlite/db/src/db.rs` `insert_non_fts_searches` asserts
   `6 * n < 32766`, and 5461 datoms trip it. `gen.py` batches 500 issues
   (about 3.8K datoms) per tx.
-- **Before 1.10.0 every sqlite-ext call was a full `Store::open`**, which
-  read the partition map through the `parts` view (a GROUP BY over all of
-  `timelined_transactions`), so the per-call cost grew with history (about
-  480 ms at 1M datoms). 1.10.0 persists the partition marks (O(1) open) and
-  caches the open store per path; runs before and after are not comparable
-  for sqlite-ext.
 - **Embedded as_of is slow.** It uses a correlated `NOT EXISTS` over
   `timelined_transactions`, which has no (e, a, v) index. It usually shows up
   as a `ceiling`.

@@ -12,8 +12,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod calls;
 mod language;
 mod random;
+mod search;
 
 use mentat_datalog::{Db, Value};
 use mentat_turso::TursoConn;

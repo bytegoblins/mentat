@@ -9,7 +9,7 @@ datasets match the ones behind older results. What this generator adds:
     generates shards in parallel. Each shard has its own RNG seeded from
     (SEED, shard), so output is identical for a given scale and does not
     depend on --jobs.
-  * store/: one EDN transaction per line (Rust runner and SQLite ext).
+  * store/: one EDN transaction per line (for the Rust runner).
     Users, labels and issues get string tempids ("u7", "l3", "i42"),
     because mentat only accepts integer entids that it allocated itself. A
     later reference is written @@u7 / @@l3 / @@i42, and the loader replaces

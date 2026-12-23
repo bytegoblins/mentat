@@ -9,7 +9,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Breaking: the Postgres and DuckDB backends and the C FFI are gone, and instants
+Breaking: the Postgres and DuckDB backends, the C FFI and the SQLite loadable
+extension are gone, and instants
 are `jiff::Timestamp` instead of chrono's `DateTime<Utc>`. Everything removed
 can be recovered from fdf22983.
 
@@ -59,9 +60,11 @@ can be recovered from fdf22983.
   Postgres outputs.
 - The DuckDB backend: `crates/duckdb`, `Dialect::DuckDb` and the DuckDB
   full-text emulation in the shared compiler, with its CI and release jobs.
-  The scale benchmark keeps its embedded and sqlite-ext targets only, and
-  `benchmarks/phase2` is gone.
+  The scale benchmark keeps its embedded target only, and `benchmarks/phase2`
+  is gone.
 - The C FFI (`mentat_ffi`), its CI jobs and the Android and iOS build scripts.
+- The SQLite loadable extension (`mentat_sqlite_ext`: `edn_t`, `edn_q`,
+  `edn_pull` and `edn_eval`), with its CI and release jobs.
 
 ## [1.22.0] — pg_gaps: probabilistic inference over mentat's missing values
 

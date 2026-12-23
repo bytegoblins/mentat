@@ -504,6 +504,7 @@ fn define(
         adopted: false,
         history: false,
         frozen: false,
+        search: Vec::new(),
         unique: true,
         indexes: Vec::new(),
     };

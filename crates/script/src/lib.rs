@@ -66,7 +66,7 @@ pub trait ScriptBackend {
     fn q(&self, db: &DbRef, query_edn: &str) -> Result<Value, String>;
 
     /// `(q db query arg1 arg2 ...)`: `q` with the `:in` values after `$`, in
-    /// order, as JSON (the `"inputs"` array of SQL `edn_q`'s options: numbers,
+    /// order, as JSON (the `"inputs"` array of the query options: numbers,
     /// strings, `":kw"` keywords, booleans, and arrays for collection / tuple
     /// / relation bindings). Default: only the no-input case.
     fn q_with_inputs(

@@ -54,7 +54,8 @@
 //! ```
 //!
 //! This asks after transaction 3, or at a time in UTC. [`Db::log`] lists the
-//! transactions, one for each [`Db::run`] that changed something. Today's rules
+//! transactions: each [`Db::run`] outside [`Db::begin`] is one, if it changed
+//! something. Today's rules
 //! apply. A relation's first load is where its history starts, and looking
 //! further back is an error. `.rel seen(url: text) no history` keeps none.
 //!
@@ -73,6 +74,54 @@
 //! body matches, so two sales of 2 add up to 4; `count(X)` is the number of
 //! different values. A group with no matches has no row. Such a relation has one
 //! rule and can't depend on itself.
+//!
+//! # Parts of a text, and typing mistakes
+//!
+//! ```prolog
+//! ?- species(name: N), ends_with(N, "eon").
+//! ?- species(name: N), not contains(N, "a"), starts_with(N, $start).
+//! ?- species(name: N), D = distance(N, "enteii"), D <= 2.
+//! ```
+//!
+//! `distance` counts the characters to add, remove, replace or swap with their
+//! neighbour. All of these see upper and lower case as different, as `=` does.
+//! They look at every row that the other conditions leave. The connection has
+//! to supply `distance` as the SQL function `edit_distance`, and
+//! `mentat_turso` does. A text with a zero character ends there for the others.
+//!
+//! # Searching texts
+//!
+//! ```prolog
+//! .rel note(id: int, body: text) key id search body
+//! ?- note(id: I, body: B), match(B, "purple volcano*").
+//! ?- note(id: I, body: B), match(B, $words, Score), Score > 0.
+//! ```
+//!
+//! `match` finds the texts that have all of the words, in any order, and doesn't
+//! look at upper and lower case. A word is a run of letters and digits. `é` isn't
+//! `e`, and in scripts without spaces, such as Japanese, a whole phrase is one word.
+//!
+//! | Write | to find |
+//! |---|---|
+//! | `fire` | that word |
+//! | `volc*` | words that start so |
+//! | `"purple fire"` | those words, one right after the other |
+//! | `volcanoe~1`, `volcanoe~2` | words with one or two typing mistakes, as `distance` counts them |
+//!
+//! Inside a program, write a text with such quotes as `'"purple fire"'`.
+//!
+//! The score (BM25) is higher for texts that have the words more often, for
+//! rarer words, and for shorter texts. Fewer typing mistakes always come first:
+//! without any, the score is above 0. Answers have no order, so sort them by it.
+//!
+//! The words come from the program or a parameter, and the text from a `search`
+//! column in the same body. The index is made when a query first needs it, which
+//! takes some 60 µs for a text of 20 words, and then follows every change. So load
+//! many rows before the first `match`. `as of` makes one for that
+//! moment each time, if the relation has changed since. Rows that others change,
+//! also through [`Db::conn`], can go unnoticed: an existing table has to be
+//! `frozen`, and is read once each time the database is opened to see if it is
+//! still the same. Declare a relation again to add or remove `search`.
 //!
 //! # Tables that already exist
 //!
@@ -147,6 +196,31 @@
 //!
 //! Declaring the relation again without `frozen` allows changes, and drops the
 //! results stored from it.
+//!
+//! # From Rust
+//!
+//! ```no_run
+//! # use mentat_datalog::{Db, Result};
+//! # fn f<C: sql_traits::conn::SqlConn>(db: &mut Db<C>) -> Result<()> {
+//! // Several calls that are kept together, or not at all.
+//! let mut tx = db.begin()?;
+//! tx.run("delete parent(bob, _).")?;
+//! tx.run("parent(bob, dan).")?;
+//! tx.commit()?;
+//!
+//! // Try a change, look, and undo it.
+//! let then = db.what_if(|tx| tx.run("delete parent(ann, _). ?- grandparent(X, Y)."))?;
+//!
+//! // Hear which rows each transaction added and removed.
+//! db.watch(&["parent"], |c| println!("{:?}", c.relations))?;
+//!
+//! // Read a program once, run it often.
+//! let mut children = db.prepare("?- parent($who, X).")?;
+//! let found = db.run_prepared(&mut children, &[("who", "ann".into())])?;
+//! # Ok(()) }
+//! ```
+//!
+//! A call that fails undoes only itself, also inside a transaction.
 
 mod adopt;
 pub mod ast;
@@ -157,9 +231,16 @@ mod demand;
 mod error;
 mod parse;
 mod path;
+mod prepare;
+mod search;
 mod store;
+mod transaction;
+mod watch;
 
 pub use ast::Value;
 pub use db::{Answer, Db};
 pub use error::{Error, Pos, Result};
 pub use parse::parse;
+pub use prepare::Prepared;
+pub use transaction::Transaction;
+pub use watch::{Changes, RelationChanges, WatchId};

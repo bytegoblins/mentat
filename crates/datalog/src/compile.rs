@@ -40,11 +40,12 @@
 //! round that wrote them (`r`) instead of by rowid.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::{Agg, Merge, Op, Value};
-use crate::check::{subst, subst_body, IrAtom, IrRule, Schema, L, T};
+use crate::check::{subst, subst_body, Col, IrAtom, IrRule, Schema, L, T};
 use crate::demand::{demand, ours};
+use crate::search::Search;
 
 #[derive(Default)]
 pub(crate) struct Sql {
@@ -70,6 +71,13 @@ pub(crate) struct Loop {
 pub(crate) enum Step {
     Fill(Sql),
     Loop(Loop),
+    /// Put the rowids of texts with some words in `table`, and their scores.
+    Search {
+        what: Search,
+        table: String,
+        /// A temporary table stands in front of the relation.
+        temp: bool,
+    },
 }
 
 pub(crate) struct Plan {
@@ -95,7 +103,7 @@ struct Delta<'a> {
 
 struct Compiler {
     /// Our own copy, because `demand` adds relations to it.
-    schema: Rc<Schema>,
+    schema: Arc<Schema>,
     /// What `demand` made of each call, if anything.
     demands: HashMap<String, Option<String>>,
     push: bool,
@@ -113,9 +121,9 @@ struct Compiler {
 }
 
 /// `row`: also give the rowid of the first atom's row, before the head.
-pub(crate) fn compile(schema: &Schema, query: &IrRule, push: bool, row: bool) -> Plan {
+pub(crate) fn compile(schema: &Arc<Schema>, query: &IrRule, push: bool, row: bool) -> Plan {
     let mut c = Compiler {
-        schema: Rc::new(schema.clone()),
+        schema: Arc::clone(schema),
         demands: HashMap::new(),
         push,
         setup: Vec::new(),
@@ -198,6 +206,9 @@ fn join_order(schema: &Schema, rule: &IrRule, at: usize) -> (Vec<usize>, Vec<(us
     // often prefers the one that starts with the constant.
     let index = |a: &IrAtom, (joined, fixed): (Vec<usize>, Vec<usize>)| {
         let width = a.args.len();
+        if by_row(schema, a, &joined) {
+            return None;
+        }
         let have: Vec<Vec<usize>> = match (schema.stored(&a.rel), schema.merge(&a.rel)) {
             (Some(r), _) => r.indexes.clone(),
             (_, Some((m, _))) => vec![(0..width).filter(|i| *i != m).collect()],
@@ -236,8 +247,8 @@ fn join_order(schema: &Schema, rule: &IrRule, at: usize) -> (Vec<usize>, Vec<(us
             };
             let (joined, fixed) = known(a, &bound);
             let key = schema.rels.get(&a.rel).map_or(&[][..], |r| &r.key);
-            let one =
-                !key.is_empty() && key.iter().all(|k| joined.contains(k) || fixed.contains(k));
+            let one = by_row(schema, a, &joined)
+                || !key.is_empty() && key.iter().all(|k| joined.contains(k) || fixed.contains(k));
             (one, !joined.is_empty(), joined.len() + fixed.len())
         };
         // `max_by_key` takes the last of equals; the first is the author's order.
@@ -251,7 +262,15 @@ fn join_order(schema: &Schema, rule: &IrRule, at: usize) -> (Vec<usize>, Vec<(us
     (order, indexes)
 }
 
+/// Whether a `match` has found the rowid. It comes after the columns.
+fn by_row(schema: &Schema, a: &IrAtom, joined: &[usize]) -> bool {
+    let width = schema.stored(&a.rel).map(|r| r.cols.len());
+    width.is_some_and(|w| joined.contains(&w))
+}
+
 struct Parts {
+    /// The name of the body's first atom.
+    first: String,
     head: Vec<String>,
     from: Vec<String>,
     cond: Vec<String>,
@@ -325,6 +344,10 @@ impl Compiler {
                 let (a, b) = (self.value(a, vars), self.value(b, vars));
                 format!("({a} {} {b})", op.sql())
             }
+            T::Call(f, a, b) => {
+                let (a, b) = (self.value(a, vars), self.value(b, vars));
+                f.sql(&a, &b)
+            }
             T::Fits(t) => {
                 // `abs` of the smallest int is an error. It depends on the
                 // value, or the database would compute it ahead of time.
@@ -339,12 +362,15 @@ impl Compiler {
 
     fn column(&self, a: &IrAtom, i: usize) -> String {
         match self.schema.stored(&a.rel) {
-            Some(r) => r.cols[i].exact(),
+            Some(r) => r.cols.get(i).map_or("rowid".into(), Col::exact),
             None => format!("c{i}"),
         }
     }
 
     fn source(&mut self, a: &IrAtom, rule: &IrRule, delta: Option<&Delta>) -> String {
+        if let Some(what) = Search::of(&a.rel) {
+            return format!("temp.{}", quote(&self.matches(&a.rel, what)));
+        }
         if let Some(r) = self.schema.stored(&a.rel) {
             let counted = |a: &Option<Agg>| matches!(a, Some(Agg::Sum | Agg::Count));
             if r.unique || !rule.aggs.iter().any(counted) {
@@ -356,11 +382,16 @@ impl Compiler {
                 .iter()
                 .map(|c| format!("{} AS {}", c.exact(), quote(&c.sql)))
                 .collect();
-            return format!(
-                "(SELECT DISTINCT {} FROM {})",
-                cols.join(", "),
-                quote(&r.table)
-            );
+            let (cols, table) = (cols.join(", "), quote(&r.table));
+            if a.args.len() > r.cols.len() {
+                // They have the same texts, so one of them will do.
+                let same: Vec<String> = r.cols.iter().map(Col::exact).collect();
+                return format!(
+                    "(SELECT min(rowid) AS rowid, {cols} FROM {table} GROUP BY {})",
+                    same.join(", ")
+                );
+            }
+            return format!("(SELECT DISTINCT {cols} FROM {table})");
         }
         if let Some(t) = delta.and_then(|d| d.tables.get(&a.rel)) {
             return format!("temp.{}", quote(t));
@@ -380,26 +411,59 @@ impl Compiler {
         }
     }
 
+    /// The temporary table for what a `match` finds.
+    fn matches(&mut self, atom: &str, what: Search) -> String {
+        if let Some(name) = self.known_tables.get(atom) {
+            return name.clone();
+        }
+        let name = format!("_dl_t{}_match", self.tables.len());
+        self.setup.push(format!(
+            "CREATE TEMP TABLE {} (c0 INTEGER PRIMARY KEY, c1 REAL NOT NULL)",
+            quote(&name)
+        ));
+        self.tables.push(name.clone());
+        self.known_tables.insert(atom.to_string(), name.clone());
+        self.steps.push(Step::Search {
+            what,
+            table: name.clone(),
+            temp: false,
+        });
+        name
+    }
+
     /// `fill`: join in the order written, as for a recursion's first rows.
     fn parts(&mut self, rule: &IrRule, delta: Option<&Delta>, fill: bool) -> Parts {
         // Start from new rows, or from the values that `demand` found.
+        let search = |l: &L| matches!(l, L::Is(a) if Search::of(&a.rel).is_some());
+        let search = rule.body.iter().position(search);
         let first = match (delta, rule.body.first()) {
             (Some(d), _) => Some(d.at),
+            // Or from the texts with the right words. The database would look at
+            // every text there is.
+            (None, _) if search.is_some() => search,
             (None, Some(L::Is(a))) if ours(&a.rel) && rule.aggs.is_empty() => Some(0),
             _ => None,
         };
-        let (order, indexes) = match first {
+        let (order, mut indexes) = match first {
             None => ((0..rule.body.len()).collect(), Vec::new()),
             Some(at) => join_order(&self.schema, rule, at),
         };
+        if delta.is_none() && !rule.aggs.is_empty() {
+            // `source` may give a subquery, which has no index.
+            indexes.clear();
+        }
         let ordered = first.is_some() || fill;
         let mut vars: HashMap<String, String> = HashMap::new();
         let (mut from, mut cond) = (Vec::new(), Vec::new());
+        let mut start = String::new();
         // Conditions wait until every variable has a column.
         let mut wait: Vec<(String, &T)> = Vec::new();
         for l in order {
             let L::Is(a) = &rule.body[l] else { continue };
             let alias = format!("t{}", from.len());
+            if l == 0 {
+                start = alias.clone();
+            }
             let source = self.source(a, rule, delta);
             let index = self.indexed(a, l, &source, &indexes);
             from.push(format!("{source} AS {alias}{index}"));
@@ -413,7 +477,7 @@ impl Compiler {
                     T::Const(Value::Null) => cond.push(format!("{col} IS NULL")),
                     T::Var(v) if !vars.contains_key(v) => {
                         let rel = self.schema.rels.get(&a.rel);
-                        if rel.is_some_and(|r| r.cols[i].nullable) {
+                        if rel.is_some_and(|r| r.cols.get(i).is_some_and(|c| c.nullable)) {
                             cond.push(format!("{col} IS NOT NULL"));
                         }
                         vars.insert(v.clone(), col);
@@ -481,6 +545,7 @@ impl Compiler {
             group.push("1 = 1".into());
         }
         Parts {
+            first: start,
             head,
             from,
             cond,
@@ -546,7 +611,7 @@ impl Compiler {
     fn select(&mut self, rule: &IrRule, row: bool) -> String {
         let mut p = self.parts(rule, None, false);
         if row {
-            p.head.insert(0, "t0.rowid".into());
+            p.head.insert(0, format!("{}.rowid", p.first));
         }
         let head: Vec<String> = p
             .head
@@ -673,7 +738,7 @@ impl Compiler {
             return done.clone();
         }
         let open = self.open(&call.rel, call.args.len());
-        let schema = Rc::make_mut(&mut self.schema);
+        let schema = Arc::make_mut(&mut self.schema);
         let out = demand(schema, &call.rel, &given, &guards, &open, &slot);
         self.demands.insert(id, out.clone());
         out
@@ -715,7 +780,7 @@ impl Compiler {
         if let Some(name) = self.known.get(&id) {
             return name.clone();
         }
-        let schema = Rc::clone(&self.schema);
+        let schema = Arc::clone(&self.schema);
         let mut parts = Vec::new();
         for r in &schema.rules[&call.rel] {
             if let Some(r) = Self::adapt(r, &given, &guards) {
@@ -745,7 +810,7 @@ impl Compiler {
         if let Some(name) = self.known_tables.get(&id(&call.rel)) {
             return name.clone();
         }
-        let schema = Rc::clone(&self.schema);
+        let schema = Arc::clone(&self.schema);
         let group = match schema.groups.get(&call.rel) {
             Some(g) => g.clone(),
             None => vec![call.rel.clone()],

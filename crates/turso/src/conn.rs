@@ -25,10 +25,15 @@ use std::num::NonZero;
 use std::sync::Arc;
 
 use sql_traits::conn::{Dialect, QueryRunStats, SqlConn, SqlError, SqlRow, SqlValue};
+use turso_core::dialect::ScalarFuncContext;
+use turso_core::native_ext::{FunctionArity, ScalarCall, ScalarFunction};
+use turso_core::types::IOResultOr;
 use turso_core::{
-    ConnectOpts, Connection, Database, DatabaseOpts, Double, LimboError, Numeric, OpenOptions,
-    PlatformIO, SessionRole, Statement, StepResult, Value, IO,
+    ConnectOpts, Connection, Database, DatabaseOpts, Double, ExternalFunc, IOResult, LimboError,
+    Numeric, OpenOptions, PlatformIO, Register, SessionRole, Statement, StepResult, Value, IO,
 };
+
+use crate::distance::distance;
 
 /// SQLite's default `SQLITE_MAX_VARIABLE_NUMBER` since 3.32.
 const MAX_VARIABLES: usize = 32766;
@@ -47,6 +52,32 @@ pub struct TursoOptions {
     pub materialized_views: bool,
     /// `CREATE INDEX … USING <method>`, which the tantivy FTS index needs.
     pub index_methods: bool,
+}
+
+/// `edit_distance(a, b)` in SQL: see [`distance`]. Null unless both are text.
+#[derive(Debug)]
+struct EditDistance;
+
+impl ScalarFunction for EditDistance {
+    type Call = EditDistance;
+
+    fn create_call(&self) -> turso_core::Result<EditDistance> {
+        Ok(EditDistance)
+    }
+}
+
+impl ScalarCall for EditDistance {
+    type Output = Option<i64>;
+
+    fn step(&mut self, _: &ScalarFuncContext<'_>, args: &[Register]) -> IOResultOr<Option<i64>> {
+        Ok(IOResult::Done(match args {
+            [a, b] => match (a.get_value(), b.get_value()) {
+                (Value::Text(a), Value::Text(b)) => Some(distance(a.as_str(), b.as_str()) as i64),
+                _ => None,
+            },
+            _ => None,
+        }))
+    }
 }
 
 /// One Turso database and one connection to it.
@@ -93,7 +124,11 @@ impl TursoConn {
         let db_opts = DatabaseOpts::new()
             .with_views(opts.materialized_views)
             .with_index_method(opts.index_methods);
-        let options = OpenOptions::new(Arc::new(turso_sqlite::SqliteDialect)).db_opts(db_opts);
+        let name = "edit_distance".to_string();
+        let f = ExternalFunc::new_native_scalar(name, FunctionArity::Exact(2), true, EditDistance);
+        let options = OpenOptions::new(Arc::new(turso_sqlite::SqliteDialect))
+            .db_opts(db_opts)
+            .extension_function(f.map_err(err)?);
         let db = Database::open(io.clone(), path, options).map_err(err)?;
         let conn = db
             .connect(ConnectOpts::new(SessionRole::Superuser))

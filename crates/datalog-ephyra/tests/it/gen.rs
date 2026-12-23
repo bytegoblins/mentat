@@ -16,12 +16,12 @@ use std::ops::ControlFlow;
 use ephyra::Source;
 
 use crate::model::{
-    each_var, expr_ty, merged_vars, var_of, Agg, Arith, AsOf, Atom, Case, Change, Decl, Def, Expr,
-    Kind, Lit, Op, Query, Rel, Row, Rule, Step, Steps, Term, Ty, When, BASE, EDGE, FIRST, OLD, V,
-    VARS, WIDE,
+    each_var, expr_ty, merged_vars, var_of, Agg, Arith, AsOf, Atom, Case, Change, Decl, Def, End,
+    Expr, Func, Kind, Lit, Op, Query, Rel, Row, Rule, Step, Steps, Term, Ty, When, BASE, EDGE,
+    FIRST, OLD, V, VARS, WIDE,
 };
 
-const TEXTS: [&str; 12] = [
+const TEXTS: [&str; 15] = [
     "a",
     "b",
     // Some tables call it equal to `b`.
@@ -35,6 +35,9 @@ const TEXTS: [&str; 12] = [
     "é|",
     "x\ny",
     "not",
+    "ab",
+    "ba",
+    "abc",
 ];
 
 /// Large ones, some a step apart, which a real can't tell from each other.
@@ -182,11 +185,33 @@ fn atom(
     }
 }
 
+fn call(g: &mut Source, vars: &BTreeSet<usize>, ty: Ty, params: bool) -> Expr {
+    let f = match ty {
+        Ty::Int => Func::Distance,
+        _ => *g.pick(&[Func::StartsWith, Func::EndsWith, Func::Contains]),
+    };
+    let mut arg = |known: f64| match bound(g, vars, Ty::Text) {
+        Some(v) if g.bool_with(known) => Expr::Var(v),
+        _ if params && g.bool_with(0.3) => Expr::Param(value(g, false, Ty::Text)),
+        _ => Expr::Const(value(g, false, Ty::Text)),
+    };
+    let (a, b) = (arg(0.9), arg(0.4));
+    Expr::Call(f, Box::new(a), Box::new(b))
+}
+
 fn expr(g: &mut Source, big: bool, vars: &BTreeSet<usize>, ty: Ty, depth: usize) -> Expr {
     let leaf = |g: &mut Source, ty| match bound(g, vars, ty) {
         Some(v) if g.bool_with(0.8) => Expr::Var(v),
         _ => Expr::Const(value(g, big, ty)),
     };
+    let often = match ty {
+        Ty::Bool => 0.4,
+        Ty::Int => 0.08,
+        _ => 0.0,
+    };
+    if depth > 0 && often > 0.0 && g.bool_with(often) {
+        return call(g, vars, ty, false);
+    }
     if depth == 0 || !matches!(ty, Ty::Int | Ty::Real) || g.bool_with(0.3) {
         return leaf(g, ty);
     }
@@ -225,6 +250,20 @@ fn conditions(g: &mut Source, c: &Case, body: &mut Vec<Lit>, group: usize, param
         let from = readable(g, c, group);
         let a = atom(g, c, from, params, Some(&vars));
         body.push(Lit::Not(a));
+    }
+    let texts = vars.iter().any(|v| VARS[*v].1 == Ty::Text);
+    if g.bool_with(if texts { 0.3 } else { 0.03 }) {
+        body.push(if g.bool_with(0.6) {
+            let yes = V::Bool(g.bool_with(0.7));
+            Lit::Cmp(Op::Eq, call(g, &vars, Ty::Bool, params), Expr::Const(yes))
+        } else {
+            let most = V::Int(g.int(0i64..=3));
+            let most = match params && g.bool_with(0.3) {
+                true => Expr::Param(most),
+                false => Expr::Const(most),
+            };
+            Lit::Cmp(op(g, Ty::Int), call(g, &vars, Ty::Int, params), most)
+        });
     }
     if g.bool_with(0.35) && !vars.is_empty() {
         let ty = VARS[*vars.iter().nth(g.index(vars.len())).unwrap()].1;
@@ -700,6 +739,33 @@ fn decl(g: &mut Source, c: &Case) -> Decl {
 }
 
 fn step(g: &mut Source, c: &Case) -> Step {
+    if !g.bool_with(0.25) {
+        return plain_step(g, c);
+    }
+    let end = *g.pick(&[
+        End::Commit,
+        End::Commit,
+        End::Commit,
+        End::Rollback,
+        End::Dropped,
+        End::WhatIf,
+    ]);
+    let mut steps = Vec::new();
+    for _ in 0..g.int(1usize..=4) {
+        let s = if end != End::WhatIf && g.bool_with(0.15) {
+            let inner = (0..g.int(1usize..=2)).map(|_| plain_step(g, c));
+            Step::Tx(inner.filter(|s| *s != Step::Reopen).collect(), End::WhatIf)
+        } else {
+            plain_step(g, c)
+        };
+        if s != Step::Reopen {
+            steps.push(s);
+        }
+    }
+    Step::Tx(steps, end)
+}
+
+fn plain_step(g: &mut Source, c: &Case) -> Step {
     match g.index(20) {
         0 => Step::Reopen,
         1 => Step::Analyze,
@@ -735,6 +801,8 @@ fn start(g: &mut Source, n: usize) -> Case {
     let mut c = Case {
         old,
         big: g.bool_with(0.15),
+        watch: g.bool_with(0.6),
+        prepared: g.bool(),
         facts: Vec::new(),
         defs: Vec::new(),
         steps: Vec::new(),
@@ -808,6 +876,19 @@ pub fn trace(g: &mut Source) -> Case {
         }
     }
     for _ in 0..g.int(1usize..=10) {
+        if !c.defs.is_empty() && g.bool_with(0.1) {
+            // Another rule after one that was undone.
+            let d = g.index(c.defs.len());
+            let one = |g: &mut Source, c: &Case| Step::Run {
+                decl: Some(Decl::Rule(d, rule(g, c, d, false))),
+                changes: Vec::new(),
+                queries: Vec::new(),
+                fail: false,
+            };
+            let undone = |g: &mut Source, c: &Case| Step::Tx(vec![one(g, c)], End::Rollback);
+            sensible(g, &mut c, undone, |c, s| c.steps.push(s));
+            sensible(g, &mut c, one, |c, s| c.steps.push(s));
+        }
         sensible(g, &mut c, step, |c, s| c.steps.push(s));
     }
     c
@@ -820,7 +901,7 @@ fn expr_size(e: &Expr) -> u64 {
         Expr::Const(v) => 1 + value_size(v),
         Expr::Var(v) => 3 + *v as u64,
         Expr::Param(v) => 20 + value_size(v),
-        Expr::Calc(_, a, b) => 20 + expr_size(a) + expr_size(b),
+        Expr::Calc(_, a, b) | Expr::Call(_, a, b) => 20 + expr_size(a) + expr_size(b),
     }
 }
 
@@ -890,6 +971,7 @@ pub fn size(c: &Case) -> u64 {
     };
     let query = |q: &Query| 20 + lits_size(&q.body) + q.as_of.map_or(0, as_of_size);
     let step = |s: &Step| match s {
+        Step::Tx(_, end) => 40 + 10 * u64::from(*end != End::Commit),
         Step::Run {
             decl,
             changes,
@@ -912,9 +994,11 @@ pub fn size(c: &Case) -> u64 {
     let def = |d: &Def| 50 + 10 * d.cols.len() as u64 + d.rules.iter().map(rule_size).sum::<u64>();
     let old = c.old.iter().map(|n| 20 * *n as u64).sum::<u64>();
     old + u64::from(c.big)
+        + u64::from(c.watch)
+        + u64::from(c.prepared)
         + c.facts.iter().map(|f| row_size(&f.1)).sum::<u64>()
         + c.defs.iter().map(def).sum::<u64>()
-        + c.steps.iter().map(step).sum::<u64>()
+        + c.steps.iter().flat_map(Step::all).map(step).sum::<u64>()
 }
 
 /// Each way of leaving out a part of a list: halves first, then single items.
@@ -975,6 +1059,17 @@ fn less_expr(e: &Expr) -> Vec<Expr> {
                 Ty::Bool => V::Bool(false),
             };
             vec![Expr::Const(zero)]
+        }
+        Expr::Call(f, a, b) => {
+            let call =
+                |a: &Expr, b: &Expr| Expr::Call(*f, Box::new(a.clone()), Box::new(b.clone()));
+            let mut out = vec![Expr::Const(match f {
+                Func::Distance => V::Int(0),
+                _ => V::Bool(false),
+            })];
+            out.extend(less_expr(a).iter().map(|a| call(a, b)));
+            out.extend(less_expr(b).iter().map(|b| call(a, b)));
+            out
         }
         Expr::Calc(op, a, b) => {
             let calc =
@@ -1128,6 +1223,12 @@ fn less_step(s: &Step) -> Vec<Step> {
                 .chain(within(rows, less_row))
                 .map(|rows| Step::Insert(*r, rows))
                 .collect(),
+            Step::Tx(steps, end) => without(steps)
+                .into_iter()
+                .chain(within(steps, less_step))
+                .map(|steps| Step::Tx(steps, *end))
+                .chain((*end != End::Commit).then(|| Step::Tx(steps.clone(), End::Commit)))
+                .collect(),
             _ => vec![],
         };
     };
@@ -1180,13 +1281,14 @@ fn drop_def(c: &Case, at: usize) -> Option<Case> {
         lits(&mut r.body);
     }
     for s in &mut c.steps {
-        match s {
-            Step::Run {
+        s.all_mut(&mut |s| {
+            if let Step::Run {
                 decl,
                 changes,
                 queries,
                 ..
-            } => {
+            } = s
+            {
                 for ch in changes {
                     if let Change::Delete(_, b) | Change::Update(_, _, b) = ch {
                         lits(b);
@@ -1197,26 +1299,27 @@ fn drop_def(c: &Case, at: usize) -> Option<Case> {
                     lits(&mut r.body);
                 }
             }
-            Step::Insert(..) | Step::Drop(_) | Step::Reopen | Step::Analyze => {}
-        }
+        });
     }
     for s in &mut c.steps {
-        let mut index = |d: &mut usize| {
-            let mut r = Rel::Def(*d);
-            move_rel(&mut r, at, &mut used);
-            if let Rel::Def(i) = r {
-                *d = i;
-            }
-        };
-        match s {
-            Step::Drop(d) => index(d),
-            Step::Run { decl: Some(d), .. } => match d {
-                Decl::Rule(d, _) | Decl::Again(d) => index(d),
-                Decl::Store(Rel::Def(d), _) => index(d),
+        s.all_mut(&mut |s| {
+            let mut index = |d: &mut usize| {
+                let mut r = Rel::Def(*d);
+                move_rel(&mut r, at, &mut used);
+                if let Rel::Def(i) = r {
+                    *d = i;
+                }
+            };
+            match s {
+                Step::Drop(d) => index(d),
+                Step::Run { decl: Some(d), .. } => match d {
+                    Decl::Rule(d, _) | Decl::Again(d) => index(d),
+                    Decl::Store(Rel::Def(d), _) => index(d),
+                    _ => {}
+                },
                 _ => {}
-            },
-            _ => {}
-        }
+            }
+        });
     }
     (!used).then_some(c)
 }
@@ -1241,6 +1344,14 @@ pub fn shrink(c: &Case, visit: &mut dyn FnMut(Case) -> ControlFlow<()>) -> Contr
         big: false,
         ..c.clone()
     }];
+    plain.push(Case {
+        watch: false,
+        ..c.clone()
+    });
+    plain.push(Case {
+        prepared: false,
+        ..c.clone()
+    });
     for (i, n) in c.old.iter().enumerate() {
         for less in 0..*n {
             let mut d = c.clone();
@@ -1253,6 +1364,14 @@ pub fn shrink(c: &Case, visit: &mut dyn FnMut(Case) -> ControlFlow<()>) -> Contr
     }
     for steps in without(&c.steps) {
         offer(Case { steps, ..c.clone() })?;
+    }
+    for (i, s) in c.steps.iter().enumerate() {
+        // The same steps, each on its own.
+        if let Step::Tx(inner, _) = s {
+            let mut steps = c.steps.clone();
+            steps.splice(i..=i, inner.iter().cloned());
+            offer(Case { steps, ..c.clone() })?;
+        }
     }
     for d in (0..c.defs.len()).rev() {
         if let Some(d) = drop_def(c, d) {
@@ -1290,6 +1409,16 @@ pub fn calculates(b: &[Lit]) -> bool {
             each_var(e, &mut |_| n += 1);
             matches!(e, Expr::Calc(..)) && n > 0 && expr_ty(e).is_some()
         }
+        _ => false,
+    })
+}
+
+/// Whether it uses a function of texts, for the labels.
+pub fn calls(b: &[Lit]) -> bool {
+    let call = |e: &Expr| matches!(e, Expr::Call(..));
+    b.iter().any(|l| match l {
+        Lit::Let(_, e) => call(e),
+        Lit::Cmp(_, a, b) => call(a) || call(b),
         _ => false,
     })
 }

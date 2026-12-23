@@ -23,24 +23,7 @@ default-members = [
   "crates/core",
   "crates/mino",
   "crates/script",
-  # Explicit, not `crates/sqlite/*`: that glob would pull in crates/sqlite/ext
-  # (the SQLite loadable extension), whose `mentat/mino` feature would then be
-  # unified into every plain root build/test. Build it with `-p mentat_sqlite_ext`.
-  "crates/sqlite/cli",
-  "crates/sqlite/db",
-  "crates/sqlite/db-traits",
-  "crates/sqlite/mentat",
-  "crates/sqlite/public-traits",
-  "crates/sqlite/query-algebrizer",
-  "crates/sqlite/query-algebrizer-traits",
-  "crates/sqlite/query-projector",
-  "crates/sqlite/query-projector-traits",
-  "crates/sqlite/query-pull",
-  "crates/sqlite/query-pull-traits",
-  "crates/sqlite/query-sql",
-  "crates/sqlite/sql",
-  "crates/sqlite/sql-traits",
-  "crates/sqlite/transaction",
+  "crates/sqlite/*",
 ]
 # crates/sqlite/* is a glob; fixtures/ is shared test data, not a crate.
 exclude = ["crates/sqlite/fixtures"]
@@ -52,7 +35,7 @@ edition = "2021"
 # build toolchain.
 rust-version = "1.90"
 license = "Apache-2.0"
-repository = "https://codeberg.org/gregburd/mentat"
+repository = "https://github.com/bytegoblins/mentat"
 authors = [
   "Richard Newman <rnewman@twinql.com>",
   "Nicholas Alexander <nalexander@mozilla.com>",
@@ -88,7 +71,6 @@ log = "0.4"
 env_logger = "0.11"
 tabwriter = "1.4"
 tempfile = "3.27"
-mino-rs = { path = "crates/mino" }
 
 [workspace.lints.clippy]
 # Panic prevention. Test code is exempt (clippy.toml). Crates not yet clean

@@ -1,7 +1,7 @@
 {
   # mentat: a Datomic-like store, embedded on SQLite (moving to Turso).
   #   nix build .#mentat-cli        # CLI on the Turso store (crates/sqlite/cli)
-  #   nix develop                   # dev shell: rust + rusqlite build deps
+  #   nix develop                   # dev shell: rust, git and the sqlite3 CLI
   description = "mentat - Datomic-like store, embedded on SQLite";
 
   inputs = {
@@ -28,11 +28,6 @@
           extensions = [ "rust-src" "rust-analyzer" "clippy" "rustfmt" ];
         };
 
-        pkgConfigPath = pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig" [
-          pkgs.openssl
-          pkgs.zlib
-        ];
-
         # Cargo package version, read from [workspace.package] in Cargo.toml
         # (single source of truth; never a hardcoded literal that can drift).
         cargoVersion =
@@ -45,9 +40,7 @@
             inherit pname;
             version = cargoVersion;
             src = ./.;
-            nativeBuildInputs = with pkgs; [ rustToolchain pkg-config ];
-            buildInputs = with pkgs; [ openssl openssl.dev zlib ];
-            PKG_CONFIG_PATH = pkgConfigPath;
+            nativeBuildInputs = [ rustToolchain ];
             __noChroot = true;
             buildPhase = ''
               runHook preBuild
@@ -76,19 +69,13 @@
 
       in
       {
-        # Development shell: rust + rusqlite build deps.
+        # Development shell. SQLite is compiled in; `sqlite` is only for its CLI.
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
             rustToolchain
-            pkg-config
             git
-            openssl
-            openssl.dev
-            zlib
-            zlib.dev
             sqlite
           ];
-          PKG_CONFIG_PATH = pkgConfigPath;
           shellHook = ''
             export CARGO_HOME="$PWD/.cargo"
             mkdir -p "$CARGO_HOME"

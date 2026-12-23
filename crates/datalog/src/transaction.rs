@@ -1,0 +1,242 @@
+// Copyright 2026 the Mentat authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+// this file except in compliance with the License. You may obtain a copy of the
+// License at http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software distributed
+// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+
+//! Transactions. One [`Db::run`] is a transaction, and so are several calls
+//! between [`Db::begin`] and [`Transaction::commit`]. Inside that, each call is
+//! a savepoint, so one that fails leaves the calls before it alone.
+
+use std::collections::BTreeSet;
+use std::ops::Deref;
+use std::sync::Arc;
+
+use sql_traits::conn::SqlConn;
+
+use crate::ast::Value;
+use crate::db::{Answer, Db, State, Tx};
+use crate::error::{Error, Result};
+use crate::prepare::Prepared;
+use crate::store::Known;
+
+/// What to go back to if a level fails. The database undoes the rows, and this
+/// is what we know about them.
+pub(crate) struct Saved {
+    /// How many levels were open.
+    depth: usize,
+    state: Arc<State>,
+    tx: Tx,
+    changed: usize,
+    indexed: Arc<BTreeSet<(String, Vec<usize>)>>,
+    known: Known,
+    events: usize,
+}
+
+/// Several calls that are kept or undone together, from [`Db::begin`].
+///
+/// Dropping it undoes them, as [`Transaction::rollback`] does. A call that
+/// fails undoes only itself, and the transaction can go on.
+///
+/// The methods of [`Db`] that change nothing work here too.
+pub struct Transaction<'a, C: SqlConn> {
+    db: &'a mut Db<C>,
+    /// Empty once it is committed.
+    saved: Option<Saved>,
+}
+
+impl<C: SqlConn> Db<C> {
+    /// Start a transaction with `begin`, or a savepoint inside one.
+    pub(crate) fn enter(&self, begin: &str) -> Result<Saved> {
+        if self.broken.get() {
+            return Err(Error::new(BROKEN));
+        }
+        let depth = self.depth.get();
+        let saved = Saved {
+            depth,
+            state: Arc::clone(&self.state),
+            tx: self.tx.clone(),
+            changed: self.changed.get(),
+            indexed: Arc::clone(&self.indexed.borrow()),
+            known: self.known.clone(),
+            events: self.events.borrow().len(),
+        };
+        if depth == 0 {
+            self.conn.execute_batch(begin)?;
+        } else {
+            self.conn.execute_batch(&format!("SAVEPOINT _dl_{depth}"))?;
+        }
+        self.depth.set(depth + 1);
+        Ok(saved)
+    }
+
+    /// Keep what was done since `enter`. The outermost level commits, and
+    /// returns the transaction's number if it has one.
+    fn leave(&self) -> Result<Option<i64>> {
+        if self.broken.get() {
+            return Err(Error::new(BROKEN));
+        }
+        let depth = self.depth.get() - 1;
+        let mut id = None;
+        if depth == 0 {
+            id = self.finish_tx()?;
+            self.conn.execute_batch("COMMIT")?;
+            self.tx.restore(&Tx::default());
+        } else {
+            self.conn.execute_batch(&format!("RELEASE _dl_{depth}"))?;
+        }
+        self.depth.set(depth);
+        Ok(id)
+    }
+
+    /// Undo what was done since `enter`, except in `state`, which only the
+    /// callers that change it put back.
+    pub(crate) fn back(&self, saved: &Saved) {
+        let depth = saved.depth;
+        self.depth.set(depth);
+        // The error that brought us here is the useful one.
+        if depth == 0 {
+            let _ = self.conn.execute_batch("ROLLBACK");
+            self.broken.set(false);
+        } else {
+            let sql = format!("ROLLBACK TO _dl_{depth}; RELEASE _dl_{depth}");
+            if self.conn.execute_batch(&sql).is_err() {
+                // The database gave up the whole transaction.
+                self.broken.set(true);
+            }
+        }
+        self.tx.restore(&saved.tx);
+        self.changed.set(saved.changed);
+        *self.indexed.borrow_mut() = Arc::clone(&saved.indexed);
+        self.known.restore(&saved.known);
+        self.events.borrow_mut().truncate(saved.events);
+    }
+
+    fn open_tx(&mut self, begin: &str) -> Result<Transaction<'_, C>> {
+        let saved = Some(self.enter(begin)?);
+        Ok(Transaction { db: self, saved })
+    }
+
+    /// Do all of `f` or nothing.
+    pub(crate) fn atomic<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+        let tx = self.open_tx("BEGIN")?;
+        let out = f(tx.db)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Start a transaction of several calls, with your own code in between:
+    ///
+    /// ```no_run
+    /// # fn f<C: sql_traits::conn::SqlConn>(db: &mut mentat_datalog::Db<C>) -> mentat_datalog::Result<()> {
+    /// let mut tx = db.begin()?;
+    /// let stock = tx.run("?- item(id: 7, stock: S).")?;
+    /// if !stock[0].rows.is_empty() {
+    ///     tx.run("update item(id: 7, stock: 0).")?;
+    /// }
+    /// tx.commit()?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// No other connection can write until it ends. It counts as one
+    /// transaction in [`Db::log`], and `as of` sees it only once committed.
+    pub fn begin(&mut self) -> Result<Transaction<'_, C>> {
+        // At once, so that nobody writes between our first read and write.
+        self.open_tx("BEGIN IMMEDIATE")
+    }
+
+    /// Try something and undo it. Returns what `f` does, such as the answers
+    /// to queries it ran after its changes.
+    ///
+    /// ```no_run
+    /// # fn f<C: sql_traits::conn::SqlConn>(db: &mut mentat_datalog::Db<C>) -> mentat_datalog::Result<()> {
+    /// let late = db.what_if(|tx| tx.run("delete road(a, b). ?- road+(a, X)."))?;
+    /// # Ok(()) }
+    /// ```
+    pub fn what_if<R>(
+        &mut self,
+        f: impl FnOnce(&mut Transaction<'_, C>) -> Result<R>,
+    ) -> Result<R> {
+        f(&mut self.begin()?)
+    }
+}
+
+const BROKEN: &str = "the database ended this transaction after an earlier error: start it again";
+
+impl<C: SqlConn> Transaction<'_, C> {
+    /// As [`Db::run`].
+    pub fn run(&mut self, src: &str) -> Result<Vec<Answer>> {
+        self.db.run(src)
+    }
+
+    /// As [`Db::run_with`].
+    pub fn run_with(&mut self, src: &str, params: &[(&str, Value)]) -> Result<Vec<Answer>> {
+        self.db.run_with(src, params)
+    }
+
+    /// As [`Db::run_prepared`].
+    pub fn run_prepared(
+        &mut self,
+        program: &mut Prepared,
+        params: &[(&str, Value)],
+    ) -> Result<Vec<Answer>> {
+        self.db.run_prepared(program, params)
+    }
+
+    /// As [`Db::insert`].
+    pub fn insert(
+        &mut self,
+        relation: &str,
+        rows: impl IntoIterator<Item = Vec<Value>>,
+    ) -> Result<usize> {
+        self.db.insert(relation, rows)
+    }
+
+    /// As [`Db::drop_rules`].
+    pub fn drop_rules(&mut self, name: &str) -> Result<usize> {
+        self.db.drop_rules(name)
+    }
+
+    /// As [`Db::what_if`]: undoes what `f` does, and nothing before it.
+    pub fn what_if<R>(
+        &mut self,
+        f: impl FnOnce(&mut Transaction<'_, C>) -> Result<R>,
+    ) -> Result<R> {
+        self.db.what_if(f)
+    }
+
+    /// Keep everything. Returns the transaction's number, for `as of`, if it
+    /// changed a relation with history. After an error nothing is kept.
+    pub fn commit(mut self) -> Result<Option<i64>> {
+        let id = self.db.leave()?;
+        self.saved = None;
+        if self.db.depth.get() == 0 {
+            self.db.notify(id);
+        }
+        Ok(id)
+    }
+
+    /// Undo everything.
+    pub fn rollback(self) {}
+}
+
+impl<C: SqlConn> Drop for Transaction<'_, C> {
+    fn drop(&mut self) {
+        if let Some(saved) = self.saved.take() {
+            self.db.back(&saved);
+            self.db.state = saved.state;
+        }
+    }
+}
+
+impl<C: SqlConn> Deref for Transaction<'_, C> {
+    type Target = Db<C>;
+
+    fn deref(&self) -> &Db<C> {
+        self.db
+    }
+}

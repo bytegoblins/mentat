@@ -67,3 +67,6 @@ default-features = false
 path = "../transaction"
 version = "=1.22.0"
 default-features = false
+
+# Does not use the workspace lints.
+[lints]

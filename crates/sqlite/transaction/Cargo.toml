@@ -69,3 +69,6 @@ default-features = false
 path = "../query-pull"
 version = "=1.22.0"
 default-features = false
+
+# Does not use the workspace lints.
+[lints]

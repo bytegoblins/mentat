@@ -8,8 +8,8 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-//! The JSON query options every front end shares (the SQLite extension, the
-//! CLI's `.q`):
+//! The JSON query options every front end shares (the CLI's `.q`, the
+//! browser build's `query`):
 //!
 //! ```json
 //! {"inputs": [v1, v2, ...], "asOf": T, "since": T}

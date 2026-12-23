@@ -26,15 +26,15 @@ The Turso store doesn't yet cover everything the SQLite store did (`TODO.md`
 | `.open PATH` / `.close` | open a store file / go back to an in-memory one |
 | `.transact EDN` (`.t`) | transact, print the tx report |
 | `.import FILE` (`.i`) | transact a file's contents |
-| `.query EDN [OPTIONS]` (`.q`) | run a query; OPTIONS as for SQL `edn_q`, below |
+| `.query EDN [OPTIONS]` (`.q`) | run a query; OPTIONS are below |
 | `.pull PATTERN ENTITY` | pull `[*]`, `[:a/b {:c/d [*]}]`, ... for an entid or `:an/ident` |
 | `.explain_query EDN [OPTIONS]` (`.eq`) | the SQL a query compiles to, its arguments, and Turso's `EXPLAIN QUERY PLAN` as a tree |
 | `.explain_analyze EDN [OPTIONS]` (`.ea`) | `.eq`, then one run of the SQL: rows, time, and Turso's counters (`rows_read`, `btree_seek`, `fullscan_step`, `sort`, ...) |
 | `.schema`, `.timer on\|off`, `.help`, `.exit` | |
 | `.eval`, `.tune`, `.cache`, `.query_prepared`, `.open_encrypted` | not available on the Turso store yet (see above) |
 
-Query options are the JSON object the SQLite extension's `edn_q` takes, parsed
-by the same `mentat_transaction::options::options_from_json`:
+Query options are a JSON object, parsed by
+`mentat_transaction::options::options_from_json`:
 
 ```
 .q [:find ?age . :in ?name :where [?e :person/name ?name] [?e :person/age ?age]] {"inputs": ["Alice"]}

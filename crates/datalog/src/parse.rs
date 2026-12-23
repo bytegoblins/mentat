@@ -12,7 +12,8 @@
 //! is what the catalog stores.
 
 use crate::ast::{
-    Agg, Arg, Arith, Atom, Column, Literal, Merge, Op, Path, Relation, Rule, Statement, Term, Value,
+    Agg, Arg, Arith, Atom, Column, Func, Literal, Merge, Op, Path, Relation, Rule, Statement, Term,
+    Value,
 };
 use crate::error::{Error, Pos, Result};
 
@@ -400,6 +401,7 @@ impl Parser<'_> {
         }
         self.need(")")?;
         let mut key = Vec::new();
+        let mut search = Vec::new();
         let (mut merge, mut table, mut history, mut frozen) = (None, None, true, false);
         // Declarations have no closing `.`, so a word starts the next
         // statement unless it is an option, and `key(…)` is an atom.
@@ -414,6 +416,13 @@ impl Parser<'_> {
                     key.push(self.word("a column name")?);
                     while self.eat(",") {
                         key.push(self.word("a column name")?);
+                    }
+                }
+                "search" if search.is_empty() => {
+                    self.at += 1;
+                    search.push(self.word("a column name")?);
+                    while self.eat(",") {
+                        search.push(self.word("a column name")?);
                     }
                 }
                 "merge" if merge.is_none() => {
@@ -452,7 +461,7 @@ impl Parser<'_> {
                 }
                 _ => {
                     return self.unexpected(
-                        "`key`, `merge`, `table`, `no history`, `frozen`, or the next statement",
+                        "`key`, `merge`, `table`, `search`, `no history`, `frozen`, or the next statement",
                     )
                 }
             }
@@ -463,6 +472,7 @@ impl Parser<'_> {
             key,
             merge,
             table,
+            search,
             history,
             frozen,
             pos,
@@ -506,9 +516,16 @@ impl Parser<'_> {
         if let Tok::Word(w) = self.peek() {
             if w == "not" {
                 self.at += 1;
+                if self.func().is_some() {
+                    let pos = self.pos();
+                    let test = self.term()?;
+                    return self.holds(test, false, pos);
+                }
                 return self.body_atom().map(Literal::Not);
             }
-            if matches!(self.peek2(), Tok::Sym("(")) || self.path().is_some() {
+            if self.func().is_none() && matches!(self.peek2(), Tok::Sym("("))
+                || self.path().is_some()
+            {
                 return self.body_atom().map(Literal::Is);
             }
         }
@@ -517,6 +534,12 @@ impl Parser<'_> {
             return Err(Error::at(pos, m));
         }
         let a = self.expr()?;
+        if matches!(a, Term::Call(..)) && matches!(self.peek(), Tok::Sym("," | ".")) {
+            return self.holds(a, true, pos);
+        }
+        if matches!((&a, self.peek()), (Term::Call(..), Tok::Word(w)) if w == "as") {
+            return self.holds(a, true, pos);
+        }
         let op = match self.peek() {
             Tok::Sym("=") => Op::Eq,
             Tok::Sym("!=") => Op::Ne,
@@ -529,6 +552,24 @@ impl Parser<'_> {
         self.at += 1;
         let b = self.expr()?;
         Ok(Literal::Compare(op, a, b, pos))
+    }
+
+    /// A function that gives yes or no, as a condition of its own.
+    fn holds(&self, test: Term, yes: bool, pos: Pos) -> Result<Literal> {
+        if let Term::Call(Func::Distance, ..) = test {
+            let m = "`distance` is a number: compare it, as in `distance(A, B) <= 2`";
+            return Err(Error::at(pos, m));
+        }
+        let yes = Term::Const(Value::Bool(yes));
+        Ok(Literal::Compare(Op::Eq, test, yes, pos))
+    }
+
+    /// The function that is called here, if one is.
+    fn func(&self) -> Option<Func> {
+        match (self.peek(), self.peek2()) {
+            (Tok::Word(w), Tok::Sym("(")) => Func::named(w),
+            _ => None,
+        }
     }
 
     fn body_atom(&mut self) -> Result<Atom> {
@@ -674,6 +715,17 @@ impl Parser<'_> {
         }
     }
 
+    /// What a function takes.
+    fn text(&mut self) -> Result<Term> {
+        let pos = self.pos();
+        match self.term()? {
+            Term::Any | Term::Const(Value::Null) | Term::Call(..) => {
+                Err(Error::at(pos, "a function takes texts and variables"))
+            }
+            t => Ok(t),
+        }
+    }
+
     fn factor(&mut self) -> Result<Term> {
         if !self.eat("(") {
             return self.term();
@@ -684,6 +736,14 @@ impl Parser<'_> {
     }
 
     fn term(&mut self) -> Result<Term> {
+        if let Some(f) = self.func() {
+            self.at += 2;
+            let a = self.text()?;
+            self.need(",")?;
+            let b = self.text()?;
+            self.need(")")?;
+            return Ok(Term::Call(f, Box::new(a), Box::new(b)));
+        }
         let t = match self.peek() {
             Tok::Word(w) if w != "not" => Term::Const(Value::Text(w.clone())),
             Tok::Var(v) => Term::Var(v.clone()),
@@ -706,17 +766,24 @@ impl Parser<'_> {
     }
 }
 
-/// Arithmetic belongs in a condition, or in a rule's head.
+/// Calculations belong in a condition, or in a rule's head.
 fn plain(a: &Atom) -> Result<()> {
     if let Some(a) = a.args.iter().find(|a| a.agg.is_some()) {
         let m = "sums and counts go in a rule's head, as in `total(S, sum(N)) :- …`";
         return Err(Error::at(a.pos, m));
     }
-    match a.args.iter().find(|a| matches!(a.term, Term::Calc(..))) {
-        Some(a) => Err(Error::at(
-            a.pos,
-            "do arithmetic in a condition of its own, such as `X = Y + 1`, and use `X` here",
-        )),
-        None => Ok(()),
+    for a in &a.args {
+        let m = match a.term {
+            Term::Calc(..) => {
+                "do arithmetic in a condition of its own, such as `X = Y + 1`, and use `X` here"
+            }
+            Term::Call(..) => {
+                "a relation can't hold this: write it as a condition of its own, such as \
+                 `D = distance(A, B)`"
+            }
+            _ => continue,
+        };
+        return Err(Error::at(a.pos, m));
     }
+    Ok(())
 }

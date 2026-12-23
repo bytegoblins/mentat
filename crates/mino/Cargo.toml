@@ -25,3 +25,6 @@ uuid = { workspace = true }
 # conformance harness runs mino's own .clj corpus; no framework deps.
 # tempfile: self-removing temp dirs for tests that touch the filesystem.
 tempfile.workspace = true
+
+# Does not use the workspace lints.
+[lints]

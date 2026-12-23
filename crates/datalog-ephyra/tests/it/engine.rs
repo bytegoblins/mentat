@@ -11,16 +11,18 @@
 //! Doing the same to a real database, and comparing after every step.
 
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use ephyra::{assume, classify, signature, Report, TestResult};
-use mentat_datalog::{Db, Error, Value};
+use mentat_datalog::{Answer, Changes, Db, Error, Prepared, Transaction, Value};
 use mentat_turso::TursoConn;
 use sql_traits::conn::SqlConn;
 
-use crate::gen::calculates;
+use crate::gen::{calculates, calls};
 use crate::model::{
-    AsOf, Atom, Case, Change, Decl, Def, Lit, Query, Rel, Row, Rows, Rule, Step, Term, Text, Ty,
-    When, BASE, FIRST, OLD, V,
+    AsOf, Atom, Case, Change, Decl, Def, End, Lit, Query, Rel, Row, Rows, Rule, Step, Term, Text,
+    Ty, When, BASE, FIRST, OLD, V,
 };
 use crate::reference::{too_large, No, TooMuch, World};
 
@@ -121,16 +123,84 @@ fn everything(c: &Case, w: &World) -> Vec<Query> {
     out
 }
 
+/// A database, or a transaction in it.
+trait Side {
+    fn run_with(&mut self, src: &str, params: &[(&str, Value)]) -> Result<Vec<Answer>, Error>;
+    fn run_prepared(
+        &mut self,
+        p: &mut Prepared,
+        params: &[(&str, Value)],
+    ) -> Result<Vec<Answer>, Error>;
+    fn insert(&mut self, relation: &str, rows: Vec<Vec<Value>>) -> Result<usize, Error>;
+    fn drop_rules(&mut self, name: &str) -> Result<usize, Error>;
+    fn what_if(&mut self, f: &mut dyn FnMut(&mut dyn Side));
+    /// For what changes nothing.
+    fn db(&self) -> &Db<TursoConn>;
+}
+
+macro_rules! side {
+    ($t:ty) => {
+        impl Side for $t {
+            fn run_with(&mut self, src: &str, p: &[(&str, Value)]) -> Result<Vec<Answer>, Error> {
+                self.run_with(src, p)
+            }
+
+            fn run_prepared(
+                &mut self,
+                p: &mut Prepared,
+                params: &[(&str, Value)],
+            ) -> Result<Vec<Answer>, Error> {
+                self.run_prepared(p, params)
+            }
+
+            fn insert(&mut self, relation: &str, rows: Vec<Vec<Value>>) -> Result<usize, Error> {
+                self.insert(relation, rows)
+            }
+
+            fn drop_rules(&mut self, name: &str) -> Result<usize, Error> {
+                self.drop_rules(name)
+            }
+
+            fn what_if(&mut self, f: &mut dyn FnMut(&mut dyn Side)) {
+                self.what_if(|tx| {
+                    f(tx);
+                    Ok(())
+                })
+                .unwrap();
+            }
+
+            fn db(&self) -> &Db<TursoConn> {
+                self
+            }
+        }
+    };
+}
+
+side!(Db<TursoConn>);
+side!(Transaction<'_, TursoConn>);
+
 struct Run<'a> {
     case: &'a Case,
-    db: Db<TursoConn>,
     world: World,
+    /// Programs from earlier, whatever happened to the rules since.
+    prepared: HashMap<String, Prepared>,
+    /// What the watcher was told.
+    told: Arc<Mutex<Vec<Changes>>>,
+}
+
+/// Tell `told` about every relation.
+fn watch(db: &mut Db<TursoConn>, told: &Arc<Mutex<Vec<Changes>>>) {
+    let told = Arc::clone(told);
+    let names: Vec<&str> = BASE.iter().map(|b| b.name).collect();
+    db.watch(&names, move |c| told.lock().unwrap().push(c.clone()))
+        .unwrap();
 }
 
 impl Run<'_> {
     /// Run the same program on both sides.
     fn both(
         &mut self,
+        db: &mut dyn Side,
         what: &str,
         decl: Option<&Decl>,
         changes: &[Change],
@@ -146,13 +216,32 @@ impl Run<'_> {
             return Ok(());
         }
         let before = self.world.clone();
-        let want = self.world.run(self.case, decl, changes, queries, fail)?;
+        let mut want = self.world.run(self.case, decl, changes, queries, fail)?;
         // Rows that no question needs may have overflowed here only, so then
         // it is allowed to refuse but doesn't have to. What it does answer
         // must still be right.
         let large = too_large();
         let params: Vec<(&str, Value)> = t.params.iter().map(|(n, v)| (&**n, v.clone())).collect();
-        let got = self.db.run_with(&t.src, &params);
+        let got = if self.case.prepared && decl.is_none() {
+            // All of it is checked before any of it runs.
+            if before.lacks(self.case, changes, queries, fail) {
+                self.world = before.clone();
+                want = Err(No::Unknown);
+            }
+            let old = self.prepared.contains_key(&t.src);
+            classify(old, "runs a program prepared earlier");
+            if !old {
+                if let Ok(p) = db.db().prepare(&t.src) {
+                    self.prepared.insert(t.src.clone(), p);
+                }
+            }
+            match self.prepared.get_mut(&t.src) {
+                Some(p) => db.run_prepared(p, &params),
+                None => Err(db.db().prepare(&t.src).err().unwrap()),
+            }
+        } else {
+            db.run_with(&t.src, &params)
+        };
         let src = format!("{}{:?}", t.src, t.params);
         let says_large = |e: &Error| e.message.contains("too large for an int");
         match (want, got) {
@@ -183,7 +272,7 @@ impl Run<'_> {
                 }
                 // It counts each row of a table that has some facts twice.
                 let more = self.case.old.iter().any(|n| *n > 0);
-                let got = self.db.changed();
+                let got = db.db().changed();
                 if got < want.changed || (got > want.changed && !more) {
                     signature(format!("{what}: other number of changes"));
                     panic!("{} changes, not {}\n{src}", got, want.changed);
@@ -202,13 +291,13 @@ impl Run<'_> {
                 panic!("refused: {e}\n{src}");
             }
         }
-        self.clock();
+        self.clock(db);
         Ok(())
     }
 
     /// Take over the times of the transactions, which only the engine knows.
-    fn clock(&mut self) {
-        let log = self.db.log().unwrap();
+    fn clock(&mut self, db: &dyn Side) {
+        let log = db.db().log().unwrap();
         let ids: Vec<i64> = log.iter().map(|l| l.0).collect();
         let want: Vec<i64> = (1..=self.world.past.len() as i64).collect();
         if ids != want {
@@ -224,59 +313,150 @@ impl Run<'_> {
     }
 
     /// Ask each on its own if one may be refused for its large numbers.
-    fn all(&mut self, what: &str, ask: &[Query]) -> Result<(), TooMuch> {
+    fn all(&mut self, db: &mut dyn Side, what: &str, ask: &[Query]) -> Result<(), TooMuch> {
         let n = if self.case.big { 1 } else { ask.len().max(1) };
         for q in ask.chunks(n) {
-            self.both(what, None, &[], q, false)?;
+            self.both(db, what, None, &[], q, false)?;
         }
         Ok(())
     }
 
-    fn step(&mut self, s: &Step, path: &str) -> Result<(), TooMuch> {
+    fn step(&mut self, db: &mut dyn Side, s: &Step) -> Result<(), TooMuch> {
         match s {
             Step::Run {
                 decl,
                 changes,
                 queries,
                 fail,
-            } => self.both("step", decl.as_ref(), changes, queries, *fail)?,
+            } => self.both(db, "step", decl.as_ref(), changes, queries, *fail)?,
             Step::Insert(r, new) => {
                 let rows: Vec<Vec<Value>> = new
                     .iter()
                     .map(|r| r.iter().map(V::value).collect())
                     .collect();
-                let got = self.db.insert(BASE[*r].name, rows);
+                let got = db.insert(BASE[*r].name, rows);
                 match (self.world.insert_rows(self.case, *r, new), got) {
                     (Ok(a), Ok(b)) => assert_eq!(a, b, "new rows"),
                     (Err(no), Err(e)) => refused("insert", no, &e, ""),
                     (a, b) => panic!("insert: expected {a:?}, got {b:?}"),
                 }
-                self.clock();
+                self.clock(db);
             }
             Step::Drop(d) => {
-                let got = self.db.drop_rules(&format!("d{d}"));
+                let got = db.drop_rules(&format!("d{d}"));
                 match (self.world.drop_rules(self.case, *d), got) {
                     (Ok(a), Ok(b)) => assert_eq!(a, b, "rules dropped"),
                     (Err(no), Err(e)) => refused("drop", no, &e, ""),
                     (a, b) => panic!("drop: expected {a:?}, got {b:?}"),
                 }
             }
-            Step::Reopen => {
-                // The file is locked until the first one is gone.
-                self.db = Db::open(TursoConn::open(":memory:").unwrap()).unwrap();
-                self.db = open(TursoConn::open(path).unwrap());
+            Step::Analyze => db.db().analyze().unwrap(),
+            Step::Tx(steps, End::WhatIf) => {
+                let saved = self.world.clone();
+                self.world.begin();
+                let mut done = Ok(());
+                db.what_if(&mut |tx| done = self.steps(tx, steps));
+                done?;
+                self.world = saved;
             }
-            Step::Analyze => self.db.analyze().unwrap(),
+            Step::Reopen | Step::Tx(..) => unreachable!("only with the database itself"),
         }
         Ok(())
     }
 
+    /// The steps of a transaction, each with a look at everything.
+    fn steps(&mut self, tx: &mut dyn Side, steps: &[Step]) -> Result<(), TooMuch> {
+        for s in steps {
+            classify(true, format!("inside, {}", World::label(s)));
+            self.step(tx, s)?;
+            let ask = everything(self.case, &self.world);
+            self.all(tx, "all, inside", &ask)?;
+        }
+        Ok(())
+    }
+
+    fn outer_step(&mut self, db: &mut Db<TursoConn>, s: &Step, path: &str) -> Result<(), TooMuch> {
+        match s {
+            Step::Reopen => {
+                // The file is locked until the first one is gone.
+                *db = Db::open(TursoConn::open(":memory:").unwrap()).unwrap();
+                *db = open(TursoConn::open(path).unwrap());
+                if self.case.watch {
+                    watch(db, &self.told);
+                }
+            }
+            Step::Tx(steps, end) if *end != End::WhatIf => {
+                let saved = self.world.clone();
+                self.world.begin();
+                let mut tx = db.begin().unwrap();
+                self.steps(&mut tx, steps)?;
+                assert!(self.told.lock().unwrap().is_empty(), "told too early");
+                match end {
+                    End::Commit => {
+                        let id = tx.commit().unwrap();
+                        assert_eq!(id, self.world.commit(self.case), "its number");
+                    }
+                    End::Rollback => tx.rollback(),
+                    _ => drop(tx),
+                }
+                if *end != End::Commit {
+                    self.world = saved;
+                }
+                self.clock(db);
+            }
+            s => self.step(db, s)?,
+        }
+        Ok(())
+    }
+
+    /// The watcher was told how the rows differ from `before`, once.
+    fn news(&mut self, before: &World, what: &str) {
+        let told = std::mem::take(&mut *self.told.lock().unwrap());
+        if !self.case.watch {
+            return;
+        }
+        let mut want = Vec::new();
+        for (r, b) in BASE.iter().enumerate() {
+            let (old, new) = (&before.base[r], &self.world.base[r]);
+            let added: Rows = new.difference(old).cloned().collect();
+            let removed: Rows = old.difference(new).cloned().collect();
+            if !(added.is_empty() && removed.is_empty()) {
+                want.push((b.name.to_string(), added, removed));
+            }
+        }
+        want.sort_by(|a, b| a.0.cmp(&b.0));
+        classify(!want.is_empty(), "watcher: told");
+        if want.is_empty() {
+            if !told.is_empty() {
+                signature(format!("{what}: told of nothing"));
+                panic!("nothing changed, but: {told:?}");
+            }
+            return;
+        }
+        let n = self.world.past.len();
+        let tx = (n > before.past.len()).then_some(n as i64);
+        let got: Vec<_> = told
+            .iter()
+            .map(|c| {
+                let one = |r: &mentat_datalog::RelationChanges| {
+                    let (a, b) = (rows(&r.added, "added"), rows(&r.removed, "removed"));
+                    (r.relation.clone(), a, b)
+                };
+                (c.tx, c.relations.iter().map(one).collect::<Vec<_>>())
+            })
+            .collect();
+        if got != [(tx, want.clone())] {
+            signature(format!("{what}: told wrong"));
+            panic!("told {got:?}, not {:?}", (tx, want));
+        }
+    }
+
     /// Everything is as it should be, now and at each transaction.
-    fn look_back(&mut self, past: bool) -> Result<(), TooMuch> {
+    fn look_back(&mut self, db: &mut Db<TursoConn>, past: bool) -> Result<(), TooMuch> {
         let ask = everything(self.case, &self.world);
         for push in [false, true] {
-            self.db.set_pushdown(push);
-            self.all("all, at the end", &ask)?;
+            db.set_pushdown(push);
+            self.all(db, "all, at the end", &ask)?;
         }
         if !past {
             return Ok(());
@@ -292,7 +472,7 @@ impl Run<'_> {
                         as_of: Some(as_of),
                         ..q.clone()
                     };
-                    self.both("as of", None, &[], &[q], false)?;
+                    self.both(db, "as of", None, &[], &[q], false)?;
                 }
                 if n > last {
                     break;
@@ -300,7 +480,7 @@ impl Run<'_> {
             }
         }
         // Looking back doesn't disturb the present.
-        self.all("all, after looking back", &ask)
+        self.all(db, "all, after looking back", &ask)
     }
 }
 
@@ -391,19 +571,25 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
         conn.execute_batch(&tables).unwrap();
     }
     classify(c.big, "has large ints");
+    let mut db = open(conn);
     let mut r = Run {
         case: c,
-        db: open(conn),
         world,
+        prepared: HashMap::new(),
+        told: Arc::default(),
     };
+    classify(c.prepared, "prepared");
     let mut t = Text::default();
     t.push(&c.declarations());
     for (i, d) in c.defs.iter().enumerate() {
         d.rules.iter().for_each(|x| t.rule(c, i, x));
     }
-    if let Err(e) = r.db.run(&t.src) {
+    if let Err(e) = db.run(&t.src) {
         signature("the rules are refused");
         panic!("the rules are refused: {e}\n{}", t.src);
+    }
+    if c.watch {
+        watch(&mut db, &r.told);
     }
     let facts: Vec<Change> = c
         .facts
@@ -411,7 +597,9 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
         .filter(|f| c.old[f.0] == 0)
         .map(|(r, row)| Change::Fact(*r, row.clone()))
         .collect();
-    r.both("facts", None, &facts, &[], false)?;
+    let before = r.world.clone();
+    r.both(&mut db, "facts", None, &facts, &[], false)?;
+    r.news(&before, "facts");
     for s in &c.steps {
         classify(true, World::label(s));
         // The questions of a step without changes, first without starting from
@@ -424,9 +612,9 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
         } = s
         {
             if changes.is_empty() {
-                r.db.set_pushdown(false);
-                r.both("not pushed", None, &[], queries, false)?;
-                r.db.set_pushdown(true);
+                db.set_pushdown(false);
+                r.both(&mut db, "not pushed", None, &[], queries, false)?;
+                db.set_pushdown(true);
                 for q in queries {
                     let mut t = Text {
                         times: r.world.times.clone(),
@@ -434,19 +622,21 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
                     };
                     t.query(c, q);
                     // Refused if the rules it reads are gone, or for `as of`.
-                    let plan = r.db.explain(&t.src).unwrap_or_default();
+                    let plan = db.explain(&t.src).unwrap_or_default();
                     classify(plan.contains('#'), "starts from the caller's value");
                     classify(plan.contains("_dl_store_"), "reads stored results");
                 }
             }
         }
-        r.step(s, &path)?;
+        let before = r.world.clone();
+        r.outer_step(&mut db, s, &path)?;
+        r.news(&before, World::label(s));
         let ask = everything(c, &r.world);
-        r.all("all", &ask)?;
+        r.all(&mut db, "all", &ask)?;
     }
-    r.look_back(past)?;
+    r.look_back(&mut db, past)?;
     classify(!r.world.stores.is_empty(), "ends with stored results");
-    drop(r);
+    drop(db);
     for end in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{path}{end}"));
     }
@@ -492,4 +682,5 @@ fn labels(c: &Case) {
         "has a pair",
     );
     classify(bodies.iter().any(|b| calculates(b)), "calculates");
+    classify(bodies.iter().any(|b| calls(b)), "looks into texts");
 }

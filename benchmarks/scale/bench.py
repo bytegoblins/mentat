@@ -1,33 +1,20 @@
 #!/usr/bin/env python3
-"""benchmarks/scale helper: correctness checks, sqlite-ext load+bench, rep medians.
+"""benchmarks/scale helper: correctness checks and rep medians.
 
   bench.py check    BACKEND DATA TARGET [--post-write]   exit 1 on any wrong answer
-  bench.py load     BACKEND DATA STORE                   bulk load through the extension
-  bench.py run      BACKEND DATA STORE SCALE REPS CLIENTS,.. SCEN,.. MIN_S MAX_S MIN_N PROBE_S
-  bench.py mixed    BACKEND DATA STORE SCALE REPS READERS SECS [SCENARIO=write_mixed]
   bench.py medians  RAW_CSV OUT_CSV
 
-BACKEND is embedded | sqlite-ext. TARGET is the store file. sqlite-ext loads
-the extension at $SQLITE_EXT into Python's sqlite3. The embedded backend shells
-out to $RUNNER (the mentat-scale binary) for checks.
+BACKEND is embedded, and TARGET is the store file. The checks go through $RUNNER
+(the mentat-scale binary).
 """
-import glob
 import json
 import multiprocessing as mp
 import os
-import random
 import statistics
 import subprocess
 import sys
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-Q = {n: open(os.path.join(HERE, "queries", f"{n}.edn")).read().split("\n", 1)[1].strip()
-     for n in ("q1", "q2", "q3", "q4", "since", "inputs")}
-SCEN_Q = {"point_lookup": "q1", "ref_traversal": "q2", "as_of": "q2", "aggregate": "q3",
-          "predicate_scan": "q4", "since": "since", "input_bindings": "inputs"}
-READ_MIX = ["point_lookup", "ref_traversal", "pull"]   # concurrency_sweep
-READ_MIX2 = ["point_lookup", "ref_traversal"]          # write_mixed readers
 COLS = "scenario,backend,scale,n_datoms,clients,op,count,p50_ms,p95_ms,p99_ms,max_ms,throughput_ops_s,errors"
 
 
@@ -36,73 +23,14 @@ def jload(p):
         return json.load(f)
 
 
-def pct(xs, p):
-    if not xs:
-        return 0.0
-    i = int(-(-(p / 100.0) * len(xs) // 1))
-    return xs[min(max(i, 1), len(xs)) - 1]
-
-
-def row(scen, backend, scale, n_datoms, clients, op, lat, wall, errors, rep):
-    lat = sorted(lat)
-    return (f"{scen},{backend},{scale},{n_datoms},{clients},{op},{len(lat)},{pct(lat, 50):.3f},"
-            f"{pct(lat, 95):.3f},{pct(lat, 99):.3f},{(lat[-1] if lat else 0):.3f},"
-            f"{len(lat) / max(wall, 1e-9):.2f},{errors},{rep}")
-
-
-def email(u):
-    return f"user{u}@example.com"
-
-
 # --------------------------------------------------------------------------
-# Backends: one query -> list of rows (python values). Same argument meaning
-# for every backend: users/issues are the generator's 0-based indexes.
+# Backends: one query -> list of rows (python values). Users and issues are the
+# generator's 0-based indexes.
 # --------------------------------------------------------------------------
-class Ext:
-    """sqlite-ext: the mentat SQLite extension in Python's sqlite3. Every SQL
-    function takes the store path first."""
-
-    def __init__(self, backend, store, meta):
-        if backend != "sqlite-ext":
-            raise SystemExit(f"unknown extension backend {backend}")
-        self.backend, self.store, self.meta = backend, store, meta
-        self.load = jload(store + ".load.json") if os.path.exists(store + ".load.json") else {}
-        self.entids = None
-        import sqlite3
-        self.db = sqlite3.connect(":memory:", isolation_level=None)
-        self.db.enable_load_extension(True)
-        self.db.load_extension(os.environ["SQLITE_EXT"])
-
-    def sql(self, sql, args):
-        return self.db.execute(sql, args)
-
-    def entid(self, idx):
-        if self.entids is None:
-            import array
-            a = array.array("q")
-            with open(self.store + ".entids", "rb") as f:
-                a.frombytes(f.read())
-            self.entids = a
-        return self.entids[idx]
-
-    def t(self, edn):
-        return self.sql("SELECT edn_t(?, ?)", [self.store, edn]).fetchone()[0]
-
-    def q(self, query, opts):
-        o = json.dumps(opts)
-        r = json.loads(self.sql("SELECT edn_q(?, ?, ?)", [self.store, query, o]).fetchone()[0])
-        return r.get("results", r.get("result"))
-
-    def pull(self, idx):
-        s = self.sql("SELECT edn_pull(?, '[*]', ?)", [self.store, self.entid(idx)]).fetchone()[0]
-        return json.loads(s)
-
-
 class Embedded:
     def __init__(self, store, data, meta):
         self.store, self.data, self.meta = store, data, meta
         self.load = jload(store + ".load.json")
-
         self.proc = None
 
     def run(self, scen, arg=None):
@@ -120,27 +48,10 @@ class Embedded:
 
 def one(b, scen, arg=None):
     """Run scenario `scen` once with a fixed argument; returns rows."""
-    if isinstance(b, Embedded):
-        if scen == "pull":
-            r = b.run(scen, arg)
-            return r[0][0] if r and r[0] else {}
-        return b.run(scen, arg if not isinstance(arg, list) else ",".join(map(str, arg)))
-    L = b.load
-    if scen in ("point_lookup", "ref_traversal"):
-        return b.q(Q[SCEN_Q[scen]], {"inputs": [email(arg)]})
-    if scen == "as_of":
-        return b.q(Q["q2"], {"inputs": [email(arg)], "asOf": L["t_mid"]})
-    if scen == "aggregate":
-        return b.q(Q["q3"], {})
-    if scen == "predicate_scan":
-        return b.q(Q["q4"], {"inputs": [arg]})
-    if scen == "since":
-        return b.q(Q["since"], {"since": L["t_since"]})
-    if scen == "input_bindings":
-        return b.q(Q["inputs"], {"inputs": [[email(u) for u in arg]]})
     if scen == "pull":
-        return b.pull(arg)
-    raise SystemExit(f"unknown scenario {scen}")
+        r = b.run(scen, arg)
+        return r[0][0] if r and r[0] else {}
+    return b.run(scen, arg if not isinstance(arg, list) else ",".join(map(str, arg)))
 
 
 def _one_fresh(a):
@@ -151,8 +62,8 @@ def _one_fresh(a):
 
 def timed_one(backend, data, target, scen, arg, timeout):
     """one() in a fresh (spawned) process, killed after `timeout` s.
-    Returns (rows, ms), or (None, ms) on timeout. The embedded and extension
-    calls cannot be cancelled from Python."""
+    Returns (rows, ms), or (None, ms) on timeout. The
+    call cannot be cancelled from Python."""
     t = time.perf_counter()
     pool = mp.get_context("spawn").Pool(1)
     try:
@@ -222,201 +133,9 @@ def check(b, meta, post_write, backend=None, data=None, target=None):
 
 
 def mk(backend, data, target, meta):
-    if backend == "embedded":
-        return Embedded(target, data, meta)
-    return Ext(backend, target, meta)
-
-
-# --------------------------------------------------------------------------
-# Extension load + bench (processes, one host connection each)
-# --------------------------------------------------------------------------
-def ext_load(backend, data, store, max_s=float("inf")):
-    """Bulk load through edn_t (one call per tx), sequential: one writer.
-    Exits 3 after max_s seconds, leaving a ceiling record in STORE.load.json."""
-    meta = jload(f"{data}/meta.json")
-    per_tx = meta["batch"] * meta["n_datoms_initial"] / meta["n_issues"]
-    for suf in ("", "-wal", "-shm", ".entids", ".load.json"):
-        if os.path.exists(store + suf):
-            os.remove(store + suf)
-    b = Ext(backend, store, meta)
-    t0 = time.time()
-    b.t(open(f"{data}/schema.edn").read())
-    txs = 0
-    import array
-    import re
-    ids = {"u": array.array("q", [0] * meta["n_users"]), "l": array.array("q", [0] * meta["n_labels"]),
-           "i": array.array("q", [0] * meta["n_issues"])}
-    sub = re.compile(r"@@([uli]?)(\d+)")   # bare @@<n> (older datasets) = issue
-    fill = lambda line: sub.sub(lambda m: str(ids[m.group(1) or "i"][int(m.group(2))]), line)  # noqa: E731
-    t_mid = 0
-    for f in [f"{data}/store/base.edn"] + sorted(glob.glob(f"{data}/store/issues-*.edn")):
-        for line in open(f):
-            el = time.time() - t0
-            if el > max_s:
-                info = {"ceiling": True, "elapsed_s": el, "txs": txs, "datoms_loaded_est": txs * per_tx,
-                        "datoms_per_s": txs * per_tx / el, "n_datoms": meta["n_datoms"]}
-                json.dump(info, open(store + ".load.json", "w"))
-                print(json.dumps(info))
-                sys.exit(3)
-            r = json.loads(b.t(fill(line)))
-            for k, v in r["tempids"].items():
-                ids[k[0]][int(k[1:])] = v
-            t_mid = r["tx_id"]
-            txs += 1
-    entids = ids["i"]
-    t_initial = time.time() - t0
-    hist = sorted(glob.glob(f"{data}/store/hist-*.edn"))
-    t_since = last = t_mid
-    for n, f in enumerate(hist):
-        if n == len(hist) - 1:
-            t_since = last
-        for line in open(f):
-            last = json.loads(b.t(fill(line)))["tx_id"]
-            txs += 1
-    load_s = time.time() - t0
-    with open(store + ".entids", "wb") as f:
-        entids.tofile(f)
-    info = {"t_mid": t_mid, "t_since": t_since, "load_s": load_s, "initial_load_s": t_initial,
-            "txs": txs, "n_datoms": meta["n_datoms"],
-            "store_bytes": sum(os.path.getsize(store + s) for s in ("", "-wal")
-                               if os.path.exists(store + s))}
-    json.dump(info, open(store + ".load.json", "w"))
-    print(json.dumps(info))
-
-
-def _iter_arg(scen, meta, rng):
-    if scen in ("point_lookup", "ref_traversal", "as_of"):
-        return rng.randrange(meta["n_users"])
-    if scen == "pull":
-        return rng.randrange(meta["n_issues"])
-    if scen == "predicate_scan":
-        return 4
-    if scen == "input_bindings":
-        return [rng.randrange(meta["n_users"]) for _ in range(100)]
-    return None
-
-
-def _client(a):
-    backend, data, store, scen, seed, min_s, max_s, min_n, probe_s, start_at = a
-    meta = jload(f"{data}/meta.json")
-    b = Ext(backend, store, meta)
-    rng = random.Random(seed)
-    errors, lat, i, first = 0, [], 0, 0.0
-    mix = {"concurrency_sweep": READ_MIX, "read_mix2": READ_MIX2}.get(scen, [scen])
-    w0 = time.time()
-    for k in range(3):  # warm-up, discarded; bounded so a slow op cannot eat the budget
-        s = mix[i % len(mix)]
-        t = time.perf_counter()
-        try:
-            one(b, s, _iter_arg(s, meta, rng))
-        except Exception as e:
-            errors += 1
-            print(f"error {s}: {e}", file=sys.stderr)
-        if k == 0:
-            first = (time.perf_counter() - t) * 1e3
-        i += 1
-        if first > probe_s * 1e3 or time.time() - w0 > max_s / 4:
-            break
-    while time.time() < start_at:
-        time.sleep(0.001)
-    t0 = time.time()
-    if first > probe_s * 1e3:
-        return lat, errors, 0.0, first
-    while True:
-        el = time.time() - t0
-        if (len(lat) >= min_n and el >= min_s) or (el >= max_s and lat):
-            break
-        s = mix[i % len(mix)]
-        i += 1
-        arg = _iter_arg(s, meta, rng)
-        t = time.perf_counter()
-        try:
-            one(b, s, arg)
-            lat.append((time.perf_counter() - t) * 1e3)
-        except Exception as e:
-            errors += 1
-            if errors < 3:
-                print(f"error {s}: {e}", file=sys.stderr)
-    return lat, errors, time.time() - t0, first
-
-
-def ext_run(backend, data, store, scale, reps, clients_l, scens, min_s, max_s, min_n, probe_s):
-    """Same contract as `mentat-scale bench`: rows per (scenario, clients, rep);
-    a scenario whose first call exceeds probe_s gets one op=ceiling row and is
-    dropped. One process per client, each with its own host connection."""
-    meta = jload(f"{data}/meta.json")
-    ceil = set()
-    for scen in scens:  # probe each scenario once, in its own killable process
-        s0 = READ_MIX[0] if scen == "concurrency_sweep" else scen
-        r, ms = timed_one(backend, data, store, s0, _iter_arg(s0, meta, random.Random(5)), probe_s)
-        if r is None:
-            print(row(scen, backend, scale, meta["n_datoms"], 1, "ceiling", [ms], ms / 1e3, 0, 1), flush=True)
-            ceil.add(scen)
-    for rep in range(1, reps + 1):
-        for scen in scens:
-            for clients in clients_l:
-                if scen in ceil:
-                    continue
-                start_at = time.time() + 2 + clients * 0.02
-                per = -(-min_n // clients)
-                args = [(backend, data, store, scen, 1 + c + 1000 * rep, min_s, max_s, per, probe_s, start_at)
-                        for c in range(clients)]
-                with mp.get_context("fork").Pool(clients) as pool:
-                    res = pool.map(_client, args)
-                first = max(r[3] for r in res)
-                errs = sum(r[1] for r in res)
-                if first > probe_s * 1e3:
-                    print(row(scen, backend, scale, meta["n_datoms"], clients, "ceiling", [first],
-                              first / 1e3, errs, rep), flush=True)
-                    ceil.add(scen)
-                    continue
-                lat = [x for r in res for x in r[0]]
-                print(row(scen, backend, scale, meta["n_datoms"], clients, "read", lat,
-                          max(r[2] for r in res), errs, rep), flush=True)
-
-
-def _writer(a):
-    backend, data, store, secs = a
-    meta = jload(f"{data}/meta.json")
-    b = Ext(backend, store, meta)
-    rng = random.Random(424242)
-    states = ["open", "in-progress", "closed", "resolved", "reopened"]
-    lat, err, t0 = [], 0, time.time()
-    while time.time() - t0 < secs:
-        e = b.entid(rng.randrange(meta["n_issues"]))
-        if len(lat) % 2 == 0:
-            tx = f"[[:db/add {e} :issue/state :state/{rng.choice(states)}]]"
-        else:
-            tx = f'[[:db/add {e} :issue/label (lookup-ref :label/name "label-{rng.randrange(meta["n_labels"])}")]]'
-        t = time.perf_counter()
-        try:
-            b.t(tx)
-            lat.append((time.perf_counter() - t) * 1e3)
-        except Exception as ex:
-            err += 1
-            if err < 3:
-                print(f"write error: {ex}", file=sys.stderr)
-    return lat, err, time.time() - t0
-
-
-def ext_mixed(backend, data, store, scale, reps, readers, secs, scen="write_mixed"):
-    for rep in range(1, reps + 1):
-        ext_mixed_once(backend, data, store, scale, rep, readers, secs, scen)
-
-
-def ext_mixed_once(backend, data, store, scale, rep, readers, secs, scen="write_mixed"):
-    meta = jload(f"{data}/meta.json")
-    ctx = mp.get_context("fork")
-    with ctx.Pool(readers + 1) as pool:
-        w = pool.apply_async(_writer, [(backend, data, store, secs)])
-        rs = pool.map_async(_client, [(backend, data, store, "read_mix2", 7 + c, secs, secs, 1, 1e9, 0)
-                                      for c in range(readers)])
-        wl, we, ww = w.get()
-        res = rs.get()
-    lat = [x for r in res for x in r[0]]
-    print(row(scen, backend, scale, meta["n_datoms"], readers, "read", lat,
-              max(r[2] for r in res), sum(r[1] for r in res), rep))
-    print(row(scen, backend, scale, meta["n_datoms"], 1, "write", wl, ww, we, rep), flush=True)
+    if backend != "embedded":
+        raise SystemExit(f"unknown backend {backend}")
+    return Embedded(target, data, meta)
 
 
 def medians(raw, out):
@@ -447,18 +166,6 @@ def main():
         fails = check(mk(a[1], a[2], a[3], meta), meta, "--post-write" in a, a[1], a[2], a[3])
         print(f"check {a[1]}: {'OK' if not fails else 'FAILED ' + ','.join(fails)}")
         sys.exit(1 if fails else 0)
-    elif cmd == "probe":   # probe BACKEND DATA TARGET SECS -> exit 4 if one point_lookup exceeds SECS
-        meta = jload(f"{a[2]}/meta.json")
-        r, ms = timed_one(a[1], a[2], a[3], "point_lookup", 0, float(a[4]))
-        print(f"probe {a[1]} point_lookup: {ms:.0f} ms{'' if r is not None else ' (timeout)'}")
-        sys.exit(0 if r is not None else 4)
-    elif cmd == "load":
-        ext_load(a[1], a[2], a[3], float(os.environ.get("LOAD_MAX_S", "inf")))
-    elif cmd == "run":
-        ext_run(a[1], a[2], a[3], a[4], int(a[5]), [int(x) for x in a[6].split(",")], a[7].split(","),
-                float(a[8]), float(a[9]), int(a[10]), float(a[11]))
-    elif cmd == "mixed":
-        ext_mixed(a[1], a[2], a[3], a[4], int(a[5]), int(a[6]), float(a[7]), *a[8:9])
     elif cmd == "medians":
         medians(a[1], a[2])
     else:

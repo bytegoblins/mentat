@@ -15,7 +15,7 @@ use std::ops::ControlFlow;
 
 use ephyra::{classify, signature, Source, TestResult};
 use mentat_datalog::ast::{
-    Agg, Arg, Arith, Atom, Column, Literal, Merge, Op, Path, Relation, Rule, Statement, Term,
+    Agg, Arg, Arith, Atom, Column, Func, Literal, Merge, Op, Path, Relation, Rule, Statement, Term,
 };
 use mentat_datalog::{parse, Db, Pos, Value};
 use mentat_turso::TursoConn;
@@ -138,8 +138,36 @@ fn plain(g: &mut Source, t: &mut Vec<String>) -> Term {
     term
 }
 
+const FUNCS: [(Func, &str); 4] = [
+    (Func::StartsWith, "starts_with"),
+    (Func::EndsWith, "ends_with"),
+    (Func::Contains, "contains"),
+    (Func::Distance, "distance"),
+];
+
+fn call(g: &mut Source, t: &mut Vec<String>, all: &[(Func, &str)]) -> Term {
+    let (f, name) = *g.pick(all);
+    t.extend([name.into(), "(".into()]);
+    let mut arg = |end: &str| {
+        let start = t.len();
+        let mut term = plain(g, t);
+        if matches!(term, Term::Any | Term::Const(Value::Null)) {
+            t.truncate(start);
+            t.push("X".into());
+            term = Term::Var("X".into());
+        }
+        t.push(end.into());
+        Box::new(term)
+    };
+    let (a, b) = (arg(","), arg(")"));
+    Term::Call(f, a, b)
+}
+
 /// `level` is that of what stands around it: a sum in a product needs brackets.
 fn expr(g: &mut Source, t: &mut Vec<String>, depth: usize, level: usize) -> Term {
+    if g.bool_with(0.1) {
+        return call(g, t, &FUNCS);
+    }
     if depth == 0 || g.bool_with(0.4) {
         let start = t.len();
         let term = plain(g, t);
@@ -237,7 +265,16 @@ fn literals(g: &mut Source, t: &mut Vec<String>) -> Vec<Literal> {
         if i > 0 {
             t.push(",".into());
         }
-        out.push(match g.index(4) {
+        out.push(match g.index(5) {
+            4 => {
+                let yes = g.bool();
+                if !yes {
+                    t.push("not".into());
+                }
+                let test = call(g, t, &FUNCS[..3]);
+                let yes = Term::Const(Value::Bool(yes));
+                Literal::Compare(Op::Eq, test, yes, Pos::default())
+            }
             0 => {
                 t.push("not".into());
                 Literal::Not(atom(g, t, true, false))
@@ -270,6 +307,7 @@ fn relation(g: &mut Source, t: &mut Vec<String>) -> Relation {
         key: Vec::new(),
         merge: None,
         table: None,
+        search: Vec::new(),
         history: true,
         frozen: false,
         pos: Pos::default(),
@@ -301,7 +339,7 @@ fn relation(g: &mut Source, t: &mut Vec<String>) -> Relation {
     }
     t.push(")".into());
     // The options, in any order.
-    let mut options = vec![0, 1, 2, 3, 4];
+    let mut options = vec![0, 1, 2, 3, 4, 5];
     while !options.is_empty() && g.bool_with(0.6) {
         match options.remove(g.index(options.len())) {
             0 => {
@@ -329,6 +367,14 @@ fn relation(g: &mut Source, t: &mut Vec<String>) -> Relation {
                 r.table = Some(s);
             }
             3 => {
+                for i in 0..g.int(1usize..=2) {
+                    t.push(if i == 0 { "search" } else { "," }.into());
+                    let c = word(g);
+                    t.push(c.clone());
+                    r.search.push(c);
+                }
+            }
+            4 => {
                 t.extend(["no".into(), "history".into()]);
                 r.history = false;
             }
@@ -440,7 +486,7 @@ pub fn parses_back(s: Written) {
     }
 }
 
-const PIECES: [&str; 75] = [
+const PIECES: [&str; 83] = [
     "e",
     "k",
     "to",
@@ -509,6 +555,14 @@ const PIECES: [&str; 75] = [
     "to*(X, Z)",
     "f(X)",
     "X = Y + 1",
+    "contains(X, a)",
+    "not ends_with(X, Y)",
+    "distance(X, a) < 2",
+    "match(X, \"a b*\")",
+    "match(X, $p, Y)",
+    "n(X, Y)",
+    "search b",
+    "X = distance(Y, a)",
     "Y = X * 0.5",
     "\"",
     "\\",
@@ -566,6 +620,8 @@ pub fn never_breaks(v: Vec<&'static str>) -> TestResult {
     db.run(
         ".rel e(a: int, b: int) .rel k(id: int, x: int?) key id
          .rel m(a: int, d: int) key a merge min(d)
+         .rel n(a: int, b: text) search b
+         n(1, a). n(2, ab).
          e(1, 2). e(2, 3). e(3, 1). k(1, 2). k(2, null).
          to(A, B) :- e(A, B). to(A, C) :- to(A, B), e(B, C).
          m(A, 0) :- e(A, _). m(B, D) :- m(A, C), e(A, B), D = C + 1.",

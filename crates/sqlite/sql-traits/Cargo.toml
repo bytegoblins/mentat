@@ -12,3 +12,6 @@ path = "lib.rs"
 
 [dependencies]
 thiserror.workspace = true
+
+# Does not use the workspace lints.
+[lints]

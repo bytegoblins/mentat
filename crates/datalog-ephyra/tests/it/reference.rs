@@ -16,8 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{
-    each_var, Agg, Arith, AsOf, Atom, Case, Change, Decl, Expr, Kind, Lit, Op, Query, Rel, Row,
-    Rows, Rule, Step, Steps, Term, When, BASE, EDGE, NODE, V, VARS,
+    each_var, Agg, Arith, AsOf, Atom, Case, Change, Decl, End, Expr, Func, Kind, Lit, Op, Query,
+    Rel, Row, Rows, Rule, Step, Steps, Term, When, BASE, EDGE, NODE, V, VARS,
 };
 
 /// Why a program is refused.
@@ -85,10 +85,43 @@ fn whole(i: Option<i128>) -> V {
     v
 }
 
+/// The whole table, one cell for each two beginnings.
+pub fn distance(a: &str, b: &str) -> i64 {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut t = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            t[i][j] = if i == 0 || j == 0 {
+                (i + j) as i64
+            } else {
+                let other = i64::from(a[i - 1] != b[j - 1]);
+                let mut n = (t[i - 1][j] + 1).min(t[i][j - 1] + 1);
+                n = n.min(t[i - 1][j - 1] + other);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    n = n.min(t[i - 2][j - 2] + 1);
+                }
+                n
+            };
+        }
+    }
+    t[a.len()][b.len()]
+}
+
 fn calc(e: &Expr, env: &Env) -> Option<V> {
     Some(match e {
         Expr::Var(v) => env[*v].clone()?,
         Expr::Const(v) | Expr::Param(v) => v.clone(),
+        Expr::Call(f, a, b) => {
+            let (V::Text(a), V::Text(b)) = (calc(a, env)?, calc(b, env)?) else {
+                panic!("{f:?} of something that isn't text");
+            };
+            match f {
+                Func::StartsWith => V::Bool(a.starts_with(&*b)),
+                Func::EndsWith => V::Bool(a.ends_with(&*b)),
+                Func::Contains => V::Bool(a.contains(&*b)),
+                Func::Distance => V::Int(distance(&a, &b)),
+            }
+        }
         Expr::Calc(op, a, b) => match (calc(a, env)?, calc(b, env)?) {
             (a, b) if a.whole().is_some() && b.whole().is_some() => {
                 let (a, b) = (a.whole()?, b.whole()?);
@@ -441,6 +474,12 @@ pub struct World {
     pub past: Vec<Vec<Rows>>,
     /// When each happened, as the engine says.
     pub times: Vec<String>,
+    /// How many transactions and parts of them are open.
+    open: usize,
+    /// Rows the open one has added, changed or removed.
+    changed: [usize; BASE.len()],
+    /// Whether a frozen relation had rows when it first tried to change it.
+    had: [Option<bool>; BASE.len()],
 }
 
 pub struct Outcome {
@@ -470,6 +509,9 @@ impl World {
             start: [None; BASE.len()],
             past: Vec::new(),
             times: Vec::new(),
+            open: 0,
+            changed: [0; BASE.len()],
+            had: [None; BASE.len()],
         };
         // The same rule twice is one rule.
         for (i, d) in case.defs.iter().enumerate() {
@@ -578,8 +620,15 @@ impl World {
         }
     }
 
-    /// Rows for one relation, which had rows before this transaction or not.
-    fn insert(&mut self, r: usize, rows: &[Row], had: bool) -> Result<usize, No> {
+    /// Whether `r` refuses changes. One transaction may load it in steps.
+    fn stays(&mut self, r: usize) -> bool {
+        let any = !self.base[r].is_empty();
+        self.frozen[r] && *self.had[r].get_or_insert(any)
+    }
+
+    /// Rows for one relation.
+    fn insert(&mut self, r: usize, rows: &[Row]) -> Result<usize, No> {
+        let stays = self.stays(r);
         let key = BASE[r].key;
         let mut n = 0;
         let mut conflict = false;
@@ -590,7 +639,7 @@ impl World {
                 None => n += usize::from(self.base[r].insert(row.clone())),
             }
         }
-        if n > 0 && had && self.frozen[r] {
+        if n > 0 && stays {
             return Err(No::Frozen);
         }
         if conflict {
@@ -599,7 +648,7 @@ impl World {
         Ok(n)
     }
 
-    fn change(&mut self, case: &Case, c: &Change, had: &[bool]) -> Done<usize> {
+    fn change(&mut self, case: &Case, c: &Change) -> Done<usize> {
         let (r, body) = match c {
             Change::Fact(..) => unreachable!(),
             Change::Delete(a, body) => match a.rel {
@@ -611,6 +660,7 @@ impl World {
         if !self.known(case, body) {
             return Ok(Err(No::Unknown));
         }
+        let stays = self.stays(r);
         let view = self.view(case)?;
         let mut new = self.base[r].clone();
         let mut n = 0;
@@ -658,7 +708,7 @@ impl World {
                 return Ok(Err(No::NoRow));
             }
         }
-        if n > 0 && had[r] && self.frozen[r] {
+        if n > 0 && stays {
             return Ok(Err(No::Frozen));
         }
         self.base[r] = new;
@@ -745,7 +795,6 @@ impl World {
                 }
             }
         }
-        let had: Vec<bool> = self.base.iter().map(|b| !b.is_empty()).collect();
         let mut changed = [0; BASE.len()];
         let mut i = 0;
         while i < changes.len() {
@@ -759,10 +808,10 @@ impl World {
                 i += 1;
             }
             for (r, rows) in facts {
-                changed[r] += ok!(self.insert(r, &rows, had[r]));
+                changed[r] += ok!(self.insert(r, &rows));
             }
             if let Some(c) = changes.get(i) {
-                let n = ok!(self.change(case, c, &had)?);
+                let n = ok!(self.change(case, c)?);
                 changed[match c {
                     Change::Delete(a, _) => match a.rel {
                         Rel::Base(r) => r,
@@ -780,15 +829,47 @@ impl World {
         if fail {
             return Ok(Err(No::Unknown));
         }
-        self.commit(case, &changed);
+        self.done(case, &changed);
         Ok(Ok(Outcome {
             answers,
             changed: changed.iter().sum(),
         }))
     }
 
-    /// Number the transaction, if it changed a relation with history.
-    fn commit(&mut self, case: &Case, changed: &[usize; BASE.len()]) {
+    /// Whether something in this program isn't there, so that it can't be
+    /// prepared.
+    pub fn lacks(&self, case: &Case, changes: &[Change], queries: &[Query], fail: bool) -> bool {
+        let changes = changes.iter().filter_map(|c| match c {
+            Change::Fact(..) => None,
+            Change::Delete(_, b) | Change::Update(_, _, b) => Some(b),
+        });
+        let mut all = changes.chain(queries.iter().map(|q| &q.body));
+        fail || all.any(|b| !self.known(case, b))
+    }
+
+    pub fn begin(&mut self) {
+        self.open += 1;
+    }
+
+    /// Returns the transaction's number, if it has one.
+    pub fn commit(&mut self, case: &Case) -> Option<i64> {
+        self.open -= 1;
+        let n = self.past.len();
+        self.done(case, &[0; BASE.len()]);
+        (self.past.len() > n).then_some(self.past.len() as i64)
+    }
+
+    /// The end of a call. Number the transaction, if it ends here and has
+    /// changed a relation with history.
+    fn done(&mut self, case: &Case, more: &[usize; BASE.len()]) {
+        for (n, m) in self.changed.iter_mut().zip(more) {
+            *n += m;
+        }
+        if self.open > 0 {
+            return;
+        }
+        let changed = std::mem::take(&mut self.changed);
+        self.had = [None; BASE.len()];
         let touched: Vec<usize> = (0..BASE.len())
             .filter(|r| case.history(*r) && changed[*r] > 0)
             .collect();
@@ -802,20 +883,12 @@ impl World {
     }
 
     pub fn insert_rows(&mut self, case: &Case, r: usize, rows: &[Row]) -> Result<usize, No> {
-        let saved = self.base[r].clone();
-        let had = !saved.is_empty();
-        match self.insert(r, rows, had) {
-            Ok(n) => {
-                let mut changed = [0; BASE.len()];
-                changed[r] = n;
-                self.commit(case, &changed);
-                Ok(n)
-            }
-            Err(no) => {
-                self.base[r] = saved;
-                Err(no)
-            }
-        }
+        let saved = self.clone();
+        let n = self.insert(r, rows).inspect_err(|_| *self = saved)?;
+        let mut changed = [0; BASE.len()];
+        changed[r] = n;
+        self.done(case, &changed);
+        Ok(n)
     }
 
     pub fn drop_rules(&mut self, case: &Case, d: usize) -> Result<usize, No> {
@@ -842,6 +915,10 @@ impl World {
             Step::Drop(_) => "step: drop rules",
             Step::Reopen => "step: reopen",
             Step::Analyze => "step: analyze",
+            Step::Tx(_, End::Commit) => "transaction: commit",
+            Step::Tx(_, End::Rollback) => "transaction: roll back",
+            Step::Tx(_, End::Dropped) => "transaction: dropped",
+            Step::Tx(_, End::WhatIf) => "transaction: what if",
         }
     }
 }
