@@ -116,8 +116,8 @@
 //!
 //! The words come from the program or a parameter, and the text from a `search`
 //! column in the same body. The index is made when a query first needs it, which
-//! takes some 60 µs for a text of 20 words, and then follows every change. So load
-//! many rows before the first `match`. `as of` makes one for that
+//! takes some 9 µs for a text of 20 words. Then it follows every change: 26 µs
+//! for each such text if many are added at once. `as of` reads all texts of that
 //! moment each time, if the relation has changed since. Rows that others change,
 //! also through [`Db::conn`], can go unnoticed: an existing table has to be
 //! `frozen`, and is read once each time the database is opened to see if it is
@@ -178,24 +178,37 @@
 //! from the caller's value can run into such a cycle even if no row of the
 //! whole relation comes from it.
 //!
+//! # Results that are kept
+//!
+//! ```prolog
+//! .store road+
+//! ```
+//!
+//! `.store` keeps the rows of a rule's relation or a path in a table with
+//! indexes, so that queries only look them up. The table is filled when a query
+//! first needs it. Then new facts are worked into it at the end of each
+//! transaction, which takes time for what is new and not for all there is.
+//!
+//! Some changes could take rows away: facts that are deleted or updated, and
+//! new ones where the result reads them under `not`, or in a count or sum. Then
+//! the next query makes the whole result again. It also does so after very many
+//! new facts, where the rules use another recursion that isn't stored, and if
+//! the rules change.
+//!
+//! Each time the database is opened, we read all of the facts once before the
+//! first use or change, to notice if another program has written to them. So
+//! `.store` helps with rules that take much longer than that. While we have the
+//! file open, other programs can't write to it; rows changed through
+//! [`Db::conn`] go unnoticed.
+//!
 //! # Rows that never change
 //!
 //! ```prolog
 //! .rel road(a: text, b: text, km: int) frozen
-//! .store road+
 //! ```
 //!
-//! After its first load, a `frozen` relation refuses changes. `.store` keeps
-//! the rows of a rule's relation or a path in a table with indexes, so that
-//! queries only look them up. Everything it reads must be frozen. The table is
-//! filled when a query first needs it, and again if the rules change or
-//! another program has written to the facts. To notice that, we read all of
-//! the facts once each time the database is opened, so `.store` helps with
-//! rules that take much longer than that. While we have the file open, other
-//! programs can't write to it; rows changed through [`Db::conn`] go unnoticed.
-//!
-//! Declaring the relation again without `frozen` allows changes, and drops the
-//! results stored from it.
+//! After its first load, a `frozen` relation refuses changes. Declaring it again
+//! without `frozen` allows them.
 //!
 //! # From Rust
 //!
@@ -229,6 +242,7 @@ mod compile;
 mod db;
 mod demand;
 mod error;
+mod follow;
 mod parse;
 mod path;
 mod prepare;

@@ -37,6 +37,8 @@ fn cases_and_smaller_ones_make_sense() {
     check_shrinker(&cfg, programs, Case::valid, gen::size).assert_passed();
     let traces = gen::trace.with_shrink(gen::shrink).boxed();
     check_shrinker(&cfg, traces, Case::valid, gen::size).assert_passed();
+    let stored = gen::stored.with_shrink(gen::shrink).boxed();
+    check_shrinker(&cfg, stored, Case::valid, gen::size).assert_passed();
 }
 
 /// Every answer is the one that a plain evaluator finds.
@@ -56,6 +58,17 @@ fn histories_match_the_reference() {
     let cfg = Config::default().tests(600).name("histories");
     let files = Files::new();
     let cases = gen::trace.with_shrink(gen::shrink);
+    engine::report(check(&cfg, cases, |c: Case| {
+        engine::follow(&c, &files, true)
+    }));
+}
+
+/// Stored results follow new facts.
+#[test]
+fn results_follow_the_reference() {
+    let cfg = Config::default().tests(500).name("stored");
+    let files = Files::new();
+    let cases = gen::stored.with_shrink(gen::shrink);
     engine::report(check(&cfg, cases, |c: Case| {
         engine::follow(&c, &files, true)
     }));

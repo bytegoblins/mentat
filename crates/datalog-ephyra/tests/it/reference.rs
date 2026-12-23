@@ -27,7 +27,6 @@ pub enum No {
     NoRow,
     TwoValues,
     Frozen,
-    NotFrozen,
     Unknown,
     NoPast,
     TooEarly,
@@ -43,7 +42,6 @@ impl No {
             No::NoRow => &["has no row with this key to update"],
             No::TwoValues => &["two different values"],
             No::Frozen => &["is frozen, so its rows can't change"],
-            No::NotFrozen => &["can't be stored, because it reads"],
             No::Unknown => &["unknown relation", "there are no rules for"],
             No::NoPast => &["so there is no earlier state to look at"],
             No::TooEarly => &["so it can't go back this far"],
@@ -567,10 +565,6 @@ impl World {
         out
     }
 
-    fn store_reads(&self, s: &(Rel, Option<Steps>)) -> BTreeSet<usize> {
-        self.sources([(s.0, s.1 == Some(Steps::Star))].into_iter())
-    }
-
     /// Whether the rules and stores still make sense.
     fn check(&self, case: &Case) -> Result<(), No> {
         let rules = self.rules.iter().flatten();
@@ -581,23 +575,12 @@ impl World {
         if !rules.clone().all(|r| self.known(case, &r.body)) || !self.stores.iter().all(has_rules) {
             return Err(No::Unknown);
         }
-        let frozen = |s: &(Rel, Option<Steps>)| self.store_reads(s).iter().all(|r| self.frozen[*r]);
-        if !self.stores.iter().all(frozen) {
-            return Err(No::NotFrozen);
-        }
         Ok(())
     }
 
     fn declare(&mut self, case: &Case, d: &Decl) -> Result<(), No> {
         match d {
             Decl::Frozen(r, on) => {
-                if self.frozen[*r] && !on {
-                    let stores = std::mem::take(&mut self.stores);
-                    let keep = stores
-                        .into_iter()
-                        .filter(|s| !self.store_reads(s).contains(r));
-                    self.stores = keep.collect();
-                }
                 self.frozen[*r] = *on;
             }
             Decl::Store(r, path) => {

@@ -9,28 +9,32 @@
 // specific language governing permissions and limitations under the License.
 
 //! `.store reach`: keep a relation's rows instead of working them out for
-//! every query. Everything it reads has to be `frozen`.
+//! every query.
 //!
 //! Its table is filled when a query first needs it. Next to it we note what it
 //! was made from: the rules, and a hash of the rows they read. Those are
 //! compared once each time the database is opened, because another program may
 //! have written to it in between (while we have it open, it can't).
+//!
+//! What this one writes, `follow` takes into the table if it can. Otherwise the
+//! note doesn't fit the facts any more, and the next query fills it again. The
+//! note and the table always belong together.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use sql_traits::conn::{SqlConn, SqlValue};
+use sql_traits::conn::{SqlConn, SqlError, SqlRow, SqlValue};
 
 use crate::ast::Path;
 use crate::check::{Col, IrAtom, IrRule, Rel, Schema, Type, L, T};
-use crate::compile::{compile, quote};
+use crate::compile::{compile, quote, STORE};
 use crate::db::Db;
 use crate::error::{Error, Pos, Result};
 
 /// Change this when stored rows made by an older version would be wrong.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 pub(crate) const CATALOG: &str = "CREATE TABLE IF NOT EXISTS _dl_stored (
     rel TEXT PRIMARY KEY, rules INTEGER NOT NULL, data INTEGER NOT NULL)";
@@ -54,8 +58,16 @@ impl Store {
 #[derive(Clone, Default)]
 pub(crate) struct Known {
     /// Stored relations whose rows are right.
-    ready: RefCell<BTreeSet<String>>,
-    hashes: RefCell<BTreeMap<String, i64>>,
+    pub ready: RefCell<BTreeSet<String>>,
+    /// Those that we looked at. If they aren't ready, they are out of date.
+    pub checked: RefCell<BTreeSet<String>>,
+    /// Of the rows of relations, and how many there are. Without those in `new`.
+    pub hashes: RefCell<BTreeMap<String, (i64, usize)>>,
+    /// Rows added since then to what ready results read, by rowid.
+    pub new: RefCell<BTreeMap<String, Vec<i64>>>,
+    /// How many results followed new facts, and how many were made.
+    pub followed: Cell<usize>,
+    pub made: Cell<usize>,
     /// Indexes for `match` that were up to date when we first looked.
     pub fresh: RefCell<BTreeSet<String>>,
 }
@@ -63,26 +75,27 @@ pub(crate) struct Known {
 impl Known {
     pub fn restore(&self, old: &Known) {
         self.ready.replace(old.ready.borrow().clone());
+        self.checked.replace(old.checked.borrow().clone());
         self.hashes.replace(old.hashes.borrow().clone());
+        self.new.replace(old.new.borrow().clone());
         self.fresh.replace(old.fresh.borrow().clone());
     }
 
     pub fn rules_changed(&self) {
         self.ready.borrow_mut().clear();
-    }
-
-    pub fn rows_changed(&self, rel: &str) {
-        self.ready.borrow_mut().clear();
-        self.hashes.borrow_mut().remove(rel);
+        self.checked.borrow_mut().clear();
+        for rel in self.new.take().keys() {
+            self.hashes.borrow_mut().remove(rel);
+        }
     }
 }
 
-fn table(rel: &str) -> String {
-    format!("_dl_store_{rel}")
+pub(crate) fn table(rel: &str) -> String {
+    format!("{STORE}{rel}")
 }
 
 /// A rule that reads all of `rel`.
-fn all_of(schema: &Schema, rel: &str) -> IrRule {
+pub(crate) fn all_of(schema: &Schema, rel: &str) -> IrRule {
     let vars: Vec<T> = (0..types(schema, rel).len())
         .map(|i| T::Var(format!("C{i}")))
         .collect();
@@ -104,7 +117,7 @@ fn types(schema: &Schema, rel: &str) -> Vec<Type> {
 }
 
 /// The stored rows of `rel`, seen as a relation that holds facts.
-fn saved(schema: &Schema, rel: &str) -> Rel {
+pub(crate) fn saved(schema: &Schema, rel: &str) -> Rel {
     let types = types(schema, rel);
     let merge = schema.merge(rel).map(|m| m.0);
     let key: Vec<usize> = (0..types.len()).filter(|i| Some(*i) != merge).collect();
@@ -138,7 +151,7 @@ fn saved(schema: &Schema, rel: &str) -> Rel {
     }
 }
 
-/// Every `.store` must name rules, all of whose facts are frozen.
+/// Every `.store` must name rules.
 pub(crate) fn check(schema: &Schema, stores: &[Store]) -> Result<()> {
     for (i, s) in stores.iter().enumerate() {
         let rel = s.rel();
@@ -154,25 +167,23 @@ pub(crate) fn check(schema: &Schema, stores: &[Store]) -> Result<()> {
             let m = format!("`{rel}` and `{}` differ only in case", o.rel());
             return Err(Error::at(s.pos, m));
         }
-        for source in schema.sources(&all_of(schema, &rel)) {
-            if !schema.rels[source].frozen {
-                let m = format!(
-                    "`{rel}` can't be stored, because it reads `{source}`, which may change: \
-                     add `frozen` to the declaration of `{source}`"
-                );
-                return Err(Error::at(s.pos, m));
-            }
-        }
     }
     Ok(())
 }
 
-/// The stores that read `rel`.
-pub(crate) fn readers(schema: &Schema, stores: &[Store], rel: &str) -> Vec<String> {
-    let names = stores.iter().map(Store::rel);
-    names
-        .filter(|s| schema.sources(&all_of(schema, s)).contains(rel))
-        .collect()
+/// Of a row that has just these columns.
+pub(crate) fn row_hash(r: &dyn SqlRow) -> std::result::Result<DefaultHasher, SqlError> {
+    let mut h = DefaultHasher::new();
+    for i in 0..r.column_count() {
+        match r.get_value(i)? {
+            SqlValue::Null => 0u8.hash(&mut h),
+            SqlValue::Integer(n) => (1u8, n).hash(&mut h),
+            SqlValue::Real(x) => (2u8, x.to_bits()).hash(&mut h),
+            SqlValue::Text(s) => (3u8, s).hash(&mut h),
+            SqlValue::Blob(b) => (4u8, b).hash(&mut h),
+        }
+    }
+    Ok(h)
 }
 
 fn hash(v: impl Hash) -> i64 {
@@ -193,7 +204,7 @@ impl<C: SqlConn> Db<C> {
     }
 
     /// `busy`: those being filled, which have to use their rules.
-    fn stores_for(
+    pub(crate) fn stores_for(
         &self,
         schema: &Arc<Schema>,
         rule: &IrRule,
@@ -238,19 +249,15 @@ impl<C: SqlConn> Db<C> {
     }
 
     fn fill(&self, schema: &Arc<Schema>, name: &str, busy: &mut Vec<String>) -> Result<()> {
+        self.follow()?;
         if self.known.ready.borrow().contains(name) {
             return Ok(());
         }
         let all = all_of(schema, name);
-        let (rules, data) = self.made_from(schema, name)?;
-        let mut same = false;
-        let sql = "SELECT rules, data FROM _dl_stored WHERE rel = ?";
-        self.conn.query(sql, &[name.into()], &mut |r| {
-            same = r.get_i64(0)? == rules && r.get_i64(1)? == data;
-            Ok(())
-        })?;
-        if !same {
+        if !self.is_right(schema, name)? {
+            let (rules, data) = self.made_from(schema, name)?;
             self.drop_store(name)?;
+            self.known.made.set(self.known.made.get() + 1);
             let rel = saved(schema, name);
             busy.push(name.to_string());
             let inner = self.stores_for(schema, &all, busy);
@@ -263,19 +270,31 @@ impl<C: SqlConn> Db<C> {
                 .collect();
             let names: Vec<&str> = rel.cols.iter().map(|c| c.sql.as_str()).collect();
             let key: Vec<&str> = rel.key.iter().map(|i| names[*i]).collect();
+            // As the temporary table of a recursion, to go on with it later.
+            let merge = schema.merge(name).is_some();
+            let round = if merge {
+                ", r INTEGER NOT NULL DEFAULT 0"
+            } else {
+                ""
+            };
             let unique = match key.is_empty() {
-                true => String::new(),
+                true => ", one INTEGER NOT NULL DEFAULT 1, UNIQUE (one)".to_string(),
                 false => format!(", UNIQUE ({})", key.join(", ")),
             };
             let table = quote(&rel.table);
             self.conn.execute_batch(&format!(
-                "CREATE TABLE {table} ({}{unique}) STRICT",
+                "CREATE TABLE {table} ({}{round}{unique}) STRICT",
                 cols.join(", ")
             ))?;
+            if merge {
+                let index = quote(&format!("_dl_{name}.r"));
+                self.conn
+                    .execute_batch(&format!("CREATE INDEX {index} ON {table} (r)"))?;
+            }
             let mut plan = compile(&inner, &all, self.push, false);
             self.add_indexes(&inner, &plan, &[])?;
             let insert = format!("INSERT INTO {table} ({}) ", names.join(", "));
-            plan.query.text.insert_str(0, &insert);
+            plan.each(&|p| p.query.text.insert_str(0, &insert));
             let mut used = BTreeSet::new();
             self.run_plan(&plan, HashMap::new(), &[], &mut used, &mut |_| Ok(()))?;
             for cols in &rel.indexes[1..] {
@@ -297,6 +316,18 @@ impl<C: SqlConn> Db<C> {
         let sql = "DELETE FROM _dl_stored WHERE rel = ?";
         self.conn.execute(sql, &[name.into()])?;
         Ok(())
+    }
+
+    /// Whether its table is there, made with these rules from these rows.
+    pub(crate) fn is_right(&self, schema: &Schema, name: &str) -> Result<bool> {
+        let mut made = None;
+        let sql = "SELECT rules, data FROM _dl_stored WHERE rel = ?";
+        self.conn.query_cached(sql, &[name.into()], &mut |r| {
+            made = Some((r.get_i64(0)?, r.get_i64(1)?));
+            Ok(())
+        })?;
+        // Without one, there is no need to read any rows.
+        Ok(made.is_some() && made == Some(self.made_from(schema, name)?))
     }
 
     /// Hashes of the rules that `name` is made with, and of the rows they read.
@@ -323,36 +354,32 @@ impl<C: SqlConn> Db<C> {
                 }
             }
         }
+        Ok((hash(text), self.data_hash(schema, name)?))
+    }
+
+    pub(crate) fn data_hash(&self, schema: &Schema, name: &str) -> Result<i64> {
         let mut data = Vec::new();
         for source in schema.sources(&all_of(schema, name)) {
             data.push((source, self.rows_hash(&schema.rels[source])?));
         }
-        Ok((hash(text), hash(data)))
+        Ok(hash(data))
     }
 
     /// The same for the same rows, in whatever order they come.
     fn rows_hash(&self, rel: &Rel) -> Result<i64> {
         if let Some(h) = self.known.hashes.borrow().get(&rel.name) {
-            return Ok(*h);
+            return Ok(h.0);
         }
         let cols: Vec<String> = rel.cols.iter().map(|c| quote(&c.sql)).collect();
         let sql = format!("SELECT {} FROM {}", cols.join(", "), quote(&rel.table));
-        let mut sum = 0i64;
+        let (mut sum, mut n) = (0i64, 0);
         self.conn.query(&sql, &[], &mut |r| {
-            let mut h = DefaultHasher::new();
-            for i in 0..cols.len() {
-                match r.get_value(i)? {
-                    SqlValue::Null => 0u8.hash(&mut h),
-                    SqlValue::Integer(n) => (1u8, n).hash(&mut h),
-                    SqlValue::Real(x) => (2u8, x.to_bits()).hash(&mut h),
-                    SqlValue::Text(s) => (3u8, s).hash(&mut h),
-                    SqlValue::Blob(b) => (4u8, b).hash(&mut h),
-                }
-            }
-            sum = sum.wrapping_add(h.finish() as i64);
+            sum = sum.wrapping_add(row_hash(r)?.finish() as i64);
+            n += 1;
             Ok(())
         })?;
-        self.known.hashes.borrow_mut().insert(rel.name.clone(), sum);
+        let mut hashes = self.known.hashes.borrow_mut();
+        hashes.insert(rel.name.clone(), (sum, n));
         Ok(sum)
     }
 }

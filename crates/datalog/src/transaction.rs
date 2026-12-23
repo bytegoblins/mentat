@@ -76,13 +76,14 @@ impl<C: SqlConn> Db<C> {
 
     /// Keep what was done since `enter`. The outermost level commits, and
     /// returns the transaction's number if it has one.
-    fn leave(&self) -> Result<Option<i64>> {
+    pub(crate) fn leave(&self) -> Result<Option<i64>> {
         if self.broken.get() {
             return Err(Error::new(BROKEN));
         }
         let depth = self.depth.get() - 1;
         let mut id = None;
         if depth == 0 {
+            self.follow()?;
             id = self.finish_tx()?;
             self.conn.execute_batch("COMMIT")?;
             self.tx.restore(&Tx::default());

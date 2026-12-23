@@ -91,19 +91,32 @@ fn step(g: &mut Source, inside: bool) -> Step {
     }
 }
 
-/// Whether the key is a text, so that rowids are unlike it, and what to do.
-pub type Case = (bool, Vec<Step>);
+/// Whether the key is a text, so that rowids are unlike it; the sizes for the
+/// index; and what to do.
+pub type Case = (bool, Limits, Vec<Step>);
+
+/// Bytes in a block, bytes in memory, and texts to read at a time. Small, or the
+/// index would have one block for each word.
+type Limits = Option<(usize, usize, usize)>;
 
 pub fn case(g: &mut Source) -> Case {
     let steps = (0..g.int(2usize..=12)).map(|_| step(g, false)).collect();
-    (g.bool(), steps)
+    let small = |g: &mut Source| {
+        let block = *g.pick(&[1, 7, 12, 20]);
+        (block, *g.pick(&[1, 500, 1 << 20]), g.int(1usize..=4))
+    };
+    let limits = g.bool_with(0.7).then(|| small(g));
+    (g.bool(), limits, steps)
 }
 
 pub fn less(c: &Case, f: &mut dyn FnMut(Case) -> ControlFlow<()>) -> ControlFlow<()> {
     if c.0 {
-        f((false, c.1.clone()))?;
+        f((false, c.1, c.2.clone()))?;
     }
-    less_steps(&c.1, &mut |s| f((c.0, s)))
+    if c.1.is_some() {
+        f((c.0, None, c.2.clone()))?;
+    }
+    less_steps(&c.2, &mut |s| f((c.0, c.1, s)))
 }
 
 fn less_steps(s: &[Step], f: &mut dyn FnMut(Vec<Step>) -> ControlFlow<()>) -> ControlFlow<()> {
@@ -250,6 +263,25 @@ fn change(
 ) -> Result<(), String> {
     let e = |e: mentat_datalog::Error| e.to_string();
     match s {
+        // New rows in one program, which goes to the index as a whole.
+        Step::Put(new)
+            if new.len() > 1
+                && new.iter().enumerate().all(|(n, r)| {
+                    !rows.contains_key(&r.0) && new[..n].iter().all(|o| o.0 != r.0)
+                }) =>
+        {
+            let one = |n: usize| format!("note(id: $i{n}, body: $t{n}). ");
+            let names: Vec<[String; 2]> = (0..new.len())
+                .map(|n| [format!("i{n}"), format!("t{n}")])
+                .collect();
+            let mut args = Vec::new();
+            for ([i, t], r) in names.iter().zip(new) {
+                args.push((i.as_str(), key(r.0, text)));
+                args.push((t.as_str(), r.1.clone().map_or(Value::Null, Value::Text)));
+            }
+            run(&(0..new.len()).map(one).collect::<String>(), &args).map_err(e)?;
+            rows.extend(new.iter().cloned());
+        }
         Step::Put(new) => {
             for r in new {
                 let (sql, v) = put(std::slice::from_ref(r), rows).remove(0);
@@ -315,10 +347,17 @@ fn change(
     Ok(())
 }
 
-fn follow((text, steps): &Case) -> Result<(), String> {
+fn follow((text, limits, steps): &Case) -> Result<(), String> {
     let e = |e: mentat_datalog::Error| e.to_string();
     let conn = TursoConn::open(":memory:").map_err(|e| e.message)?;
-    let mut db = Db::open(conn).map_err(e)?;
+    let open = |conn| -> Result<Db<TursoConn>, String> {
+        let mut db = Db::open(conn).map_err(e)?;
+        if let Some((block, memory, texts)) = limits {
+            db.set_search_limits(*block, *memory, *texts);
+        }
+        Ok(db)
+    };
+    let mut db = open(conn)?;
     db.run(&format!("{} search body", decl(*text))).map_err(e)?;
     let mut rows = Rows::new();
     let mut past: BTreeMap<i64, Rows> = BTreeMap::new();
@@ -326,7 +365,7 @@ fn follow((text, steps): &Case) -> Result<(), String> {
         match s {
             Step::Reopen => {
                 let again = db.conn().reconnect().map_err(|e| e.message)?;
-                db = Db::open(again).map_err(e)?;
+                db = open(again)?;
             }
             Step::Again => {
                 db.run(&decl(*text)).map_err(e)?;

@@ -13,17 +13,22 @@
 //! A column marked `search` gets three tables, filled when a query first needs
 //! them and kept up to date from then on:
 //!
-//! - `_dl_words_…`: a number for each word;
-//! - `_dl_docs_…`: a number for each row, and how many words its text has;
-//! - `_dl_hits_…`: for each word in each text, where it stands there. The key
-//!   is the word's number and then the row's, so the hits of a word are next to
-//!   each other.
+//! - `_dl_words_…`: a number for each word, in sorted blocks of about 1 KB. Each
+//!   word leaves out what it has in common with the one before;
+//! - `_dl_docs_…`: a number for each row, and how many words its text has. A row
+//!   gets a new, higher number each time its text changes;
+//! - `_dl_hits_…`: blocks of up to about 1 KB. Each is for one word and lists
+//!   the texts that have it, with where it stands there. The key is the word's
+//!   number and then the first text's, so the blocks of a word are next to each
+//!   other. See [`Pack`] for what is in them.
 //!
 //! A query looks its words up there, works out the scores here, and leaves rowids
-//! and scores in a temporary table, which the rest of the query joins.
+//! and scores in a temporary table, which the rest of the query joins. For
+//! `as of` there is no index: it splits all texts of that moment.
 //!
 //! Words that no text has any more stay in the first table. They have no hits.
 
+use std::collections::hash_map::Entry as Place;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -38,20 +43,39 @@ use crate::error::{Error, Result};
 /// Change this when texts are split differently, or the tables hold something
 /// else. Indexes of another version are made again. If other rows would match,
 /// change `store::VERSION` too.
-const VERSION: i64 = 1;
+const VERSION: i64 = 3;
 
 /// `data`: a hash of an existing table's texts, which others may have changed.
 pub(crate) const CATALOG: &str = "CREATE TABLE IF NOT EXISTS _dl_search (
     name TEXT PRIMARY KEY, version INTEGER NOT NULL, data INTEGER)";
 
-/// Rows per `INSERT`.
-const BATCH: usize = 256;
+/// Rows per statement, largest first. Few sizes, so that the database can keep
+/// the statements.
+const SIZES: [usize; 4] = [256, 32, 4, 1];
 
-/// Texts to split before writing their hits, when there are many.
-const CHUNK: usize = 8192;
+/// How large things may get, in bytes. Tests make them small.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    /// A block. Four of them fit in a page of the database.
+    pub block: usize,
+    /// The blocks to collect in memory before writing them.
+    pub memory: usize,
+    /// Not in bytes: how many texts to read at a time.
+    pub texts: usize,
+}
 
-/// Two rows of `_dl_docs_…` hold totals: the number of texts that have a word,
-/// and the number of words in all of them.
+pub(crate) const LIMITS: Limits = Limits {
+    block: 1000,
+    memory: 32 << 20,
+    texts: 8192,
+};
+
+/// What a word takes in memory, besides its blocks.
+const WORD: usize = 200;
+
+/// Three rows of `_dl_docs_…` hold totals: the last number of a word, the number
+/// of texts that have one, and the number of words in all of them.
+const LAST: i64 = -2;
 const TEXTS: i64 = -1;
 const WORDS: i64 = 0;
 
@@ -112,25 +136,34 @@ fn in_word(c: char) -> bool {
     c.is_alphanumeric() || ('\u{300}'..='\u{36f}').contains(&c) || c == SOFT_HYPHEN
 }
 
+impl Splitter<'_> {
+    /// Put the next word in `word`, or return false.
+    fn next_into(&mut self, word: &mut String) -> bool {
+        word.clear();
+        let rest = &self.text[self.at..];
+        for (i, c) in rest.char_indices() {
+            if c.is_ascii_alphanumeric() {
+                word.push(c.to_ascii_lowercase());
+            } else if in_word(c) {
+                if c != SOFT_HYPHEN {
+                    word.extend(c.to_lowercase());
+                }
+            } else if !word.is_empty() {
+                self.at += i;
+                return true;
+            }
+        }
+        self.at = self.text.len();
+        !word.is_empty()
+    }
+}
+
 impl Iterator for Splitter<'_> {
     type Item = String;
 
     fn next(&mut self) -> Option<String> {
-        loop {
-            let rest = &self.text[self.at..];
-            let start = rest.find(in_word)?;
-            let len = rest[start..].find(|c| !in_word(c));
-            let end = len.map_or(rest.len(), |n| start + n);
-            self.at += end;
-            let word: String = rest[start..end]
-                .chars()
-                .filter(|c| *c != SOFT_HYPHEN)
-                .flat_map(char::to_lowercase)
-                .collect();
-            if !word.is_empty() {
-                return Some(word);
-            }
-        }
+        let mut word = String::new();
+        self.next_into(&mut word).then_some(word)
     }
 }
 
@@ -138,8 +171,8 @@ impl Iterator for Splitter<'_> {
 enum Pattern {
     Exact(String),
     Prefix(String),
-    /// With at most so many characters different.
-    Near(String, i64),
+    /// With at most so many typing mistakes.
+    Near(String, u32),
 }
 
 /// What to look for: phrases, most of them of one word. A text has to have all.
@@ -191,59 +224,439 @@ pub(crate) fn check(query: &str) -> Result<()> {
     patterns(query).map(|_| ())
 }
 
-/// Increasing positions, as steps of 7 bits a byte.
-fn pack(at: &[u32]) -> Vec<u8> {
-    let (mut out, mut last) = (Vec::with_capacity(at.len()), 0);
-    for p in at {
-        let mut step = p - last;
-        last = *p;
-        while step >= 128 {
-            out.push((step & 127) as u8 | 128);
-            step >>= 7;
+impl Pattern {
+    /// The number of typing mistakes in `word`, if it matches.
+    fn typos(&self, word: &str, near: &mut Near) -> Option<u32> {
+        match self {
+            Pattern::Exact(w) => (w == word).then_some(0),
+            Pattern::Prefix(w) => word.starts_with(w.as_str()).then_some(0),
+            Pattern::Near(w, n) => near.distance(w, word, *n),
         }
-        out.push(step as u8);
+    }
+}
+
+/// Space for calculating distances.
+#[derive(Default)]
+struct Near {
+    a: Vec<char>,
+    b: Vec<char>,
+    rows: [Vec<u32>; 3],
+}
+
+impl Near {
+    /// As `edit_distance` in SQL, but only up to `most`.
+    fn distance(&mut self, a: &str, b: &str, most: u32) -> Option<u32> {
+        self.a.clear();
+        self.a.extend(a.chars());
+        self.b.clear();
+        self.b.extend(b.chars());
+        let (a, b) = (&self.a, &self.b);
+        if a.len().abs_diff(b.len()) > most as usize {
+            return None;
+        }
+        // The last two rows of the table, and the one being filled.
+        let [before, last, row] = &mut self.rows;
+        for r in [&mut *before, &mut *last, &mut *row] {
+            r.clear();
+            r.extend(0..=b.len() as u32);
+        }
+        let mut least = 0;
+        for i in 1..=a.len() {
+            row[0] = i as u32;
+            let mut now = row[0];
+            for j in 1..=b.len() {
+                let replace = last[j - 1] + u32::from(a[i - 1] != b[j - 1]);
+                let mut n = replace.min(last[j] + 1).min(row[j - 1] + 1);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    n = n.min(before[j - 2] + 1);
+                }
+                row[j] = n;
+                now = now.min(n);
+            }
+            // A swap goes back two rows.
+            if now.min(least) > most {
+                return None;
+            }
+            least = now;
+            std::mem::swap(before, last);
+            std::mem::swap(last, row);
+        }
+        Some(last[b.len()]).filter(|n| *n <= most)
+    }
+}
+
+/// A number, 7 bits a byte.
+fn put(out: &mut Vec<u8>, mut n: u64) {
+    while n >= 128 {
+        out.push((n & 127) as u8 | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
+/// The next number. Bytes that make no sense give some number.
+fn take(bytes: &mut &[u8]) -> u64 {
+    let (mut n, mut shift) = (0, 0);
+    while let Some((b, rest)) = bytes.split_first() {
+        *bytes = rest;
+        n |= u64::from(b & 127).checked_shl(shift).unwrap_or(0);
+        shift += 7;
+        if b & 128 == 0 {
+            break;
+        }
+    }
+    n
+}
+
+/// The sign goes last, so that small numbers stay short.
+fn fold(n: i64) -> u64 {
+    ((n << 1) ^ (n >> 63)) as u64
+}
+
+fn unfold(n: u64) -> i64 {
+    (n >> 1) as i64 ^ -((n & 1) as i64)
+}
+
+/// One text in a block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Entry<'a> {
+    doc: i64,
+    row: i64,
+    /// How many words the text has.
+    len: u32,
+    /// How often it has this one.
+    times: u32,
+    /// Where: the first position, and then the steps to the next ones.
+    at: &'a [u8],
+}
+
+const SHIFTED: u64 = 1;
+const REPEATED: u64 = 2;
+
+/// Blocks of one word, one after the other. For each text they have
+///
+/// - how much higher its number is than the last one, or than the block's;
+/// - the difference between rowid and number, if it isn't that of the last one;
+/// - how many words the text has;
+/// - how often it has this one, if more than once;
+/// - the positions.
+///
+/// Most of the time that is 3 or 4 bytes.
+#[derive(Default)]
+struct Pack {
+    bytes: Vec<u8>,
+    /// For each block, the number in its key and where it starts.
+    blocks: Vec<(i64, usize)>,
+    /// The last text, and rowid less number.
+    doc: i64,
+    shift: i64,
+    /// The length that the first block has in the database.
+    stored: Option<usize>,
+}
+
+impl Pack {
+    /// Go on with a block of the database.
+    fn load(key: i64, bytes: Vec<u8>) -> Pack {
+        let (doc, shift) = match entries(key, &bytes).last() {
+            Some(e) => (e.doc, e.row.wrapping_sub(e.doc)),
+            None => (key, 0),
+        };
+        Pack {
+            blocks: vec![(key, 0)],
+            doc,
+            shift,
+            stored: Some(bytes.len()),
+            bytes,
+        }
+    }
+
+    /// An empty block with a key.
+    fn new(key: i64) -> Pack {
+        Pack {
+            stored: Some(0),
+            ..Pack::load(key, Vec::new())
+        }
+    }
+
+    /// Add a text with a higher number than all others. Start another block if
+    /// this one would get longer than `most`.
+    fn push(&mut self, e: Entry<'_>, most: usize) {
+        let from = self.bytes.len();
+        let start = self.blocks.last().map(|b| b.1);
+        if start.is_some() {
+            self.write(e);
+        }
+        if start.map_or(true, |s| from > s && self.bytes.len() - s > most) {
+            self.bytes.truncate(from);
+            if self.blocks.is_empty() {
+                // Most words have just one.
+                self.blocks.reserve_exact(1);
+            }
+            self.blocks.push((e.doc, from));
+            (self.doc, self.shift) = (e.doc, 0);
+            self.write(e);
+        }
+        self.doc = e.doc;
+        self.shift = e.row.wrapping_sub(e.doc);
+    }
+
+    fn write(&mut self, e: Entry<'_>) {
+        let out = &mut self.bytes;
+        let shift = e.row.wrapping_sub(e.doc);
+        let by = shift.wrapping_sub(self.shift);
+        let mut head = ((e.doc - self.doc) as u64) << 2;
+        head |= if by != 0 { SHIFTED } else { 0 };
+        head |= if e.times > 1 { REPEATED } else { 0 };
+        put(out, head);
+        if by != 0 {
+            put(out, fold(by));
+        }
+        put(out, e.len.into());
+        if e.times > 1 {
+            put(out, e.times.into());
+        }
+        out.extend(e.at);
+    }
+
+    /// The numbers and contents of the blocks.
+    fn parts(&self) -> impl Iterator<Item = (i64, &[u8])> {
+        let ends = self.blocks.iter().skip(1).map(|b| b.1);
+        let ends = ends.chain([self.bytes.len()]);
+        self.blocks
+            .iter()
+            .zip(ends)
+            .map(|((k, from), to)| (*k, &self.bytes[*from..to]))
+    }
+}
+
+/// The texts in a block, in order.
+fn entries(key: i64, mut bytes: &[u8]) -> impl Iterator<Item = Entry<'_>> {
+    let (mut doc, mut shift) = (key, 0i64);
+    std::iter::from_fn(move || {
+        if bytes.is_empty() {
+            return None;
+        }
+        let head = take(&mut bytes);
+        doc = doc.wrapping_add((head >> 2) as i64);
+        if head & SHIFTED != 0 {
+            shift = shift.wrapping_add(unfold(take(&mut bytes)));
+        }
+        let len = take(&mut bytes) as u32;
+        let times = match head & REPEATED {
+            0 => 1,
+            _ => take(&mut bytes) as u32,
+        };
+        let from = bytes;
+        // Broken data could promise more than there is.
+        let mut there = 0;
+        while there < times && !bytes.is_empty() {
+            // Only the last byte of a number is below 128.
+            let n = bytes.iter().position(|b| b & 128 == 0);
+            bytes = &bytes[n.map_or(bytes.len(), |n| n + 1)..];
+            there += 1;
+        }
+        Some(Entry {
+            doc,
+            row: doc.wrapping_add(shift),
+            len,
+            times: there,
+            at: &from[..from.len() - bytes.len()],
+        })
+    })
+}
+
+/// One block of words, or several if one would get longer than `most`. Each comes
+/// with a text that is at most its first word and above the last word before it.
+fn pack_words(words: &[(&str, i64)], most: usize) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = vec![Default::default()];
+    let (mut last, mut number) = ("", 0);
+    for (word, id) in words {
+        let one = |last: &str, number: i64| {
+            let mut out = Vec::new();
+            let same = last.bytes().zip(word.bytes());
+            let same = same.take_while(|(a, b)| a == b).count();
+            put(&mut out, same as u64);
+            put(&mut out, (word.len() - same) as u64);
+            out.extend(&word.as_bytes()[same..]);
+            put(&mut out, fold(id - number));
+            out
+        };
+        let next = one(last, number);
+        match out.last_mut() {
+            Some((_, b)) if b.is_empty() || b.len() + next.len() <= most => b.extend(next),
+            _ => out.push((word.to_string(), one("", 0))),
+        }
+        (last, number) = (word, *id);
     }
     out
 }
 
-fn unpack(bytes: &[u8]) -> Vec<u32> {
-    let (mut out, mut last, mut step, mut shift) = (Vec::new(), 0u32, 0u32, 0);
-    for b in bytes {
-        step |= u32::from(b & 127) << shift;
-        shift += 7;
-        if b & 128 == 0 {
-            last += step;
-            out.push(last);
-            (step, shift) = (0, 0);
+/// As `pack_words`, with the words shared out evenly. Otherwise a full block
+/// would lose just one word, and again with the next new one.
+fn share_words(words: &[(&str, i64)], most: usize) -> Vec<(String, Vec<u8>)> {
+    let blocks = pack_words(words, most);
+    if blocks.len() == 1 {
+        return blocks;
+    }
+    let total: usize = blocks.iter().map(|b| b.1.len()).sum();
+    pack_words(words, total / blocks.len() + 1)
+}
+
+/// Pass on the words of a block and their numbers.
+fn each_word(mut bytes: &[u8], mut f: impl FnMut(&str, i64)) {
+    let (mut word, mut id) = (Vec::new(), 0i64);
+    while !bytes.is_empty() {
+        word.truncate(take(&mut bytes) as usize);
+        let n = (take(&mut bytes) as usize).min(bytes.len());
+        word.extend(&bytes[..n]);
+        bytes = &bytes[n..];
+        id = id.wrapping_add(unfold(take(&mut bytes)));
+        if let Ok(w) = std::str::from_utf8(&word) {
+            f(w, id);
         }
     }
-    out
+}
+
+/// Words of texts, by the order in which they first came.
+#[derive(Default)]
+struct Words {
+    index: HashMap<String, u32>,
+    /// The words of the texts, and their positions there.
+    tokens: Vec<(u32, u32)>,
+    word: String,
+    at: Vec<u8>,
+}
+
+impl Words {
+    /// Add a text's words to `tokens`. Returns how many there are.
+    fn split(&mut self, text: &str) -> u32 {
+        let (mut words, mut len) = (splitter(text), 0);
+        while words.next_into(&mut self.word) {
+            let new = self.index.len() as u32;
+            let id = match self.index.get(&self.word) {
+                Some(id) => *id,
+                None => {
+                    self.index.insert(self.word.clone(), new);
+                    new
+                }
+            };
+            self.tokens.push((id, len));
+            len += 1;
+        }
+        len
+    }
+
+    /// Pass on, for each word of a text, how often it has it and where. The
+    /// text's tokens are those in `from..to`.
+    fn hits(&mut self, from: usize, to: usize, mut f: impl FnMut(u32, u32, &[u8])) {
+        let tokens = &mut self.tokens[from..to];
+        tokens.sort_unstable();
+        for same in tokens.chunk_by(|a, b| a.0 == b.0) {
+            self.at.clear();
+            let mut last = 0;
+            for (_, p) in same {
+                put(&mut self.at, (p - last).into());
+                last = *p;
+            }
+            f(same[0].0, same.len() as u32, &self.at);
+        }
+    }
 }
 
 /// A text that has a word or a phrase.
+#[derive(Clone, Copy, Debug)]
 struct Found {
+    doc: i64,
     row: i64,
-    /// How many words the text has.
-    len: i64,
-    /// Where it ends, each time, and with how many typing mistakes. In order.
-    at: Vec<(u32, i64)>,
+    len: u32,
+    times: u32,
+    /// The fewest typing mistakes, of all the places.
+    typos: u32,
+    /// Where its places start in `Texts::at`.
+    at: usize,
 }
 
 /// Texts by number, in order.
-type Texts = BTreeMap<i64, Found>;
+#[derive(Default)]
+struct Texts {
+    found: Vec<Found>,
+    /// Where the word or phrase ends, each time, and with how many typing
+    /// mistakes. Empty if nobody asked: only phrases need it.
+    at: Vec<(u32, u32)>,
+}
+
+impl Texts {
+    fn push(&mut self, e: Entry<'_>, typos: u32, places: bool) {
+        self.found.push(Found {
+            doc: e.doc,
+            row: e.row,
+            len: e.len,
+            times: e.times,
+            typos,
+            at: self.at.len(),
+        });
+        if places {
+            let (mut bytes, mut p) = (e.at, 0u32);
+            for _ in 0..e.times {
+                p = p.wrapping_add(take(&mut bytes) as u32);
+                self.at.push((p, typos));
+            }
+        }
+    }
+
+    fn places(&self, f: &Found) -> &[(u32, u32)] {
+        self.at.get(f.at..f.at + f.times as usize).unwrap_or(&[])
+    }
+
+    /// Put texts that have several of the words together.
+    fn merge(mut self) -> Texts {
+        self.found.sort_unstable_by_key(|f| f.doc);
+        let mut out = Texts::default();
+        out.at.reserve(self.at.len());
+        for same in self.found.chunk_by(|a, b| a.doc == b.doc) {
+            let at = out.at.len();
+            for f in same {
+                out.at.extend(self.places(f));
+            }
+            if same.len() > 1 {
+                out.at[at..].sort_unstable();
+            }
+            out.found.push(Found {
+                times: same.iter().map(|f| f.times).sum(),
+                typos: same.iter().map(|f| f.typos).min().unwrap_or(0),
+                at,
+                ..same[0]
+            });
+        }
+        out
+    }
+}
 
 /// Those in which `b` comes right after `a`.
-fn follow(a: Texts, mut b: Texts) -> Texts {
-    let mut out = Texts::new();
-    for (doc, mut f) in a {
-        let Some(next) = b.remove(&doc) else { continue };
-        let next: HashMap<u32, i64> = next.at.into_iter().collect();
-        f.at =
-            f.at.iter()
-                .filter_map(|(p, n)| Some((p + 1, n + next.get(&(p + 1))?)))
-                .collect();
-        if !f.at.is_empty() {
-            out.insert(doc, f);
+fn follow(a: &Texts, b: &Texts) -> Texts {
+    let mut out = Texts::default();
+    let mut rest = b.found.iter().peekable();
+    for f in &a.found {
+        while rest.next_if(|g| g.doc < f.doc).is_some() {}
+        let Some(g) = rest.next_if(|g| g.doc == f.doc) else {
+            continue;
+        };
+        let at = out.at.len();
+        let mut next = b.places(g).iter().peekable();
+        for (p, n) in a.places(f) {
+            while next.next_if(|q| q.0 <= *p).is_some() {}
+            if let Some(q) = next.next_if(|q| q.0 == p + 1) {
+                out.at.push((p + 1, n + q.1));
+            }
+        }
+        if let Some(typos) = out.at[at..].iter().map(|p| p.1).min() {
+            let times = (out.at.len() - at) as u32;
+            out.found.push(Found {
+                times,
+                typos,
+                at,
+                ..*f
+            });
         }
     }
     out
@@ -255,42 +668,49 @@ const REPEAT: f64 = 1.2;
 const LENGTH: f64 = 0.75;
 
 /// Rowids and scores of the texts that have all of `parts`.
-fn score(parts: Vec<Texts>, texts: f64, words: f64) -> Vec<(i64, f64)> {
-    // By text: the row, the score, and the typing mistakes.
-    let mut all: Option<BTreeMap<i64, (i64, f64, i64)>> = None;
+fn score(parts: &[Texts], texts: f64, words: f64) -> Vec<(i64, f64)> {
+    struct Sum {
+        doc: i64,
+        row: i64,
+        score: f64,
+        typos: u32,
+    }
+    let mut all: Vec<Sum> = Vec::new();
     // More than any text can score.
     let mut most = 0.0;
-    for part in parts {
+    for (i, part) in parts.iter().enumerate() {
         // Rare words count for more.
-        let n = part.len() as f64;
+        let n = part.found.len() as f64;
         let rare = (1.0 + (texts - n + 0.5) / (n + 0.5)).ln();
         most += rare * (REPEAT + 1.0);
         let one = |f: &Found| {
-            let times = f.at.len() as f64;
-            let long = 1.0 - LENGTH + LENGTH * f.len as f64 * texts / words;
-            let typos = f.at.iter().map(|a| a.1).min().unwrap_or(0);
-            let score = rare * times * (REPEAT + 1.0) / (times + REPEAT * long);
-            (f.row, score, typos)
+            let times = f64::from(f.times);
+            let long = 1.0 - LENGTH + LENGTH * f64::from(f.len) * texts / words;
+            rare * times * (REPEAT + 1.0) / (times + REPEAT * long)
         };
-        all = Some(match all {
-            None => part.iter().map(|(d, f)| (*d, one(f))).collect(),
-            Some(mut all) => {
-                all.retain(|d, s| match part.get(d) {
-                    None => false,
-                    Some(f) => {
-                        let (_, score, typos) = one(f);
-                        s.1 += score;
-                        s.2 += typos;
-                        true
-                    }
-                });
-                all
+        if i == 0 {
+            all.extend(part.found.iter().map(|f| Sum {
+                doc: f.doc,
+                row: f.row,
+                score: one(f),
+                typos: f.typos,
+            }));
+            continue;
+        }
+        let mut rest = part.found.iter().peekable();
+        all.retain_mut(|s| {
+            while rest.next_if(|f| f.doc < s.doc).is_some() {}
+            let same = rest.next_if(|f| f.doc == s.doc);
+            if let Some(f) = same {
+                s.score += one(f);
+                s.typos += f.typos;
             }
+            same.is_some()
         });
     }
-    let all = all.unwrap_or_default().into_values();
-    let mut out: Vec<(i64, f64)> = all.map(|(r, s, n)| (r, s - n as f64 * most)).collect();
-    out.sort_by_key(|s| s.0);
+    let row = |s: Sum| (s.row, s.score - f64::from(s.typos) * most);
+    let mut out: Vec<(i64, f64)> = all.into_iter().map(row).collect();
+    out.sort_unstable_by_key(|s| s.0);
     out
 }
 
@@ -327,7 +747,23 @@ fn text(v: &Value) -> &str {
     }
 }
 
+/// Words to look up one by one.
+const FEW: usize = 64;
+
+/// The numbers of the texts that a word's key can have.
+const DOCS: i64 = (1 << 32) - 1;
+
 impl<C: SqlConn> Db<C> {
+    /// Tests use this to get many blocks from few texts.
+    #[doc(hidden)]
+    pub fn set_search_limits(&mut self, block: usize, memory: usize, texts: usize) {
+        self.limits = Limits {
+            block,
+            memory,
+            texts,
+        };
+    }
+
     /// The columns of `rel` whose index is there and right, by position. Ask
     /// before a change and pass it on, since the index has to follow. One that is
     /// out of date goes, and the next search makes it again.
@@ -364,7 +800,7 @@ impl<C: SqlConn> Db<C> {
         let last = |of: &str, from: &str| -> Result<Option<i64>> {
             let mut last = None;
             let sql = format!("SELECT {of} FROM {from} ORDER BY {of} DESC LIMIT 1");
-            self.conn.query(&sql, &[], &mut |r| {
+            self.conn.query_cached(&sql, &[], &mut |r| {
                 last = r.get_opt_i64(0)?;
                 Ok(())
             })?;
@@ -412,142 +848,337 @@ impl<C: SqlConn> Db<C> {
         Ok(())
     }
 
-    /// Index all rows. `temp`: those of the temporary table that stands in front
-    /// of the relation, in temporary tables that stand in front of the index.
-    fn build(&self, rel: &Rel, col: usize, temp: bool) -> Result<()> {
+    /// Index all rows. Everything goes to the database in the order in which it
+    /// stays there, so it only ever appends.
+    fn build(&self, rel: &Rel, col: usize) -> Result<()> {
         let t = tables(&rel.name, &rel.cols[col].name);
-        let kind = if temp { "TEMP TABLE" } else { "TABLE" };
         self.conn.execute_batch(&format!(
-            "CREATE {kind} {} (id INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE);
-             CREATE {kind} {docs} (doc INTEGER PRIMARY KEY, row INTEGER UNIQUE, len INTEGER NOT NULL);
-             CREATE {kind} {} (id INTEGER PRIMARY KEY, at BLOB NOT NULL);
-             INSERT INTO {docs} VALUES ({TEXTS}, NULL, 0), ({WORDS}, NULL, 0)",
-            t.words,
+            "CREATE TABLE {words} (id INTEGER PRIMARY KEY, first TEXT NOT NULL UNIQUE,
+                 words BLOB NOT NULL);
+             CREATE TABLE {docs} (doc INTEGER PRIMARY KEY, row INTEGER UNIQUE, len INTEGER NOT NULL);
+             CREATE TABLE {} (id INTEGER PRIMARY KEY, at BLOB NOT NULL);
+             INSERT INTO {docs} VALUES ({LAST}, NULL, 0), ({TEXTS}, NULL, 0), ({WORDS}, NULL, 0);
+             INSERT INTO {words} VALUES (1, '', x'')",
             t.hits,
+            words = t.words,
             docs = t.docs
         ))?;
-        let sql = format!(
-            "SELECT rowid, {} FROM {} WHERE rowid > ? ORDER BY rowid LIMIT {CHUNK}",
-            quote(&rel.cols[col].sql),
-            quote(&rel.table)
-        );
-        let (mut last, mut known) = (None, HashMap::new());
-        loop {
-            // No rowid is above the largest int, but the smallest one is one.
-            let sql = match last {
-                None => sql.replace("rowid > ?", "? IS NULL"),
-                Some(_) => sql.clone(),
-            };
-            let mut rows: Vec<(i64, String)> = Vec::new();
-            let from = last.map_or(SqlValue::Null, SqlValue::Integer);
-            self.conn.query(&sql, &[from], &mut |r| {
-                rows.push((
-                    r.get_i64(0)?,
-                    match r.get_value(1)? {
-                        SqlValue::Text(s) => s,
-                        _ => String::new(),
-                    },
-                ));
-                Ok(())
-            })?;
-            let Some(l) = rows.last() else { break };
-            last = Some(l.0);
-            let rows: Vec<(i64, &str)> = rows.iter().map(|r| (r.0, r.1.as_str())).collect();
-            self.add_texts(&t, &rows, &mut known, true)?;
+        let (mut words, mut packs) = (Words::default(), Vec::<Pack>::new());
+        // The numbers of the words that are written, by their order in `words`.
+        let mut ids: Vec<i64> = Vec::new();
+        let (mut doc, mut size, mut texts, mut total) = (0, 0, 0, 0);
+        let mut docs: Vec<SqlValue> = Vec::new();
+        let mut last = None;
+        while self.next_texts(rel, col, &mut last, &mut |row, text| {
+            doc += 1;
+            words.tokens.clear();
+            let len = words.split(text);
+            texts += i64::from(len > 0);
+            total += i64::from(len);
+            docs.extend([doc.into(), row.into(), i64::from(len).into()]);
+            packs.resize_with(words.index.len(), Pack::default);
+            words.hits(0, words.tokens.len(), |w, times, at| {
+                let p = &mut packs[w as usize];
+                let before = p.bytes.len();
+                size += if before == 0 { WORD } else { 0 };
+                let e = Entry {
+                    doc,
+                    row,
+                    len,
+                    times,
+                    at,
+                };
+                p.push(e, self.limits.block);
+                size += p.bytes.len() - before;
+            });
+        })? {
+            self.insert_rows(&t.docs, 3, &docs)?;
+            docs.clear();
+            if size > self.limits.memory {
+                self.write_words(&t, &words.index, &mut ids)?;
+                self.write_blocks(&t, &mut packs, &ids)?;
+                size = 0;
+            }
         }
-        if !temp {
-            let data = self.search_data(rel, col)?;
-            let sql = "INSERT INTO _dl_search VALUES (?, ?, ?)";
-            let data = data.map_or(SqlValue::Null, SqlValue::Integer);
-            self.conn
-                .execute(sql, &[t.name.as_str().into(), VERSION.into(), data])?;
-            self.known.fresh.borrow_mut().insert(t.name);
+        self.write_words(&t, &words.index, &mut ids)?;
+        self.write_blocks(&t, &mut packs, &ids)?;
+        if doc > DOCS {
+            return Err(too_many(&t));
+        }
+        self.count(&t, texts, total)?;
+        let data = self.search_data(rel, col)?;
+        let sql = "INSERT INTO _dl_search VALUES (?, ?, ?)";
+        let data = data.map_or(SqlValue::Null, SqlValue::Integer);
+        self.conn
+            .execute(sql, &[t.name.as_str().into(), VERSION.into(), data])?;
+        self.known.fresh.borrow_mut().insert(t.name);
+        Ok(())
+    }
+
+    /// Pass on rowids and texts of a column, by rowid, from after `last`. False
+    /// if there are none left.
+    fn next_texts(
+        &self,
+        rel: &Rel,
+        col: usize,
+        last: &mut Option<i64>,
+        f: &mut dyn FnMut(i64, &str),
+    ) -> Result<bool> {
+        // No rowid is above the largest int, but the smallest one is one.
+        let sql = format!(
+            "SELECT rowid, {} FROM {} WHERE {} ORDER BY rowid LIMIT {}",
+            quote(&rel.cols[col].sql),
+            quote(&rel.table),
+            if last.is_some() {
+                "rowid > ?"
+            } else {
+                "? IS NULL"
+            },
+            self.limits.texts
+        );
+        let from = last.map_or(SqlValue::Null, SqlValue::Integer);
+        let mut any = false;
+        self.conn.query(&sql, &[from], &mut |r| {
+            let row = r.get_i64(0)?;
+            (any, *last) = (true, Some(row));
+            match r.get_value(1)? {
+                SqlValue::Text(s) => f(row, &s),
+                _ => f(row, ""),
+            }
+            Ok(())
+        })?;
+        Ok(any)
+    }
+
+    /// Give numbers to the words that have none yet.
+    fn write_words(
+        &self,
+        t: &Tables,
+        words: &HashMap<String, u32>,
+        ids: &mut Vec<i64>,
+    ) -> Result<()> {
+        ids.resize(words.len(), 0);
+        let mut new: Vec<(&str, u32)> = words
+            .iter()
+            .filter(|w| ids[*w.1 as usize] == 0)
+            .map(|(w, i)| (w.as_str(), *i))
+            .collect();
+        new.sort_unstable();
+        let names: Vec<&str> = new.iter().map(|w| w.0).collect();
+        for (id, (_, i)) in self.numbers(t, &names, true)?.into_iter().zip(&new) {
+            ids[*i as usize] = id;
         }
         Ok(())
+    }
+
+    /// The numbers of words, which have to be in order. Those that have none
+    /// get one with `add`, and are 0 without.
+    fn numbers(&self, t: &Tables, words: &[&str], add: bool) -> Result<Vec<i64>> {
+        let total = format!("SELECT len FROM {} WHERE doc = {LAST}", t.docs);
+        let before = self.number(&total, &[])?.unwrap_or(0);
+        let mut last = before;
+        let mut out: Vec<i64> = Vec::with_capacity(words.len());
+        while let Some(word) = words.get(out.len()) {
+            let Some((id, bytes)) = self.word_block(t, word)? else {
+                return Err(Error::new(format!("the index `{}` is broken", t.name)));
+            };
+            // The words of this block, up to where the next block starts. For
+            // a few words, it takes longer to ask where that is than to find a
+            // block twice.
+            let rest = &words[out.len()..];
+            let mut until = None;
+            if rest.len() > FEW {
+                let sql = format!(
+                    "SELECT first FROM {} WHERE first > ? ORDER BY first LIMIT 1",
+                    t.words
+                );
+                self.conn.query_cached(&sql, &[(*word).into()], &mut |r| {
+                    until = Some(r.get_text(0)?);
+                    Ok(())
+                })?;
+            }
+            // Which of them are there. Both lists are in order.
+            let (from, mut missing) = (out.len(), false);
+            each_word(&bytes, |w, id| {
+                while let Some(next) = words.get(out.len()).filter(|n| **n <= w) {
+                    missing |= *next != w;
+                    out.push(if *next == w { id } else { 0 });
+                }
+            });
+            let here = match &until {
+                Some(u) => rest.partition_point(|w| *w < u.as_str()),
+                None if rest.len() > FEW => rest.len(),
+                None => 1,
+            };
+            let here = here.max(out.len() - from);
+            missing |= from + here > out.len();
+            out.resize(from + here, 0);
+            if !missing || !add {
+                continue;
+            }
+            let mut have: Vec<(String, i64)> = Vec::new();
+            each_word(&bytes, |w, id| have.push((w.to_string(), id)));
+            let mut all: Vec<(&str, i64)> = have.iter().map(|h| (h.0.as_str(), h.1)).collect();
+            for (w, id) in rest.iter().zip(&mut out[from..]).filter(|w| *w.1 == 0) {
+                last += 1;
+                *id = last;
+                all.push((w, last));
+            }
+            all.sort_unstable();
+            let mut blocks = share_words(&all, self.limits.block).into_iter();
+            if let Some((_, bytes)) = blocks.next() {
+                let sql = format!("UPDATE {} SET words = ? WHERE id = ?", t.words);
+                let args = [SqlValue::Blob(bytes), id.into()];
+                self.conn.execute_cached(&sql, &args)?;
+            }
+            let new: Vec<SqlValue> = blocks
+                .flat_map(|(first, b)| [SqlValue::Null, first.into(), SqlValue::Blob(b)])
+                .collect();
+            self.insert_rows(&t.words, 3, &new)?;
+        }
+        if last > before {
+            let sql = format!("UPDATE {} SET len = ? WHERE doc = {LAST}", t.docs);
+            self.conn.execute_cached(&sql, &[last.into()])?;
+        }
+        Ok(out)
+    }
+
+    /// The block for a word: its key and contents. There is always one.
+    fn word_block(&self, t: &Tables, word: &str) -> Result<Option<(i64, Vec<u8>)>> {
+        let mut out = None;
+        let sql = format!(
+            "SELECT id, words FROM {} WHERE first <= ? ORDER BY first DESC LIMIT 1",
+            t.words
+        );
+        self.conn.query_cached(&sql, &[word.into()], &mut |r| {
+            if let SqlValue::Blob(b) = r.get_value(1)? {
+                out = Some((r.get_i64(0)?, b));
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Write blocks in the order of their keys, and empty `packs`, which are in
+    /// the order of `ids`.
+    fn write_blocks(&self, t: &Tables, packs: &mut [Pack], ids: &[i64]) -> Result<()> {
+        let mut order: Vec<usize> = (0..packs.len()).collect();
+        order.sort_unstable_by_key(|i| ids[*i]);
+        let mut rows: Vec<SqlValue> = Vec::new();
+        for i in order {
+            let p = std::mem::take(&mut packs[i]);
+            for (n, (doc, bytes)) in p.parts().enumerate() {
+                let key = (ids[i] << 32 | doc).into();
+                match p.stored.filter(|_| n == 0) {
+                    None => rows.extend([key, SqlValue::Blob(bytes.to_vec())]),
+                    Some(len) if len == bytes.len() => {}
+                    Some(_) => {
+                        let sql = format!("UPDATE {} SET at = ? WHERE id = ?", t.hits);
+                        let args = [SqlValue::Blob(bytes.to_vec()), key];
+                        self.conn.execute_cached(&sql, &args)?;
+                    }
+                }
+            }
+            if rows.len() >= 2 * SIZES[0] {
+                self.insert_rows(&t.hits, 2, &rows)?;
+                rows.clear();
+            }
+        }
+        self.insert_rows(&t.hits, 2, &rows)
     }
 
     /// Take rows that were just written into the indexes of `cols`.
     pub(crate) fn add_rows(&self, rel: &Rel, cols: &[usize], rows: &[Row]) -> Result<()> {
         for c in cols {
             let t = tables(&rel.name, &rel.cols[*c].name);
-            let rows: Vec<(i64, &str)> = rows.iter().map(|r| (r.0, text(&r.1[*c]))).collect();
-            self.add_texts(&t, &rows, &mut HashMap::new(), false)?;
+            self.add_texts(&t, *c, rows)?;
         }
         Ok(())
     }
 
-    /// `known`: words and their numbers. `all`: every word that is there.
-    fn add_texts(
-        &self,
-        t: &Tables,
-        rows: &[(i64, &str)],
-        known: &mut HashMap<String, i64>,
-        all: bool,
-    ) -> Result<()> {
+    fn add_texts(&self, t: &Tables, col: usize, rows: &[Row]) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
-        let max = |of: &str, from: &str| -> Result<i64> {
-            let sql = format!("SELECT {of} FROM {from} ORDER BY {of} DESC LIMIT 1");
-            Ok(self.number(&sql, &[])?.unwrap_or(0))
-        };
-        let first = max("doc", &t.docs)? + 1;
-        let mut found: HashMap<String, Vec<(i64, Vec<u32>)>> = HashMap::new();
+        let sql = format!("SELECT doc FROM {} ORDER BY doc DESC LIMIT 1", t.docs);
+        let first = self.number(&sql, &[])?.unwrap_or(0) + 1;
+        if first + rows.len() as i64 > DOCS {
+            return Err(too_many(t));
+        }
+        // Words with higher numbers have no blocks yet.
+        let sql = format!("SELECT len FROM {} WHERE doc = {LAST}", t.docs);
+        let known = self.number(&sql, &[])?.unwrap_or(0);
+        let mut words = Words::default();
         let mut docs: Vec<SqlValue> = Vec::with_capacity(rows.len() * 3);
-        let (mut texts, mut total) = (0, 0);
-        for (doc, (row, text)) in (first..).zip(rows) {
-            let mut len = 0;
-            for w in splitter(text) {
-                let hits = found.entry(w).or_default();
-                match hits.last_mut() {
-                    Some((d, at)) if *d == doc => at.push(len),
-                    _ => hits.push((doc, vec![len])),
-                }
-                len += 1;
-            }
-            texts += i64::from(len > 0);
-            total += i64::from(len);
+        // The number of words, and where the tokens end.
+        let mut ends: Vec<(u32, usize)> = Vec::with_capacity(rows.len());
+        for (doc, (row, vals)) in (first..).zip(rows) {
+            let len = words.split(text(&vals[col]));
+            ends.push((len, words.tokens.len()));
             docs.extend([doc.into(), (*row).into(), i64::from(len).into()]);
         }
-        if (first + rows.len() as i64) >> 32 != 0 {
-            return Err(Error::new(format!("`{}` has too many rows", t.name)));
-        }
         self.insert_rows(&t.docs, 3, &docs)?;
-        self.count(t, texts, total)?;
+        let texts = ends.iter().filter(|e| e.0 > 0).count() as i64;
+        self.count(t, texts, words.tokens.len() as i64)?;
 
-        let new: Vec<&String> = found.keys().filter(|w| !known.contains_key(*w)).collect();
-        if !all {
-            known.extend(self.numbers(t, &new)?);
+        let mut ids = Vec::new();
+        self.write_words(t, &words.index, &mut ids)?;
+        let mut packs: Vec<Pack> = Vec::new();
+        packs.resize_with(ids.len(), Pack::default);
+        let mut order: Vec<usize> = (0..ids.len()).filter(|i| ids[*i] <= known).collect();
+        order.sort_unstable_by_key(|i| ids[*i]);
+        for i in order {
+            if let Some((key, bytes)) = self.block(t, ids[i] << 32 | DOCS)? {
+                packs[i] = Pack::load(key & DOCS, bytes);
+            }
         }
-        let mut words: Vec<SqlValue> = Vec::new();
-        // In order, which is faster to write.
-        let mut new: Vec<&String> = found.keys().filter(|w| !known.contains_key(*w)).collect();
-        new.sort_unstable();
-        for (id, w) in (max("id", &t.words)? + 1..).zip(new) {
-            words.extend([id.into(), w.as_str().into()]);
-            known.insert(w.clone(), id);
+        let mut from = 0;
+        for ((doc, (row, _)), (len, to)) in (first..).zip(rows).zip(ends) {
+            words.hits(from, to, |w, times, at| {
+                let e = Entry {
+                    doc,
+                    row: *row,
+                    len,
+                    times,
+                    at,
+                };
+                packs[w as usize].push(e, self.limits.block);
+            });
+            from = to;
         }
-        self.insert_rows(&t.words, 2, &words)?;
-
-        let mut hits: Vec<(i64, Vec<u8>)> = Vec::new();
-        for (w, at) in found {
-            let word = known[&w];
-            hits.extend(at.iter().map(|(d, at)| ((word << 32) | d, pack(at))));
-        }
-        hits.sort_unstable_by_key(|h| h.0);
-        let hits: Vec<SqlValue> = hits
-            .into_iter()
-            .flat_map(|(id, at)| [id.into(), SqlValue::Blob(at)])
-            .collect();
-        self.insert_rows(&t.hits, 2, &hits)
+        self.write_blocks(t, &mut packs, &ids)
     }
 
-    fn insert_rows(&self, table: &str, width: usize, values: &[SqlValue]) -> Result<()> {
+    /// The last block of a word that starts at `key` or before it.
+    fn block(&self, t: &Tables, key: i64) -> Result<Option<(i64, Vec<u8>)>> {
+        let mut out = None;
+        let sql = format!(
+            "SELECT id, at FROM {} WHERE id BETWEEN ? AND ? ORDER BY id DESC LIMIT 1",
+            t.hits
+        );
+        let args = [(key & !DOCS).into(), key.into()];
+        self.conn.query_cached(&sql, &args, &mut |r| {
+            if let SqlValue::Blob(at) = r.get_value(1)? {
+                out = Some((r.get_i64(0)?, at));
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    pub(crate) fn insert_rows(&self, table: &str, width: usize, values: &[SqlValue]) -> Result<()> {
         let row = format!("({})", marks("?", width));
-        for part in values.chunks(BATCH * width) {
-            let rows = marks(&row, part.len() / width);
-            self.conn
-                .execute(&format!("INSERT INTO {table} VALUES {rows}"), part)?;
+        let mut rest = values;
+        for n in SIZES {
+            if rest.len() < n * width {
+                continue;
+            }
+            let sql = format!("INSERT INTO {table} VALUES {}", marks(&row, n));
+            while rest.len() >= n * width {
+                let (part, more) = rest.split_at(n * width);
+                self.conn.execute_cached(&sql, part)?;
+                rest = more;
+            }
         }
         Ok(())
     }
@@ -556,34 +1187,16 @@ impl<C: SqlConn> Db<C> {
     fn count(&self, t: &Tables, texts: i64, words: i64) -> Result<()> {
         for (doc, n) in [(TEXTS, texts), (WORDS, words)] {
             let sql = format!("UPDATE {} SET len = len + ? WHERE doc = ?", t.docs);
-            self.conn.execute(&sql, &[n.into(), doc.into()])?;
+            self.conn.execute_cached(&sql, &[n.into(), doc.into()])?;
         }
         Ok(())
-    }
-
-    /// The numbers of those words that have one.
-    fn numbers(&self, t: &Tables, words: &[&String]) -> Result<Vec<(String, i64)>> {
-        let mut out = Vec::new();
-        for part in words.chunks(BATCH) {
-            let args: Vec<SqlValue> = part.iter().map(|w| w.as_str().into()).collect();
-            let sql = format!(
-                "SELECT word, id FROM {} WHERE word IN ({})",
-                t.words,
-                marks("?", args.len())
-            );
-            self.conn.query(&sql, &args, &mut |r| {
-                out.push((r.get_text(0)?, r.get_i64(1)?));
-                Ok(())
-            })?;
-        }
-        Ok(out)
     }
 
     /// Take rows out of the indexes of `cols`, given as they were.
     pub(crate) fn remove_rows(&self, rel: &Rel, cols: &[usize], rows: &[Row]) -> Result<()> {
         for c in cols {
             let t = tables(&rel.name, &rel.cols[*c].name);
-            for part in rows.chunks(BATCH) {
+            for part in rows.chunks(SIZES[0]) {
                 self.remove_texts(&t, *c, part)?;
             }
         }
@@ -593,40 +1206,61 @@ impl<C: SqlConn> Db<C> {
     fn remove_texts(&self, t: &Tables, col: usize, rows: &[Row]) -> Result<()> {
         let mut docs: HashMap<i64, i64> = HashMap::new();
         let args: Vec<SqlValue> = rows.iter().map(|r| r.0.into()).collect();
-        let sql = format!(
-            "SELECT row, doc FROM {} WHERE row IN ({})",
-            t.docs,
-            marks("?", args.len())
-        );
-        self.conn.query(&sql, &args, &mut |r| {
-            docs.insert(r.get_i64(0)?, r.get_i64(1)?);
-            Ok(())
-        })?;
-        let (mut found, mut texts, mut total) = (BTreeSet::new(), 0, 0);
+        for part in lists(&args) {
+            let sql = format!(
+                "SELECT row, doc FROM {} WHERE row IN ({})",
+                t.docs,
+                marks("?", part.len())
+            );
+            self.conn.query_cached(&sql, &part, &mut |r| {
+                docs.insert(r.get_i64(0)?, r.get_i64(1)?);
+                Ok(())
+            })?;
+        }
+        let mut found: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+        let (mut texts, mut total) = (0, 0);
         for (row, vals) in rows {
             let Some(doc) = docs.get(row) else { continue };
             let mut len = 0;
             for w in splitter(text(&vals[col])) {
-                found.insert((w, *doc));
+                found.entry(w).or_default().insert(*doc);
                 len += 1;
             }
             texts += i64::from(len > 0);
             total += len;
         }
-        let words: BTreeSet<&String> = found.iter().map(|f| &f.0).collect();
-        let words: Vec<&String> = words.into_iter().collect();
-        let known: HashMap<String, i64> = self.numbers(t, &words)?.into_iter().collect();
-        let hits = found
-            .iter()
-            .filter_map(|(w, d)| Some((known.get(w)? << 32) | d));
-        let hits: Vec<SqlValue> = hits.map(SqlValue::Integer).collect();
-        let docs: Vec<SqlValue> = docs.into_values().map(SqlValue::Integer).collect();
-        for (table, key, ids) in [(&t.hits, "id", hits), (&t.docs, "doc", docs)] {
-            for ids in ids.chunks(BATCH) {
-                let ids_at = marks("?", ids.len());
-                let sql = format!("DELETE FROM {table} WHERE {key} IN ({ids_at})");
-                self.conn.execute(&sql, ids)?;
+        let words: Vec<&str> = found.keys().map(String::as_str).collect();
+        let ids = self.numbers(t, &words, false)?;
+        let mut found: Vec<(i64, BTreeSet<i64>)> =
+            ids.into_iter().zip(found.into_values()).collect();
+        // In the order in which they are in the table.
+        found.sort_unstable_by_key(|w| w.0);
+        for (id, mut gone) in found {
+            while let Some(first) = gone.pop_first() {
+                let Some((key, bytes)) = self.block(t, id << 32 | first)? else {
+                    continue;
+                };
+                let mut left = Pack::new(key & DOCS);
+                for e in entries(key & DOCS, &bytes) {
+                    if e.doc != first && !gone.remove(&e.doc) {
+                        left.push(e, usize::MAX);
+                    }
+                }
+                if left.bytes.is_empty() {
+                    let sql = format!("DELETE FROM {} WHERE id = ?", t.hits);
+                    self.conn.execute_cached(&sql, &[key.into()])?;
+                } else {
+                    let sql = format!("UPDATE {} SET at = ? WHERE id = ?", t.hits);
+                    let args = [SqlValue::Blob(left.bytes), key.into()];
+                    self.conn.execute_cached(&sql, &args)?;
+                }
             }
+        }
+        let docs: Vec<SqlValue> = docs.into_values().map(SqlValue::Integer).collect();
+        for part in lists(&docs) {
+            let ids = marks("?", part.len());
+            let sql = format!("DELETE FROM {} WHERE doc IN ({ids})", t.docs);
+            self.conn.execute_cached(&sql, &part)?;
         }
         self.count(t, -texts, -total)
     }
@@ -645,91 +1279,181 @@ impl<C: SqlConn> Db<C> {
         if wanted.is_empty() {
             return Ok(());
         }
-        if temp || !self.is_live(rel, col, &t)? {
-            self.build(rel, col, temp)?;
-        }
-        let rows = self.find(&t, wanted)?;
-        if temp {
-            for table in [&t.words, &t.docs, &t.hits] {
-                self.conn
-                    .execute_batch(&format!("DROP TABLE temp.{table}"))?;
+        let rows = if temp {
+            let all: Vec<&Pattern> = wanted.iter().flatten().collect();
+            let (lists, totals) = self.scan(rel, col, &all)?;
+            let mut lists = lists.into_iter();
+            match find(&wanted, |_, _| Ok(lists.next().unwrap_or_default()))? {
+                None => return Ok(()),
+                Some(parts) => score(&parts, totals[0], totals[1]),
             }
-        }
-        let rows: Vec<SqlValue> = rows
-            .into_iter()
-            .flat_map(|(row, score)| [row.into(), SqlValue::Real(score)])
-            .collect();
-        self.insert_rows(&format!("temp.{}", quote(to)), 2, &rows)
-    }
-
-    fn find(&self, t: &Tables, wanted: Vec<Vec<Pattern>>) -> Result<Vec<(i64, f64)>> {
-        let mut parts = Vec::new();
-        for phrase in wanted {
-            let mut found: Option<Texts> = None;
-            for p in phrase {
-                let next = self.having(t, &p)?;
-                found = Some(match found {
-                    None => next,
-                    Some(before) => follow(before, next),
-                });
-                if found.as_ref().is_some_and(Texts::is_empty) {
-                    return Ok(Vec::new());
-                }
+        } else {
+            if !self.is_live(rel, col, &t)? {
+                self.build(rel, col)?;
             }
-            parts.extend(found);
-        }
-        let mut totals = [0.0; 2];
-        for (n, doc) in totals.iter_mut().zip([TEXTS, WORDS]) {
-            let sql = format!("SELECT len FROM {} WHERE doc = ?", t.docs);
-            *n = self.number(&sql, &[doc.into()])?.unwrap_or(0) as f64;
-        }
-        Ok(score(parts, totals[0], totals[1]))
-    }
-
-    /// The texts that have a word like `p`.
-    fn having(&self, t: &Tables, p: &Pattern) -> Result<Texts> {
-        let distance = "edit_distance(w.word, ?1)";
-        let (word, typos, cond) = match p {
-            Pattern::Exact(w) => (w, "0", "w.word = ?1".to_string()),
-            // No word has the last character of all.
-            Pattern::Prefix(w) => (
-                w,
-                "0",
-                "w.word >= ?1 AND w.word < ?1 || char(1114111)".to_string(),
-            ),
-            Pattern::Near(w, n) => (
-                w,
-                distance,
-                format!(
-                    "length(w.word) BETWEEN length(?1) - {n} AND length(?1) + {n} \
-                     AND {distance} <= {n}"
-                ),
-            ),
-        };
-        // The database would start from the largest table.
-        let sql = format!(
-            "SELECT d.doc, d.row, d.len, h.at, {typos} \
-             FROM {} AS w CROSS JOIN {} AS h CROSS JOIN {} AS d \
-             WHERE {cond} AND h.id BETWEEN w.id << 32 AND (w.id << 32) + 4294967295 \
-             AND d.doc = h.id & 4294967295",
-            t.words, t.hits, t.docs
-        );
-        let mut out = Texts::new();
-        self.conn.query(&sql, &[word.as_str().into()], &mut |r| {
-            let SqlValue::Blob(at) = r.get_value(3)? else {
+            let Some(parts) = find(&wanted, |p, places| self.having(&t, p, places))? else {
                 return Ok(());
             };
-            let typos = r.get_i64(4)?;
-            let f = out.entry(r.get_i64(0)?).or_insert(Found {
-                row: r.get_i64(1)?,
-                len: r.get_i64(2)?,
-                at: Vec::new(),
-            });
-            f.at.extend(unpack(&at).into_iter().map(|p| (p, typos)));
-            Ok(())
-        })?;
-        Ok(out)
+            let mut totals = [0.0; 2];
+            for (n, doc) in totals.iter_mut().zip([TEXTS, WORDS]) {
+                let sql = format!("SELECT len FROM {} WHERE doc = ?", t.docs);
+                *n = self.number(&sql, &[doc.into()])?.unwrap_or(0) as f64;
+            }
+            score(&parts, totals[0], totals[1])
+        };
+        let to = format!("temp.{}", quote(to));
+        let mut values: Vec<SqlValue> = Vec::with_capacity(2 * SIZES[0]);
+        for part in rows.chunks(SIZES[0]) {
+            values.clear();
+            let part = part.iter();
+            values.extend(part.flat_map(|(row, score)| [(*row).into(), SqlValue::Real(*score)]));
+            self.insert_rows(&to, 2, &values)?;
+        }
+        Ok(())
     }
+
+    /// The texts that have a word like `p`. `places`: also where.
+    fn having(&self, t: &Tables, p: &Pattern, places: bool) -> Result<Texts> {
+        // The numbers of the words, and the mistakes in them.
+        let mut words: Vec<(i64, u32)> = Vec::new();
+        let mut near = Near::default();
+        let mut look = |bytes: &[u8]| {
+            each_word(bytes, |w, id| {
+                words.extend(p.typos(w, &mut near).map(|n| (id, n)));
+            });
+        };
+        if let Pattern::Exact(w) | Pattern::Prefix(w) = p {
+            if let Some((_, bytes)) = self.word_block(t, w)? {
+                look(&bytes);
+            }
+        }
+        let (cond, args): (_, Vec<SqlValue>) = match p {
+            Pattern::Exact(_) => ("0", vec![]),
+            // The blocks after that one. No word has the last character of all.
+            Pattern::Prefix(w) => (
+                "first > ? AND first < ?",
+                vec![w.as_str().into(), format!("{w}{}", char::MAX).into()],
+            ),
+            Pattern::Near(..) => ("1", vec![]),
+        };
+        if cond != "0" {
+            let sql = format!("SELECT words FROM {} WHERE {cond}", t.words);
+            self.conn.query_cached(&sql, &args, &mut |r| {
+                if let SqlValue::Blob(b) = r.get_value(0)? {
+                    look(&b);
+                }
+                Ok(())
+            })?;
+        }
+        words.sort_unstable();
+        let mut out = Texts::default();
+        let sql = format!("SELECT id, at FROM {} WHERE id BETWEEN ? AND ?", t.hits);
+        // Neighbours at once.
+        for run in words.chunk_by(|a, b| a.0 + 1 == b.0) {
+            let (first, last) = (run[0].0, run[run.len() - 1].0);
+            let args = [(first << 32).into(), (last << 32 | DOCS).into()];
+            self.conn.query_cached(&sql, &args, &mut |r| {
+                let key = r.get_i64(0)?;
+                let SqlValue::Blob(at) = r.get_value(1)? else {
+                    return Ok(());
+                };
+                let typos = run[((key >> 32) - first) as usize].1;
+                for e in entries(key & DOCS, &at) {
+                    out.push(e, typos, places);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(if words.len() > 1 { out.merge() } else { out })
+    }
+
+    /// What `having` finds for each pattern, without an index, and the totals.
+    fn scan(&self, rel: &Rel, col: usize, all: &[&Pattern]) -> Result<(Vec<Texts>, [f64; 2])> {
+        let mut out: Vec<Texts> = Vec::new();
+        out.resize_with(all.len(), Texts::default);
+        // Which patterns a word matches, and with how many mistakes.
+        let mut known: HashMap<String, Vec<(usize, u32)>> = HashMap::new();
+        let (mut near, mut word, mut at) = (Near::default(), String::new(), Vec::new());
+        let (mut doc, mut texts, mut total) = (0, 0.0, 0.0);
+        let mut last = None;
+        while self.next_texts(rel, col, &mut last, &mut |row, text| {
+            doc += 1;
+            let (mut words, mut len) = (splitter(text), 0);
+            let from: Vec<usize> = out.iter().map(|t| t.found.len()).collect();
+            while words.next_into(&mut word) {
+                let like = match known.entry(std::mem::take(&mut word)) {
+                    Place::Occupied(o) => o.into_mut(),
+                    Place::Vacant(v) => {
+                        let one =
+                            |(i, p): (usize, &&Pattern)| Some((i, p.typos(v.key(), &mut near)?));
+                        let like = all.iter().enumerate().filter_map(one).collect();
+                        v.insert(like)
+                    }
+                };
+                for (i, typos) in like {
+                    at.clear();
+                    put(&mut at, len.into());
+                    let e = Entry {
+                        doc,
+                        row,
+                        len: 0,
+                        times: 1,
+                        at: &at,
+                    };
+                    out[*i].push(e, *typos, true);
+                }
+                len += 1;
+            }
+            for (t, from) in out.iter_mut().zip(from) {
+                t.found[from..].iter_mut().for_each(|f| f.len = len);
+            }
+            texts += f64::from(u8::from(len > 0));
+            total += f64::from(len);
+        })? {}
+        let out = out.into_iter().map(Texts::merge).collect();
+        Ok((out, [texts, total]))
+    }
+}
+
+fn too_many(t: &Tables) -> Error {
+    Error::new(format!("`{}` has too many rows", t.name))
+}
+
+/// The texts for each phrase, or `None` if one of them is nowhere. `get` finds
+/// those for one word, with the places if asked.
+fn find(
+    wanted: &[Vec<Pattern>],
+    mut get: impl FnMut(&Pattern, bool) -> Result<Texts>,
+) -> Result<Option<Vec<Texts>>> {
+    let mut parts = Vec::new();
+    for phrase in wanted {
+        let mut found: Option<Texts> = None;
+        for p in phrase {
+            let next = get(p, phrase.len() > 1)?;
+            let now = match found {
+                None => next,
+                Some(before) => follow(&before, &next),
+            };
+            if now.found.is_empty() {
+                return Ok(None);
+            }
+            found = Some(now);
+        }
+        parts.extend(found);
+    }
+    Ok(Some(parts))
+}
+
+/// Values for `IN`, in lists of one of the `SIZES`. The last one is made longer
+/// by repeating a value.
+fn lists(values: &[SqlValue]) -> impl Iterator<Item = Vec<SqlValue>> + '_ {
+    values.chunks(SIZES[0]).map(|part| {
+        let mut part = part.to_vec();
+        let size = SIZES.iter().rev().find(|n| **n >= part.len());
+        let last = part[part.len() - 1].clone();
+        part.resize(size.copied().unwrap_or(SIZES[0]), last);
+        part
+    })
 }
 
 #[cfg(test)]
@@ -764,10 +1488,101 @@ mod tests {
         }
     }
 
+    /// What comes out of blocks of any size is what went in.
     #[test]
-    fn positions() {
-        for at in [vec![], vec![0], vec![0, 1, 127, 255, 20_000, 3_000_000]] {
-            assert_eq!(unpack(&pack(&at)), at);
+    fn blocks() {
+        let mut at = Vec::new();
+        put(&mut at, 3);
+        put(&mut at, 300);
+        let rows = [
+            (1, 1),
+            (2, 2),
+            (3, -9),
+            (200, 188),
+            (201, i64::MAX),
+            (90_000, i64::MIN),
+        ];
+        let all: Vec<Entry<'_>> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (doc, row))| Entry {
+                doc: *doc,
+                row: *row,
+                len: 1 << i,
+                times: 1 + (i as u32 & 1),
+                at: if i & 1 == 0 { &at[..1] } else { &at },
+            })
+            .collect();
+        for most in [1, 12, 20, 1000] {
+            // All at once, or going on with the last block each time.
+            for again in [false, true] {
+                let mut done: BTreeMap<i64, Vec<u8>> = BTreeMap::new();
+                let mut p = Pack::default();
+                for e in &all {
+                    p.push(*e, most);
+                    done.extend(p.parts().map(|(k, b)| (k, b.to_vec())));
+                    if again {
+                        let (k, b) = done.last_key_value().unwrap();
+                        p = Pack::load(*k, b.clone());
+                    }
+                }
+                let got: Vec<_> = done.iter().flat_map(|(k, b)| entries(*k, b)).collect();
+                assert_eq!(got, all);
+                assert_eq!(done.len() == 1, most == 1000);
+            }
+        }
+        // Broken data gives no panic.
+        for n in 0..=255u8 {
+            let _ = entries(
+                5,
+                &[n, 255, n, 255, 255, 255, 255, 255, 255, 255, 255, 255, 3, n],
+            )
+            .count();
+        }
+    }
+
+    #[test]
+    fn blocks_of_words() {
+        let words = ["", "a", "ab", "abc", "b", "é", "ê", "êa"];
+        let ids = [7, 1, 2, 3, i64::MAX, 4, 5, 6];
+        let all: Vec<(&str, i64)> = words.into_iter().zip(ids).collect();
+        for most in [1, 9, 1000] {
+            let blocks = pack_words(&all, most);
+            let mut got = Vec::new();
+            for (i, (first, b)) in blocks.iter().enumerate() {
+                let from = got.len();
+                each_word(b, |w, id| got.push((w.to_string(), id)));
+                assert!(got[from..].iter().all(|w| w.0 >= *first));
+                assert!(i == 0 || got[..from].iter().all(|w| w.0 < *first));
+            }
+            let got: Vec<_> = got.iter().map(|w| (w.0.as_str(), w.1)).collect();
+            assert_eq!(got, all);
+            assert_eq!(blocks.len() == 1, most == 1000);
+        }
+        assert_eq!(pack_words(&[], 9), [(String::new(), vec![])]);
+        for n in 0..=255u8 {
+            each_word(&[n, n, 97, n, 200, n], |_, _| ());
+        }
+    }
+
+    #[test]
+    fn mistakes() {
+        let mut near = Near::default();
+        for (a, b, n) in [
+            ("", "", 0),
+            ("", "ab", 2),
+            ("fire", "fire", 0),
+            ("fire", "frie", 1),
+            ("ca", "abc", 3),
+            ("volcano", "vulcaon", 2),
+            ("éa", "ea", 1),
+            ("abcd", "wxyz", 4),
+        ] {
+            for most in 0..5 {
+                let want = (n <= most).then_some(n);
+                assert_eq!(near.distance(a, b, most), want, "{a} {b} {most}");
+                assert_eq!(near.distance(b, a, most), want, "{b} {a} {most}");
+            }
         }
     }
 

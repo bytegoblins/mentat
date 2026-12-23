@@ -13,6 +13,7 @@ plain evaluator in memory (`reference.rs`), which must agree on every answer.
 |---|---|
 | `programs_match_the_reference` | rules and queries over fixed facts: recursion, `merge`, sums, paths, `not`, arithmetic, functions of texts, nulls and all types, with and without starting from the caller's values |
 | `histories_match_the_reference` | a series of steps on one database: changes, `frozen`, `.store`, new and dropped rules, failing programs, reopening the file, and transactions of several steps. After each step all relations are compared, and at the end every earlier state with `as of` |
+| `results_follow_the_reference` | the same, but with several results stored at the start and mostly new facts after that |
 | `searches_match_the_reference` | `match` with prefixes, phrases, typing mistakes and scores, after changes, undone ones, reopening, and with `as of` |
 | `programs_parse_as_written` | any statement, however spaced, parses as what was written, and so does the text kept for the catalog |
 | `no_text_breaks_the_engine` | pieces of programs in any order never cause a panic or a raw database error, and an error leaves nothing behind |

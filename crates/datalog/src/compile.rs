@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use crate::ast::{Agg, Merge, Op, Value};
 use crate::check::{subst, subst_body, Col, IrAtom, IrRule, Schema, L, T};
-use crate::demand::{demand, ours};
+use crate::demand::{demand, ours, Instead};
 use crate::search::Search;
 
 #[derive(Default)]
@@ -71,6 +71,13 @@ pub(crate) struct Loop {
 pub(crate) enum Step {
     Fill(Sql),
     Loop(Loop),
+    /// If `starts` has more than half of the values in a column, take the
+    /// plan's `other` instead.
+    Count {
+        starts: String,
+        /// The column, and the table it is in.
+        of: (String, String),
+    },
     /// Put the rowids of texts with some words in `table`, and their scores.
     Search {
         what: Search,
@@ -87,8 +94,26 @@ pub(crate) struct Plan {
     pub setup: Vec<String>,
     pub steps: Vec<Step>,
     pub query: Sql,
+    /// Whether the database may keep the statements.
+    pub keep: bool,
     /// The temporary tables, to drop at the end.
     pub tables: Vec<String>,
+    /// Computes recursive relations as a whole, for when that takes less time
+    /// than to start from each of the caller's values.
+    pub other: Option<Box<Plan>>,
+    pub schema: Arc<Schema>,
+    /// Relations with a temporary table in front of them.
+    pub shadows: Vec<String>,
+}
+
+impl Plan {
+    /// Change this one and the `other`.
+    pub fn each(&mut self, f: &dyn Fn(&mut Plan)) {
+        f(self);
+        if let Some(p) = &mut self.other {
+            f(p);
+        }
+    }
 }
 
 /// A rule read from one recursive atom's new rows.
@@ -102,11 +127,15 @@ struct Delta<'a> {
 }
 
 struct Compiler {
+    /// A relation that a stored result's table has, and that table.
+    stored: Option<(String, String)>,
     /// Our own copy, because `demand` adds relations to it.
     schema: Arc<Schema>,
     /// What `demand` made of each call, if anything.
-    demands: HashMap<String, Option<String>>,
+    demands: HashMap<String, Option<Instead>>,
     push: bool,
+    /// Start recursion from the caller's values.
+    start: bool,
     setup: Vec<String>,
     needs: BTreeSet<(String, Vec<usize>)>,
     indexes: BTreeSet<(String, Vec<usize>)>,
@@ -122,20 +151,15 @@ struct Compiler {
 
 /// `row`: also give the rowid of the first atom's row, before the head.
 pub(crate) fn compile(schema: &Arc<Schema>, query: &IrRule, push: bool, row: bool) -> Plan {
-    let mut c = Compiler {
-        schema: Arc::clone(schema),
-        demands: HashMap::new(),
-        push,
-        setup: Vec::new(),
-        needs: BTreeSet::new(),
-        indexes: BTreeSet::new(),
-        steps: Vec::new(),
-        tables: Vec::new(),
-        known_tables: HashMap::new(),
-        ctes: Vec::new(),
-        known: HashMap::new(),
-        sql: Sql::default(),
-    };
+    let mut plan = plan(schema, query, push, row, true);
+    if plan.steps.iter().any(|s| matches!(s, Step::Count { .. })) {
+        plan.other = Some(Box::new(self::plan(schema, query, push, row, false)));
+    }
+    plan
+}
+
+fn plan(schema: &Arc<Schema>, query: &IrRule, push: bool, row: bool, start: bool) -> Plan {
+    let mut c = Compiler::new(schema, push, start);
     let query = c.statement(|c| {
         let mut text = c.select(query, row);
         if query.head.is_empty() && !row {
@@ -157,9 +181,73 @@ pub(crate) fn compile(schema: &Arc<Schema>, query: &IrRule, push: bool, row: boo
         setup: c.setup,
         steps: c.steps,
         query,
+        keep: true,
         tables: c.tables,
+        other: None,
+        schema: Arc::clone(schema),
+        shadows: Vec::new(),
     }
 }
+
+/// Statements that go on with a stored result.
+pub(crate) struct GoOn {
+    pub needs: BTreeSet<(String, Vec<usize>)>,
+    pub steps: Vec<Step>,
+}
+
+/// Add rows to `table`, which has all those of `rel` so far: first what `once`
+/// gives, then what `again` gives from new rows until there are none.
+pub(crate) fn go_on(
+    schema: &Arc<Schema>,
+    rel: &str,
+    table: &str,
+    once: &[IrRule],
+    again: &[IrRule],
+) -> GoOn {
+    let mut c = Compiler::new(schema, false, false);
+    c.stored = Some((rel.to_string(), table.to_string()));
+    for r in once {
+        let sql = c.insert(rel, table, r, None);
+        c.steps.push(Step::Fill(sql));
+    }
+    let tables = BTreeMap::from([(rel.to_string(), table.to_string())]);
+    let (mut each, mut grows) = (Vec::new(), false);
+    for r in again {
+        c.repeat(rel, table, r, &tables, &mut each);
+        grows |= calculates(r);
+    }
+    if !each.is_empty() {
+        c.steps.push(Step::Loop(Loop {
+            tables: vec![(table.to_string(), rel.to_string())],
+            merge: schema.merge(rel).is_some(),
+            grows,
+            each,
+        }));
+    }
+    GoOn {
+        needs: c.needs,
+        steps: c.steps,
+    }
+}
+
+fn calculates(rule: &IrRule) -> bool {
+    let calc = |t: &T| matches!(t, T::Calc(..) | T::Fits(_));
+    rule.head.iter().any(calc)
+}
+
+/// The full name of a table that a recursion fills.
+pub(crate) fn place(table: &str) -> String {
+    let temp = !table.starts_with(STORE);
+    format!("{}{}", if temp { "temp." } else { "" }, quote(table))
+}
+
+/// To put after each table that is looked up by rowid. For one that seems to
+/// have a row or two, Turso (0.9.0-pre.9) may otherwise make an index of another
+/// column and look for the rowid in that, which gives wrong rows.
+pub(crate) const BY_ROWID: &str = "NOT INDEXED";
+
+/// How the tables of stored results begin.
+pub(crate) const STORE: &str = "_dl_store_";
 
 pub(crate) fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -298,6 +386,25 @@ impl Parts {
 }
 
 impl Compiler {
+    fn new(schema: &Arc<Schema>, push: bool, start: bool) -> Compiler {
+        Compiler {
+            stored: None,
+            schema: Arc::clone(schema),
+            demands: HashMap::new(),
+            push,
+            start,
+            setup: Vec::new(),
+            needs: BTreeSet::new(),
+            indexes: BTreeSet::new(),
+            steps: Vec::new(),
+            tables: Vec::new(),
+            known_tables: HashMap::new(),
+            ctes: Vec::new(),
+            known: HashMap::new(),
+            sql: Sql::default(),
+        }
+    }
+
     /// Write one statement. Others may have to be written on the way.
     fn statement(&mut self, f: impl FnOnce(&mut Self) -> String) -> Sql {
         let ctes = std::mem::take(&mut self.ctes);
@@ -393,10 +500,13 @@ impl Compiler {
             }
             return format!("(SELECT DISTINCT {cols} FROM {table})");
         }
+        if let Some((_, t)) = self.stored.as_ref().filter(|s| s.0 == a.rel) {
+            return quote(t);
+        }
         if let Some(t) = delta.and_then(|d| d.tables.get(&a.rel)) {
             return format!("temp.{}", quote(t));
         }
-        if let Some(rel) = self.demand(a, rule) {
+        if let Some(Instead { rel, .. }) = self.demand(a, rule) {
             let args = a.args.clone();
             return self.source(&IrAtom { rel, args }, rule, delta);
         }
@@ -431,9 +541,10 @@ impl Compiler {
         name
     }
 
-    /// `fill`: join in the order written, as for a recursion's first rows.
-    fn parts(&mut self, rule: &IrRule, delta: Option<&Delta>, fill: bool) -> Parts {
-        // Start from new rows, or from the values that `demand` found.
+    fn parts(&mut self, rule: &IrRule, delta: Option<&Delta>) -> Parts {
+        // Start from new rows, or from the values that `demand` found. The
+        // database knows nothing about those, and finds good orders without
+        // them.
         let search = |l: &L| matches!(l, L::Is(a) if Search::of(&a.rel).is_some());
         let search = rule.body.iter().position(search);
         let first = match (delta, rule.body.first()) {
@@ -452,7 +563,6 @@ impl Compiler {
             // `source` may give a subquery, which has no index.
             indexes.clear();
         }
-        let ordered = first.is_some() || fill;
         let mut vars: HashMap<String, String> = HashMap::new();
         let (mut from, mut cond) = (Vec::new(), Vec::new());
         let mut start = String::new();
@@ -465,7 +575,28 @@ impl Compiler {
                 start = alias.clone();
             }
             let source = self.source(a, rule, delta);
-            let index = self.indexed(a, l, &source, &indexes);
+            let mut index = self.indexed(a, l, &source, &indexes);
+            let width = self.schema.stored(&a.rel).map(|r| r.cols.len());
+            let window = delta.is_some_and(|d| d.atoms.contains(&l) && !d.merge);
+            let by_rowid = window || width.is_some_and(|w| a.args.len() > w);
+            // In a subquery, `rowid` is a column.
+            let known = |t: &Option<T>| match t {
+                Some(T::Var(v)) => vars.contains_key(v),
+                t => t.is_some(),
+            };
+            if window && l != delta.map_or(l, |d| d.at) && a.args.first().is_some_and(known) {
+                // Every other atom of a recursion has a window too, but is
+                // better looked up by its key, which starts with this column.
+                if index.is_empty() {
+                    let table = source.trim_start_matches("temp.").trim_matches('"');
+                    index = format!(
+                        " INDEXED BY {}",
+                        quote(&format!("sqlite_autoindex_{table}_1"))
+                    );
+                }
+            } else if by_rowid && index.is_empty() && !source.starts_with('(') {
+                index = format!(" {BY_ROWID}");
+            }
             from.push(format!("{source} AS {alias}{index}"));
             if let Some(d) = delta.filter(|d| d.atoms.contains(&l)) {
                 cond.extend(self.window(d, l, &a.rel, &alias));
@@ -550,7 +681,7 @@ impl Compiler {
             from,
             cond,
             group,
-            ordered,
+            ordered: first.is_some(),
         }
     }
 
@@ -571,6 +702,12 @@ impl Compiler {
                 self.needs.insert((a.rel.clone(), cols.clone()));
                 let cols: Vec<&str> = cols.iter().map(|i| r.cols[*i].name.as_str()).collect();
                 index_name(&r.name, &cols)
+            }
+            None if self.stored.as_ref().is_some_and(|s| s.0 == a.rel) => {
+                self.needs.insert((a.rel.clone(), cols.clone()));
+                let cols: Vec<String> = cols.iter().map(|i| format!("c{i}")).collect();
+                let cols: Vec<&str> = cols.iter().map(String::as_str).collect();
+                index_name(&a.rel, &cols)
             }
             None => {
                 // Only a table can have an index.
@@ -609,7 +746,7 @@ impl Compiler {
     }
 
     fn select(&mut self, rule: &IrRule, row: bool) -> String {
-        let mut p = self.parts(rule, None, false);
+        let mut p = self.parts(rule, None);
         if row {
             p.head.insert(0, format!("{}.rowid", p.first));
         }
@@ -631,15 +768,15 @@ impl Compiler {
     fn insert(&mut self, rel: &str, table: &str, rule: &IrRule, delta: Option<&Delta>) -> Sql {
         let merge = self.schema.merge(rel);
         self.statement(|c| {
-            let p = c.parts(rule, delta, true);
+            let p = c.parts(rule, delta);
             let mut cols: Vec<String> = (0..p.head.len()).map(|i| format!("c{i}")).collect();
             let rest = p.rest();
             let mut head = p.head;
-            let table = quote(table);
+            let (into, table) = (place(table), quote(table));
             let Some((m, how)) = merge else {
                 let cols = cols.join(", ");
                 return format!(
-                    "INSERT INTO temp.{table} ({cols})\n{}SELECT {}{rest} \
+                    "INSERT INTO {into} ({cols})\n{}SELECT {}{rest} \
                      ON CONFLICT ({cols}) DO NOTHING",
                     c.with(),
                     head.join(", ")
@@ -661,12 +798,12 @@ impl Compiler {
             };
             head[m] = format!("{}({})", how.name(), head[m]);
             head.push(match delta {
-                Some(_) => c.mark("$next".into()),
-                None => "0".into(),
+                None if c.stored.is_none() => "0".into(),
+                _ => c.mark("$next".into()),
             });
             cols.push("r".into());
             format!(
-                "INSERT INTO temp.{table} ({})\n{}SELECT {}{rest} GROUP BY {group} \
+                "INSERT INTO {into} ({})\n{}SELECT {}{rest} GROUP BY {group} \
                  ON CONFLICT ({key}) DO UPDATE SET c{m} = excluded.c{m}, r = excluded.r \
                  WHERE excluded.c{m} {better} {table}.c{m}",
                 cols.join(", "),
@@ -724,8 +861,12 @@ impl Compiler {
 
     /// The relation to read instead of a recursive one, if what `caller` knows
     /// can start the recursion.
-    fn demand(&mut self, call: &IrAtom, caller: &IrRule) -> Option<String> {
-        if !self.push || ours(&call.rel) || !self.schema.groups.contains_key(&call.rel) {
+    fn demand(&mut self, call: &IrAtom, caller: &IrRule) -> Option<Instead> {
+        if !self.push
+            || !self.start
+            || ours(&call.rel)
+            || !self.schema.groups.contains_key(&call.rel)
+        {
             return None;
         }
         let merge = self.schema.merge(&call.rel).map(|m| m.0);
@@ -843,21 +984,21 @@ impl Compiler {
                     }
                     continue;
                 }
-                grows |= r.head.iter().any(|t| matches!(t, T::Calc(..) | T::Fits(_)));
-                for at in &atoms {
-                    let L::Is(a) = &r.body[*at] else { continue };
-                    let from = tables.keys().position(|t| *t == a.rel).unwrap_or(0);
-                    let delta = Delta {
-                        tables: &tables,
-                        atoms: &atoms,
-                        at: *at,
-                        merge: schema.merge(rel).is_some(),
-                    };
-                    each.push((from, self.insert(rel, table, r, Some(&delta))));
-                }
+                grows |= calculates(r);
+                self.repeat(rel, table, r, &tables, &mut each);
             }
         }
         self.steps.extend(fill);
+        let starts = self.demands.values().flatten();
+        let starts = starts.filter_map(|d| d.starts.as_ref());
+        for (from, (rel, col)) in starts {
+            if let (Some(t), Some(r)) = (tables.get(from), schema.stored(rel)) {
+                self.steps.push(Step::Count {
+                    starts: t.clone(),
+                    of: (r.cols[*col].exact(), quote(&r.table)),
+                });
+            }
+        }
         let name = tables[&call.rel].clone();
         if !each.is_empty() {
             self.steps.push(Step::Loop(Loop {
@@ -868,6 +1009,32 @@ impl Compiler {
             }));
         }
         name
+    }
+
+    /// The statements for a recursive rule, one for each recursive atom.
+    fn repeat(
+        &mut self,
+        rel: &str,
+        table: &str,
+        rule: &IrRule,
+        tables: &BTreeMap<String, String>,
+        each: &mut Vec<(usize, Sql)>,
+    ) {
+        let own = |l: &L| matches!(l, L::Is(a) if tables.contains_key(&a.rel));
+        let atoms: Vec<usize> = (0..rule.body.len())
+            .filter(|i| own(&rule.body[*i]))
+            .collect();
+        for at in &atoms {
+            let L::Is(a) = &rule.body[*at] else { continue };
+            let from = tables.keys().position(|t| *t == a.rel).unwrap_or(0);
+            let delta = Delta {
+                tables,
+                atoms: &atoms,
+                at: *at,
+                merge: self.schema.merge(rel).is_some(),
+            };
+            each.push((from, self.insert(rel, table, rule, Some(&delta))));
+        }
     }
 
     fn width(&self, rel: &str) -> usize {

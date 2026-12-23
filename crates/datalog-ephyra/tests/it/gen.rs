@@ -853,10 +853,8 @@ pub fn trace(g: &mut Source) -> Case {
     let n = g.int(0usize..=3);
     defs(g, &mut c, n);
     if g.bool_with(0.4) {
-        // Results can be stored only if everything they read is frozen, which
-        // chance alone rarely does.
         for r in 0..BASE.len() {
-            if g.bool_with(0.97) {
+            if g.bool_with(0.1) {
                 c.steps.push(Step::Run {
                     decl: Some(Decl::Frozen(r, true)),
                     changes: Vec::new(),
@@ -890,6 +888,56 @@ pub fn trace(g: &mut Source) -> Case {
             sensible(g, &mut c, one, |c, s| c.steps.push(s));
         }
         sensible(g, &mut c, step, |c, s| c.steps.push(s));
+    }
+    c
+}
+
+/// A few new facts, sometimes in a transaction that is undone.
+fn additions(g: &mut Source, c: &Case) -> Step {
+    let some = |g: &mut Source| {
+        let fact = |g: &mut Source| {
+            let (r, row) = fact(g, c.big);
+            Change::Fact(r, row)
+        };
+        Step::Run {
+            decl: None,
+            changes: (0..g.int(1usize..=3)).map(|_| fact(g)).collect(),
+            queries: (0..g.index(2)).map(|_| query(g, c, true)).collect(),
+            fail: g.bool_with(0.1),
+        }
+    };
+    if g.bool_with(0.7) {
+        return some(g);
+    }
+    let end = *g.pick(&[End::Commit, End::Commit, End::Rollback, End::WhatIf]);
+    Step::Tx((0..g.int(1usize..=3)).map(|_| some(g)).collect(), end)
+}
+
+/// Stored results, and mostly new facts after that.
+pub fn stored(g: &mut Source) -> Case {
+    let n = g.int(4usize..=20);
+    let mut c = start(g, n);
+    let n = g.int(1usize..=4);
+    defs(g, &mut c, n);
+    let store = |d: Decl| Step::Run {
+        decl: Some(d),
+        changes: Vec::new(),
+        queries: Vec::new(),
+        fail: false,
+    };
+    for d in 0..c.defs.len() {
+        if g.bool_with(0.7) {
+            let one = |_: &mut Source, _: &Case| store(Decl::Store(Rel::Def(d), None));
+            sensible(g, &mut c, one, |c, s| c.steps.push(s));
+        }
+    }
+    for _ in 0..g.index(3) {
+        let one = |g: &mut Source, c: &Case| store(self::store(g, c));
+        sensible(g, &mut c, one, |c, s| c.steps.push(s));
+    }
+    for _ in 0..g.int(1usize..=8) {
+        let one = if g.bool_with(0.8) { additions } else { step };
+        sensible(g, &mut c, one, |c, s| c.steps.push(s));
     }
     c
 }

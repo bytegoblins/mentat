@@ -22,7 +22,7 @@
 //! `docs/turso-backend.md` for where a non-blocking driver will replace it.
 
 use std::num::NonZero;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use sql_traits::conn::{Dialect, QueryRunStats, SqlConn, SqlError, SqlRow, SqlValue};
 use turso_core::dialect::ScalarFuncContext;
@@ -80,12 +80,57 @@ impl ScalarCall for EditDistance {
     }
 }
 
+/// Prepared statements to use again, the last used at the end.
+#[derive(Default)]
+struct Kept(Vec<(String, Statement)>);
+
+impl Kept {
+    const MOST: usize = 64;
+    /// Bytes of SQL, for one statement and for all. What a statement compiles
+    /// to is much larger, but grows with its text.
+    const TEXT: usize = 16 << 10;
+    const TEXTS: usize = 64 << 10;
+
+    fn take(&mut self, sql: &str) -> Option<Statement> {
+        let i = self.0.iter().rposition(|k| k.0 == sql)?;
+        Some(self.0.remove(i).1)
+    }
+
+    fn put(&mut self, sql: &str, stmt: Statement) {
+        if sql.len() > Self::TEXT {
+            return;
+        }
+        self.0.push((sql.to_string(), stmt));
+        let mut size: usize = self.0.iter().map(|k| k.0.len()).sum();
+        while self.0.len() > Self::MOST || size > Self::TEXTS {
+            size -= self.0.remove(0).0.len();
+        }
+    }
+}
+
+/// Whether kept statements are still right after `sql`. Turso compares the
+/// schema's number with that of the statement each time, for temporary tables
+/// too. But a rollback sets the number back, and later changes may then reach it
+/// again, so kept statements have to go. New statistics give other plans.
+fn harmless(sql: &str) -> bool {
+    let known = [
+        "BEGIN",
+        "COMMIT",
+        "SAVEPOINT",
+        "RELEASE",
+        "CREATE TEMP TABLE",
+        "DROP TABLE temp.",
+    ];
+    known.iter().any(|k| sql.starts_with(k)) && !sql.contains("ROLLBACK")
+}
+
 /// One Turso database and one connection to it.
 pub struct TursoConn {
     io: Arc<dyn IO>,
     // Kept alive for the connection's sake; also the handle for new connections.
     db: Arc<Database>,
     conn: Arc<Connection>,
+    kept: Mutex<Kept>,
 }
 
 /// In-memory IO. In the browser, its clock comes from JavaScript.
@@ -133,7 +178,12 @@ impl TursoConn {
         let conn = db
             .connect(ConnectOpts::new(SessionRole::Superuser))
             .map_err(err)?;
-        Ok(TursoConn { io, db, conn })
+        Ok(TursoConn {
+            io,
+            db,
+            conn,
+            kept: Mutex::default(),
+        })
     }
 
     /// A second connection to the same database.
@@ -146,6 +196,7 @@ impl TursoConn {
             io: self.io.clone(),
             db: self.db.clone(),
             conn,
+            kept: Mutex::default(),
         })
     }
 
@@ -155,6 +206,27 @@ impl TursoConn {
 
     fn prepare(&self, sql: &str) -> Result<Statement, SqlError> {
         self.conn.prepare(sql).map_err(err)
+    }
+
+    /// Run a statement that is kept, or will be. It isn't in the list while it
+    /// runs, since a callback may run the same one, and an error drops it.
+    fn cached<R>(
+        &self,
+        sql: &str,
+        run: impl FnOnce(&mut Statement) -> Result<R, SqlError>,
+    ) -> Result<R, SqlError> {
+        let kept = || self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = kept().take(sql);
+        let mut stmt = match old {
+            Some(s) => s,
+            None => self.prepare(sql)?,
+        };
+        let out = run(&mut stmt)?;
+        stmt.reset().map_err(err)?;
+        // They may hold large texts.
+        stmt.clear_bindings();
+        kept().put(sql, stmt);
+        Ok(out)
     }
 
     /// Drive `stmt` to completion, calling `f` on every row.
@@ -197,6 +269,16 @@ impl TursoConn {
         self.drive(&mut stmt, f)
     }
 
+    fn bind_named(stmt: &mut Statement, params: &[(&str, SqlValue)]) -> Result<(), SqlError> {
+        for (name, v) in params {
+            let idx = stmt.parameter_index(name).ok_or_else(|| {
+                SqlError::new(format!("no parameter named {name} in: {}", stmt.get_sql()))
+            })?;
+            stmt.bind_at(idx, to_turso(v)?).map_err(err)?;
+        }
+        Ok(())
+    }
+
     fn bind_positional(stmt: &mut Statement, params: &[SqlValue]) -> Result<(), SqlError> {
         for (i, v) in params.iter().enumerate() {
             let idx = NonZero::<usize>::MIN.saturating_add(i);
@@ -214,7 +296,18 @@ impl SqlConn for TursoConn {
     }
 
     fn execute_batch(&self, sql: &str) -> Result<(), SqlError> {
-        self.conn.prepare_execute_batch(sql).map_err(err)
+        let forget = || {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.0.clear();
+        };
+        if !harmless(sql) {
+            forget();
+        }
+        let out = self.conn.prepare_execute_batch(sql).map_err(err);
+        if out.is_err() {
+            forget();
+        }
+        out
     }
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<usize, SqlError> {
@@ -242,12 +335,7 @@ impl SqlConn for TursoConn {
         f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
     ) -> Result<(), SqlError> {
         let mut stmt = self.prepare(sql)?;
-        for (name, v) in params {
-            let idx = stmt
-                .parameter_index(name)
-                .ok_or_else(|| SqlError::new(format!("no parameter named {name} in: {sql}")))?;
-            stmt.bind_at(idx, to_turso(v)?).map_err(err)?;
-        }
+        Self::bind_named(&mut stmt, params)?;
         self.drive(&mut stmt, f)
     }
 
@@ -258,12 +346,7 @@ impl SqlConn for TursoConn {
     ) -> Result<Option<QueryRunStats>, SqlError> {
         // `prepare` makes a new statement, so its metrics count this run only.
         let mut stmt = self.prepare(sql)?;
-        for (name, v) in params {
-            let idx = stmt
-                .parameter_index(name)
-                .ok_or_else(|| SqlError::new(format!("no parameter named {name} in: {sql}")))?;
-            stmt.bind_at(idx, to_turso(v)?).map_err(err)?;
-        }
+        Self::bind_named(&mut stmt, params)?;
         let mut n = 0u64;
         self.drive(&mut stmt, &mut |_| {
             n += 1;
@@ -281,6 +364,38 @@ impl SqlConn for TursoConn {
             ("sort", m.sort_operations),
         ];
         Ok(Some(QueryRunStats { rows: n, counters }))
+    }
+
+    fn query_cached(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
+    ) -> Result<(), SqlError> {
+        self.cached(sql, |stmt| {
+            Self::bind_positional(stmt, params)?;
+            self.drive(stmt, f)
+        })
+    }
+
+    fn execute_cached(&self, sql: &str, params: &[SqlValue]) -> Result<usize, SqlError> {
+        self.cached(sql, |stmt| {
+            Self::bind_positional(stmt, params)?;
+            self.drive(stmt, &mut |_| Ok(()))?;
+            Ok(stmt.n_change() as usize)
+        })
+    }
+
+    fn query_named_cached(
+        &self,
+        sql: &str,
+        params: &[(&str, SqlValue)],
+        f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
+    ) -> Result<(), SqlError> {
+        self.cached(sql, |stmt| {
+            Self::bind_named(stmt, params)?;
+            self.drive(stmt, f)
+        })
     }
 
     fn max_variables(&self) -> usize {

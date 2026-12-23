@@ -25,14 +25,15 @@ use sql_traits::conn::{SqlConn, SqlError, SqlRow, SqlValue};
 use crate::adopt;
 use crate::ast::{Atom, Relation, Rule, Statement, Term, Value};
 use crate::check::{self, Base, Rel, Schema, T};
-use crate::compile::{compile, index_name, quote, Loop, Plan, Sql, Step};
+use crate::compile::{compile, index_name, place, quote, Loop, Plan, Sql, Step, BY_ROWID};
 use crate::error::{Error, Result};
+use crate::follow::Readers;
 use crate::parse::parse;
 use crate::path::{any_path, expand};
 use crate::prepare::Ready;
 use crate::search;
 use crate::store::{self, Known, Store};
-use crate::watch::{Event, Watcher};
+use crate::watch::{Event, NewRows, Watcher};
 
 /// Declarations and rules are stored as source text, and parsed again on open.
 const CATALOG: &str = "CREATE TABLE IF NOT EXISTS _dl_source (
@@ -42,6 +43,9 @@ const CATALOG: &str = "CREATE TABLE IF NOT EXISTS _dl_source (
 
 /// Rounds after which a recursive rule that calculates is stopped.
 const MAX_ROUNDS: usize = 10_000;
+
+/// So few values to start a recursion from are never too many.
+const FEW: i64 = 32;
 
 /// Rows per `INSERT`.
 const BATCH: usize = 128;
@@ -62,6 +66,7 @@ pub(crate) struct State {
     decls: Vec<Relation>,
     rules: Vec<Rule>,
     pub(crate) stores: Vec<Store>,
+    pub(crate) readers: Readers,
     pub(crate) schema: Arc<Schema>,
 }
 
@@ -87,7 +92,10 @@ impl State {
         static LAST: AtomicU64 = AtomicU64::new(0);
         self.id = LAST.fetch_add(1, Ordering::Relaxed) + 1;
         self.schema = Arc::new(Schema::new(rels, &self.rules, paths)?);
-        store::check(&self.schema, &self.stores)
+        store::check(&self.schema, &self.stores)?;
+        let names: Vec<String> = self.stores.iter().map(Store::rel).collect();
+        self.readers = Readers::new(&self.schema, &names);
+        Ok(())
     }
 
     /// The schema with the rules for `paths` that a query needs.
@@ -126,6 +134,8 @@ pub struct Db<C> {
     pub(crate) state: Arc<State>,
     pub(crate) push: bool,
     max_rounds: usize,
+    pub(crate) limits: search::Limits,
+    few: i64,
     /// How many transactions are open, one inside the other.
     pub(crate) depth: Cell<usize>,
     /// The database gave up the open transaction.
@@ -173,6 +183,8 @@ impl<C: SqlConn> Db<C> {
             state: Arc::new(state),
             push: true,
             max_rounds: MAX_ROUNDS,
+            limits: search::LIMITS,
+            few: FEW,
             depth: Cell::new(0),
             broken: Cell::new(false),
             tx: Tx::default(),
@@ -194,6 +206,20 @@ impl<C: SqlConn> Db<C> {
     #[doc(hidden)]
     pub fn set_pushdown(&mut self, on: bool) {
         self.push = on;
+    }
+
+    /// How many times a stored result was brought up to date with new facts,
+    /// and how many times one was made. For tests.
+    #[doc(hidden)]
+    pub fn store_counts(&self) -> (usize, usize) {
+        (self.known.followed.get(), self.known.made.get())
+    }
+
+    /// How many values a recursion may start from before we compare them with
+    /// all there are. For tests, which have few.
+    #[doc(hidden)]
+    pub fn set_few_starts(&mut self, n: i64) {
+        self.few = n;
     }
 
     /// Recursive rules that calculate, like `n(Y) :- n(X), Y = X + 1.`, can go
@@ -282,18 +308,7 @@ impl<C: SqlConn> Db<C> {
         if rel.merge.is_some() {
             return Err(Error::new(computed(relation)));
         }
-        self.atomic(|db| {
-            let mut n = 0;
-            let mut batch = Vec::new();
-            for row in rows {
-                batch.push(row_values(&rel, row)?);
-                if batch.len() == BATCH {
-                    n += db.insert_batch(&rel, &batch)?;
-                    batch.clear();
-                }
-            }
-            Ok(n + db.insert_batch(&rel, &batch)?)
-        })
+        self.atomic(|db| db.insert_all(&rel, rows.into_iter().map(|row| row_values(&rel, row))))
     }
 
     /// Remove every rule for `name`. Returns how many there were.
@@ -352,6 +367,10 @@ impl<C: SqlConn> Db<C> {
                         out.push(format!("Search `{}.{}` for {words}", what.rel, what.col));
                     }
                     Step::Fill(sql) => out.push(format!("Once:\n{}", self.plan(sql)?)),
+                    Step::Count { of, .. } => out.push(format!(
+                        "If those are more than half of {} in {}, stop and compute all rows.",
+                        of.0, of.1
+                    )),
                     Step::Loop(l) => {
                         let names: Vec<&str> = l.tables.iter().map(|t| t.1.as_str()).collect();
                         out.push(format!(
@@ -451,8 +470,7 @@ impl<C: SqlConn> Db<C> {
         self.execute(&mut items, &schema, params)
     }
 
-    /// Replace a declaration if only `frozen` or `search` differ. Without the
-    /// first, results stored from the relation go.
+    /// Replace a declaration if only `frozen` or `search` differ.
     fn freeze(&mut self, new: &Relation) -> Result<bool> {
         let decls = &self.state.decls;
         let Some(at) = decls.iter().position(|d| d.name == new.name) else {
@@ -472,11 +490,6 @@ impl<C: SqlConn> Db<C> {
         Arc::make_mut(&mut self.state).decls[at] = new.clone();
         let sql = "DELETE FROM _dl_source WHERE kind = 'rel' AND name = ?";
         self.conn.execute(sql, &[new.name.as_str().into()])?;
-        if !new.frozen {
-            for s in store::readers(&self.state.schema, &self.state.stores, &new.name) {
-                self.unstore(&s)?;
-            }
-        }
         Ok(true)
     }
 
@@ -546,7 +559,16 @@ impl<C: SqlConn> Db<C> {
         plan: &Plan,
         shadows: &[String],
     ) -> Result<()> {
-        for (name, cols) in &plan.needs {
+        self.add_needs(schema, &plan.needs, shadows)
+    }
+
+    pub(crate) fn add_needs(
+        &self,
+        schema: &Schema,
+        needs: &BTreeSet<(String, Vec<usize>)>,
+        shadows: &[String],
+    ) -> Result<()> {
+        for (name, cols) in needs {
             let (rel, need) = (&schema.rels[name], (name.clone(), cols.clone()));
             if shadows.contains(name) {
                 self.index(rel, cols, true)?;
@@ -571,7 +593,7 @@ impl<C: SqlConn> Db<C> {
     /// One number, or nothing if there is no row or it is null.
     pub(crate) fn number(&self, sql: &str, args: &[SqlValue]) -> Result<Option<i64>> {
         let mut n = None;
-        self.conn.query(sql, args, &mut |r| {
+        self.conn.query_cached(sql, args, &mut |r| {
             n = r.get_opt_i64(0)?;
             Ok(())
         })?;
@@ -615,7 +637,7 @@ impl<C: SqlConn> Db<C> {
             let had = self.number(&sql, &[])?.is_some();
             self.tx.frozen.borrow_mut().insert(rel.name.clone(), had);
         }
-        Ok(())
+        self.check_stores(rel)
     }
 
     fn touch(&self, rel: &Rel, rows: usize) -> Result<()> {
@@ -626,9 +648,6 @@ impl<C: SqlConn> Db<C> {
                 rel.name
             );
             return Err(Error::new(m));
-        }
-        if rows > 0 {
-            self.known.rows_changed(&rel.name);
         }
         self.changed.set(self.changed.get() + rows);
         if rows > 0 && rel.history {
@@ -644,7 +663,7 @@ impl<C: SqlConn> Db<C> {
             return Ok(None);
         };
         let sql = "INSERT INTO _dl_tx VALUES (?, strftime('%Y-%m-%d %H:%M:%f', 'now'))";
-        self.conn.execute(sql, &[id.into()])?;
+        self.conn.execute_cached(sql, &[id.into()])?;
         for rel in touched.intersection(&self.tx.loading.borrow()) {
             let sql = "INSERT INTO _dl_start VALUES (?, ?)";
             self.conn.execute(sql, &[rel.as_str().into(), id.into()])?;
@@ -691,19 +710,41 @@ impl<C: SqlConn> Db<C> {
             by_rel[i].1.push(row);
         }
         for (rel, rows) in by_rel {
-            for batch in rows.chunks(BATCH) {
-                self.insert_batch(rel, batch)?;
-            }
+            self.insert_all(rel, rows.into_iter().map(Ok))?;
         }
         Ok(())
     }
 
-    fn insert_batch(&self, rel: &Rel, rows: &[Vec<Value>]) -> Result<usize> {
-        if rows.is_empty() {
-            return Ok(0);
+    /// Returns how many of them are new.
+    fn insert_all(
+        &self,
+        rel: &Rel,
+        rows: impl Iterator<Item = Result<Vec<Value>>>,
+    ) -> Result<usize> {
+        let (mut n, mut batch, mut new) = (0, Vec::new(), None);
+        let mut rows = rows.peekable();
+        while let Some(row) = rows.next() {
+            batch.push(row?);
+            if batch.len() < BATCH && rows.peek().is_some() {
+                continue;
+            }
+            let new = match &mut new {
+                Some(new) => new,
+                None => {
+                    self.before(rel)?;
+                    new.insert(self.new_rows(rel)?)
+                }
+            };
+            n += self.insert_batch(rel, &batch, new)?;
+            batch.clear();
         }
-        self.before(rel)?;
-        let search = self.live(rel)?;
+        if let Some(mut new) = new {
+            self.index_new(rel, &mut new)?;
+        }
+        Ok(n)
+    }
+
+    fn insert_batch(&self, rel: &Rel, rows: &[Vec<Value>], new: &mut NewRows) -> Result<usize> {
         let table = quote(&rel.table);
         let stamp = self.stamp(rel)?;
         let mut cols = names(rel);
@@ -723,7 +764,7 @@ impl<C: SqlConn> Db<C> {
             let mut n = 0;
             for r in rows {
                 let args: Vec<SqlValue> = r.iter().chain(r).map(to_sql).collect();
-                n += self.write(rel, &search, &sql, &args)?;
+                n += self.add(rel, new, true, &sql, &args)?;
             }
             self.touch(rel, n)?;
             return Ok(n);
@@ -731,7 +772,7 @@ impl<C: SqlConn> Db<C> {
         let mut row = vec!["?".to_string(); cols.len()];
         if rel.history {
             cols.push("_dl_tx".into());
-            row.push(stamp.map_or("NULL".into(), |t| t.to_string()));
+            row.push("?".into());
         }
         let row = format!("({})", row.join(", "));
         let sql = format!(
@@ -740,8 +781,12 @@ impl<C: SqlConn> Db<C> {
             vec![row; rows.len()].join(", "),
             conflict_target(rel)
         );
-        let args: Vec<SqlValue> = rows.iter().flatten().map(to_sql).collect();
-        let n = self.write(rel, &search, &sql, &args)?;
+        let mut args: Vec<SqlValue> = Vec::with_capacity(rows.len() * cols.len());
+        for r in rows {
+            args.extend(r.iter().map(to_sql));
+            args.extend(rel.history.then(|| number(stamp)));
+        }
+        let n = self.add(rel, new, common(rows.len()), &sql, &args)?;
         self.touch(rel, n)?;
         if n < rows.len() && !rel.key.is_empty() {
             // A skipped row is fine only if the same row is already there.
@@ -749,7 +794,7 @@ impl<C: SqlConn> Db<C> {
             for r in rows {
                 let args: Vec<SqlValue> = r.iter().map(to_sql).collect();
                 let mut found = false;
-                self.conn.query(&sql, &args, &mut |_| {
+                self.conn.query_cached(&sql, &args, &mut |_| {
                     found = true;
                     Ok(())
                 })?;
@@ -789,7 +834,7 @@ impl<C: SqlConn> Db<C> {
                 if !c.cols.is_empty() && !one_row(c) {
                     let (new, vals) = new_values(c);
                     let insert = format!("INSERT INTO temp.{new} (id, {vals}) ");
-                    plan.query.text.insert_str(0, &insert);
+                    plan.each(&|p| p.query.text.insert_str(0, &insert));
                 }
                 plan
             },
@@ -809,7 +854,11 @@ impl<C: SqlConn> Db<C> {
                 let m = format!("`{}` has no row with this key to update", rel.name);
                 return Err(Error::at(c.pos, m));
             }
-            return self.touch(rel, n.unwrap_or(0));
+            let n = n.unwrap_or(0);
+            if n > 0 {
+                self.outdate(&rel.name);
+            }
+            return self.touch(rel, n);
         }
         let mut rows: Vec<SqlValue> = Vec::new();
         self.run_plan(plan, given, params, used, &mut |row| {
@@ -825,29 +874,33 @@ impl<C: SqlConn> Db<C> {
         let search = self.live(rel)?;
         let followed = self.is_followed(rel, &search);
         for ids in rows.chunks(BATCH) {
-            let cond = format!("rowid IN ({})", vec!["?"; ids.len()].join(", "));
+            let marks: Vec<String> = (1..=ids.len()).map(|i| format!("?{i}")).collect();
+            let cond = format!("rowid IN ({})", marks.join(", "));
             if let Some(tx) = stamp {
                 // A row that this transaction added was never there for
                 // anyone else.
                 let cols = names(rel).join(", ");
+                let at = ids.len() + 1;
                 let sql = format!(
-                    "INSERT INTO {} SELECT {cols}, _dl_tx, {tx} FROM {table} \
-                     WHERE {cond} AND _dl_tx IS NOT {tx}",
+                    "INSERT INTO {} SELECT {cols}, _dl_tx, ?{at} FROM {table} \
+                     WHERE {cond} AND _dl_tx IS NOT ?{at}",
                     past(rel)
                 );
-                self.conn.execute(&sql, ids)?;
+                let args: Vec<SqlValue> = ids.iter().cloned().chain([tx.into()]).collect();
+                self.execute_sql(common(ids.len()), &sql, &args)?;
             }
             if followed {
                 let sql = format!(
                     "SELECT rowid, {} FROM {table} WHERE {cond}",
                     names(rel).join(", ")
                 );
-                gone.append(&mut self.rows_of(rel, &sql, ids)?);
+                gone.append(&mut self.rows_of(rel, common(ids.len()), &sql, ids)?);
             }
             let sql = format!("DELETE FROM {table} WHERE {cond}");
-            n += self.conn.execute(&sql, ids)?;
+            n += self.execute_sql(common(ids.len()), &sql, ids)?;
         }
         self.gone(rel, &search, gone)?;
+        self.outdate(&rel.name);
         self.touch(rel, n)
     }
 
@@ -900,14 +953,16 @@ impl<C: SqlConn> Db<C> {
         };
         let cond = format!("rowid = ?1 AND NOT ({})", each("IS").join(" AND "));
         let stamp = self.stamp(rel)?;
-        if let Some(tx) = stamp {
+        let at = row.len() + 1;
+        let stamped: Vec<SqlValue> = row.iter().cloned().chain([number(stamp)]).collect();
+        if stamp.is_some() {
             let sql = format!(
-                "INSERT INTO {} SELECT {}, _dl_tx, {tx} FROM {table} \
-                 WHERE {cond} AND _dl_tx IS NOT {tx}",
+                "INSERT INTO {} SELECT {}, _dl_tx, ?{at} FROM {table} \
+                 WHERE {cond} AND _dl_tx IS NOT ?{at}",
                 past(rel),
                 names(rel).join(", ")
             );
-            self.conn.execute(&sql, &row)?;
+            self.conn.execute_cached(&sql, &stamped)?;
         }
         let search = self.changing(c)?;
         if self.is_followed(rel, &search) {
@@ -915,15 +970,15 @@ impl<C: SqlConn> Db<C> {
                 "SELECT rowid, {} FROM {table} WHERE {cond}",
                 names(rel).join(", ")
             );
-            self.gone(rel, &search, self.rows_of(rel, &sql, &row)?)?;
+            self.gone(rel, &search, self.rows_of(rel, true, &sql, &row)?)?;
         }
         let mut set = each("=");
         if rel.history {
-            let tx = stamp.map_or("NULL".into(), |t| t.to_string());
-            set.push(format!("_dl_tx = {tx}"));
+            set.push(format!("_dl_tx = ?{at}"));
         }
         let sql = format!("UPDATE {table} SET {} WHERE {cond}", set.join(", "));
-        Ok(Some(self.write(rel, &search, &sql, &row)?))
+        let args = if rel.history { &stamped } else { &row };
+        Ok(Some(self.write(rel, &search, true, &sql, args)?))
     }
 
     /// Give rows their new values, which `plan` finds next to their rowids.
@@ -947,7 +1002,8 @@ impl<C: SqlConn> Db<C> {
         ))?;
         let new = format!("temp.{new}");
         // In case the last update failed half way.
-        self.conn.execute(&format!("DELETE FROM {new}"), &[])?;
+        self.conn
+            .execute_cached(&format!("DELETE FROM {new}"), &[])?;
         self.run_plan(plan, given, params, used, &mut |_| Ok(()))
             .map_err(|e| match e.message.contains("UNIQUE constraint failed") {
                 false => e,
@@ -1008,35 +1064,37 @@ impl<C: SqlConn> Db<C> {
             let search = self.changing(c)?;
             if self.is_followed(rel, &search) {
                 let sql = format!(
-                    "SELECT t.rowid, {} FROM {new} AS n CROSS JOIN {table} AS t WHERE {differs}",
+                    "SELECT t.rowid, {} FROM {new} AS n CROSS JOIN {table} AS t {BY_ROWID} WHERE {differs}",
                     old.join(", ")
                 );
-                self.gone(rel, &search, self.rows_of(rel, &sql, &[])?)?;
+                self.gone(rel, &search, self.rows_of(rel, true, &sql, &[])?)?;
             }
             if let Some(tx) = stamp {
-                self.conn.execute_batch(&format!(
-                    "INSERT INTO {} SELECT {}, t._dl_tx, {tx} FROM {new} AS n \
-                     CROSS JOIN {table} AS t WHERE {differs} AND t._dl_tx IS NOT {tx}",
+                let sql = format!(
+                    "INSERT INTO {} SELECT {}, t._dl_tx, ?1 FROM {new} AS n \
+                     CROSS JOIN {table} AS t {BY_ROWID} WHERE {differs} AND t._dl_tx IS NOT ?1",
                     past(rel),
                     old.join(", ")
-                ))?;
+                );
+                self.conn.execute_cached(&sql, &[tx.into()])?;
             }
             let mut set = pairs("=");
             if rel.history {
-                set.push(format!(
-                    "_dl_tx = {}",
-                    stamp.map_or("NULL".into(), |t| t.to_string())
-                ));
+                set.push("_dl_tx = ?1".into());
             }
-            // Without the `IN`, the database reads the whole table.
+            // Without the `IN`, the database reads the whole table. With `BY_ROWID`
+            // it does too, and the `IN` is enough to find the right rows.
             let sql = format!(
                 "UPDATE {table} AS t SET {} FROM {new} AS n \
                  WHERE {differs} AND t.rowid IN (SELECT id FROM {new})",
                 set.join(", ")
             );
-            changed = Some(self.write(rel, &search, &sql, &[])?);
+            let args = [number(stamp)];
+            let args = &args[..usize::from(rel.history)];
+            changed = Some(self.write(rel, &search, true, &sql, args)?);
         }
-        self.conn.execute(&format!("DELETE FROM {new}"), &[])?;
+        self.conn
+            .execute_cached(&format!("DELETE FROM {new}"), &[])?;
         Ok(changed)
     }
 
@@ -1180,11 +1238,15 @@ impl<C: SqlConn> Db<C> {
         } else {
             // Stored results are about the rows of today.
             let mut plan = compile(schema, &ready.it.rule, self.push, false);
-            for s in &mut plan.steps {
-                if let Step::Search { what, temp, .. } = s {
-                    *temp = shadows.contains(&what.rel);
+            plan.each(&|p| {
+                p.keep = false;
+                p.shadows = shadows.clone();
+                for s in &mut p.steps {
+                    if let Step::Search { what, temp, .. } = s {
+                        *temp = shadows.contains(&what.rel);
+                    }
                 }
-            }
+            });
             past = plan;
             self.add_indexes(schema, &past, &shadows)?;
             &past
@@ -1233,7 +1295,7 @@ impl<C: SqlConn> Db<C> {
         let steps = plan.steps.iter().flat_map(|s| match s {
             Step::Fill(sql) => vec![sql],
             Step::Loop(l) => l.each.iter().map(|e| &e.1).collect(),
-            Step::Search { .. } => vec![],
+            Step::Search { .. } | Step::Count { .. } => vec![],
         });
         for name in steps.chain([&plan.query]).flat_map(|s| &s.params) {
             if !given.contains_key(name) {
@@ -1243,10 +1305,21 @@ impl<C: SqlConn> Db<C> {
         for s in &plan.setup {
             self.conn.execute_batch(s)?;
         }
+        let keep = plan.keep;
         for s in &plan.steps {
             match s {
-                Step::Fill(sql) => self.statement(sql, &given, &HashMap::new(), &mut |_| Ok(()))?,
-                Step::Loop(l) => self.fixpoint(l, &given)?,
+                Step::Fill(sql) => {
+                    self.statement(sql, &given, &HashMap::new(), keep, &mut |_| Ok(()))?
+                }
+                Step::Loop(l) => self.fixpoint(l, &given, keep, 0)?,
+                Step::Count { starts, of } => {
+                    let few = self.few(starts, of)?;
+                    if let Some(other) = plan.other.as_ref().filter(|_| !few) {
+                        self.drop_tables(plan)?;
+                        self.add_indexes(&other.schema, other, &other.shadows)?;
+                        return self.run_plan(other, given, params, used, f);
+                    }
+                }
                 Step::Search { what, table, temp } => {
                     let words = match &what.words {
                         T::Const(v) => to_sql(v),
@@ -1259,7 +1332,11 @@ impl<C: SqlConn> Db<C> {
                 }
             }
         }
-        self.statement(&plan.query, &given, &HashMap::new(), f)?;
+        self.statement(&plan.query, &given, &HashMap::new(), keep, f)?;
+        self.drop_tables(plan)
+    }
+
+    fn drop_tables(&self, plan: &Plan) -> Result<()> {
         for t in &plan.tables {
             self.conn
                 .execute_batch(&format!("DROP TABLE temp.{}", quote(t)))?;
@@ -1267,12 +1344,45 @@ impl<C: SqlConn> Db<C> {
         Ok(())
     }
 
-    /// Run a statement of a plan, with the values it asks for.
-    fn statement(
+    /// Whether a recursion that begins with the rows of `starts` takes less time
+    /// than from all values of a column. For chains, trees and random graphs,
+    /// both take the same with about half of them.
+    fn few(&self, starts: &str, (col, table): &(String, String)) -> Result<bool> {
+        let sql = format!("SELECT count(*) FROM temp.{}", quote(starts));
+        let n = self.number(&sql, &[])?.unwrap_or(0);
+        if n < self.few {
+            return Ok(true);
+        }
+        // Not all of them, since there may be very many.
+        let sql = format!(
+            "SELECT count(*) FROM (SELECT DISTINCT {col} FROM {table} LIMIT {})",
+            2 * n
+        );
+        let mut all = 0;
+        self.conn.query(&sql, &[], &mut |r| {
+            all = r.get_i64(0)?;
+            Ok(())
+        })?;
+        Ok(all >= 2 * n)
+    }
+
+    /// `keep`: the text is one that comes again.
+    pub(crate) fn execute_sql(&self, keep: bool, sql: &str, args: &[SqlValue]) -> Result<usize> {
+        Ok(if keep {
+            self.conn.execute_cached(sql, args)?
+        } else {
+            self.conn.execute(sql, args)?
+        })
+    }
+
+    /// Run a statement of a plan, with the values it asks for. `keep` is for
+    /// when no temporary table stands in front of a relation.
+    pub(crate) fn statement(
         &self,
         sql: &Sql,
         params: &HashMap<String, SqlValue>,
         marks: &HashMap<String, i64>,
+        keep: bool,
         f: &mut dyn FnMut(&dyn SqlRow) -> std::result::Result<(), SqlError>,
     ) -> Result<()> {
         let mut args: Vec<(String, SqlValue)> = Vec::new();
@@ -1291,7 +1401,12 @@ impl<C: SqlConn> Db<C> {
         }
         let args: Vec<(&str, SqlValue)> =
             args.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
-        self.conn.query_named(&sql.text, &args, f).map_err(|e| {
+        let done = if keep {
+            self.conn.query_named_cached(&sql.text, &args, f)
+        } else {
+            self.conn.query_named(&sql.text, &args, f)
+        };
+        done.map_err(|e| {
             // The temporary tables are STRICT, and an int that overflows
             // turns into a real.
             if e.message.contains("cannot store REAL value in INTEGER")
@@ -1304,20 +1419,27 @@ impl<C: SqlConn> Db<C> {
         })
     }
 
-    /// Repeat a recursive group's statements until they add nothing.
-    fn fixpoint(&self, l: &Loop, params: &HashMap<String, SqlValue>) -> Result<()> {
+    /// Repeat a recursive group's statements until they add nothing. `first`:
+    /// the last rowid that isn't new, or with a `merge` the round of new rows.
+    pub(crate) fn fixpoint(
+        &self,
+        l: &Loop,
+        params: &HashMap<String, SqlValue>,
+        keep: bool,
+        first: i64,
+    ) -> Result<()> {
         let one = |sql: &str| -> Result<i64> { Ok(self.number(sql, &[])?.unwrap_or(0)) };
-        let mut lo = vec![0; l.tables.len()];
-        for round in 0.. {
+        let mut lo = vec![first; l.tables.len()];
+        for round in first.. {
             let mut marks: HashMap<String, i64> = HashMap::new();
             let mut new = Vec::new();
             for (i, (table, _)) in l.tables.iter().enumerate() {
-                let table = quote(table);
+                let table = place(table);
                 if l.merge {
-                    let sql = format!("SELECT 1 FROM temp.{table} WHERE r = {round} LIMIT 1");
-                    new.push(one(&sql)? == 1);
+                    let sql = format!("SELECT 1 FROM {table} WHERE r = ? LIMIT 1");
+                    new.push(self.number(&sql, &[round.into()])? == Some(1));
                 } else {
-                    let hi = one(&format!("SELECT max(rowid) FROM temp.{table}"))?;
+                    let hi = one(&format!("SELECT max(rowid) FROM {table}"))?;
                     marks.insert(format!("$lo{i}"), lo[i]);
                     marks.insert(format!("$hi{i}"), hi);
                     new.push(hi > lo[i]);
@@ -1327,26 +1449,37 @@ impl<C: SqlConn> Db<C> {
             if !new.contains(&true) {
                 break;
             }
-            if l.grows && round as usize >= self.max_rounds {
+            if l.grows && (round - first) as usize >= self.max_rounds {
                 // Without the suffix of the relations that we add.
                 let names = l.tables.iter().filter_map(|t| t.1.split('#').next());
                 let names: Vec<&str> = names.collect::<BTreeSet<_>>().into_iter().collect();
                 return Err(Error::new(format!(
-                    "`{}` still had new rows after {round} rounds, so it may never end: add a \
+                    "`{}` still had new rows after {} rounds, so it may never end: add a \
                      limit, such as `N < 100`, or raise the number of rounds",
-                    names.join("` and `")
+                    names.join("` and `"),
+                    round - first
                 )));
             }
             marks.insert("$round".into(), round);
             marks.insert("$next".into(), round + 1);
             for (from, sql) in &l.each {
                 if new[*from] {
-                    self.statement(sql, params, &marks, &mut |_| Ok(()))?;
+                    self.statement(sql, params, &marks, keep, &mut |_| Ok(()))?;
                 }
             }
         }
         Ok(())
     }
+}
+
+fn number(n: Option<i64>) -> SqlValue {
+    n.map_or(SqlValue::Null, SqlValue::Integer)
+}
+
+/// Whether a statement for so many rows is worth keeping. Others differ each
+/// time.
+pub(crate) fn common(rows: usize) -> bool {
+    rows == 1 || rows == BATCH
 }
 
 const TOO_LARGE: &str = "a calculation gave a number too large for an int";

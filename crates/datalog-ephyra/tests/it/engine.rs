@@ -53,12 +53,16 @@ pub fn report(r: Report) {
     r.assert_passed();
 }
 
-fn open(conn: TursoConn) -> Db<TursoConn> {
+fn open(conn: TursoConn, c: &Case) -> Db<TursoConn> {
     let mut db = Db::open(conn).unwrap_or_else(|e| {
         signature("can't open it again");
         panic!("opening: {e}")
     });
     db.set_max_rounds(300);
+    // Half of the time, two starts can be too many for a recursion.
+    if c.facts.len().is_multiple_of(2) {
+        db.set_few_starts(1);
+    }
     db
 }
 
@@ -380,7 +384,7 @@ impl Run<'_> {
             Step::Reopen => {
                 // The file is locked until the first one is gone.
                 *db = Db::open(TursoConn::open(":memory:").unwrap()).unwrap();
-                *db = open(TursoConn::open(path).unwrap());
+                *db = open(TursoConn::open(path).unwrap(), self.case);
                 if self.case.watch {
                     watch(db, &self.told);
                 }
@@ -571,7 +575,7 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
         conn.execute_batch(&tables).unwrap();
     }
     classify(c.big, "has large ints");
-    let mut db = open(conn);
+    let mut db = open(conn, c);
     let mut r = Run {
         case: c,
         world,
@@ -629,10 +633,17 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
             }
         }
         let before = r.world.clone();
+        let (followed, made) = db.store_counts();
         r.outer_step(&mut db, s, &path)?;
+        let after = db.store_counts();
+        classify(after.0 > followed, "stored results follow new facts");
         r.news(&before, World::label(s));
         let ask = everything(c, &r.world);
         r.all(&mut db, "all", &ask)?;
+        classify(
+            db.store_counts().1 > made && made > 0,
+            "makes stored results again",
+        );
     }
     r.look_back(&mut db, past)?;
     classify(!r.world.stores.is_empty(), "ends with stored results");

@@ -392,38 +392,25 @@ fn stored_results() {
         .is_err());
     assert_eq!(all(&mut db, "?- to(1, X)."), ["1", "2", "3", "4"]);
 
-    // Thawed: no results are kept, and none may be. Frozen again, `as of`
-    // looks behind them.
+    // Thawed, they stay. `as of` looks behind them.
     db.run(".rel link(a: int, b: int) delete link(1, 3).")
         .unwrap();
-    assert!(made(&db).is_empty() && !uses_store(&db, "?- to(X, 3)."));
-    let e = db.run(".store to").unwrap_err().to_string();
-    assert!(e.contains("it reads `link`, which may change"), "{e}");
-    db.run(".rel link(a: int, b: int) frozen .store to")
-        .unwrap();
+    assert!(uses_store(&db, "?- to(X, 3)."));
     assert_eq!(all(&mut db, "?- to(1, X)."), ["1", "2", "4"]);
     assert_eq!(all(&mut db, "?- to(1, X) as of 1."), ["1", "2", "3", "4"]);
     assert_eq!(all(&mut db, "?- to(1, X)."), ["1", "2", "4"]);
     // Rows that go back to how they were, after changes in one session.
-    db.run(".rel link(a: int, b: int) link(6, 7). .rel link(a: int, b: int) frozen .store to")
-        .unwrap_err();
-    db.run(".rel link(a: int, b: int)").unwrap();
     db.run("link(6, 7).").unwrap();
-    db.run(".rel link(a: int, b: int) frozen .store to")
-        .unwrap();
     assert_eq!(all(&mut db, "?- to(6, X)."), ["6", "7"]);
     let with = made(&db);
-    db.run(".rel link(a: int, b: int) delete link(6, 7).")
-        .unwrap();
-    db.run(".rel link(a: int, b: int) frozen .store to")
-        .unwrap();
+    db.run("delete link(6, 7).").unwrap();
     assert!(all(&mut db, "?- to(6, X).").is_empty());
     assert_ne!(made(&db), with);
     // Dropping the rules drops the result.
     db.run("?- to(1, X).").unwrap();
     db.drop_rules("ends").unwrap();
     db.drop_rules("to").unwrap();
-    assert!(made(&db).is_empty());
+    assert_eq!(made(&db).len(), 2);
     drop(db);
     for end in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{path}{end}"));
@@ -1137,7 +1124,6 @@ fn errors_say_where_and_why() {
         (".store parent", "holds facts, so it is stored already"),
         (".store item+", "write a rule for the path, and store that"),
         (".store nope", "there are no rules for `nope`"),
-        (".store parent+", "add `frozen` to the declaration of `parent`"),
         (".rel d(a: int, n: int) key a merge min(n) frozen", "be frozen"),
         // Paths.
         ("?- stock+(X, Y).", "name the two to follow, as in `stock+(item: A, n: B)`"),
@@ -1428,4 +1414,319 @@ fn errors_about_functions() {
         best(A, B) :- species(name: A, nick: B).
         best(A, B) :- best(_, B), species(name: A), contains(B, A).";
     assert!(e(growing).contains("is still being worked out here"));
+}
+
+/// Without a cross product, however the rule is written.
+#[test]
+fn the_order_of_a_body() {
+    let bodies = [
+        "a(X), b(Z), e(X, Y), e(Y, Z)",
+        "a(X), e(Y, Z), b(Z), e(X, Y)",
+        "b(Z), a(X), e(X, Y), e(Y, Z)",
+    ];
+    for body in bodies {
+        let mut db = db();
+        db.run(".rel a(x: int) .rel b(x: int) .rel e(x: int, y: int)")
+            .unwrap();
+        let one = |i: i64| vec![Value::Int(i)];
+        db.insert("a", (0..500).map(one)).unwrap();
+        db.insert("b", (0..500).map(one)).unwrap();
+        db.insert(
+            "e",
+            (0..500).map(|i| vec![Value::Int(i), Value::Int(i + 1)]),
+        )
+        .unwrap();
+        db.run(&format!(
+            "p(X, Z) :- {body}. p(X, Z) :- p(X, Y), p(Y, Z), X > 490."
+        ))
+        .unwrap();
+        // Millions of steps if it pairs every `a` with every `b` and `e`.
+        let n = db.run("?- p(X, Y).").unwrap()[0].rows.len();
+        assert!(n > 498, "{n}");
+    }
+}
+
+/// From most of the values, a recursion computes everything instead.
+#[test]
+fn many_starts() {
+    let mut db = db();
+    db.run(
+        ".rel e(a: int, b: int) .rel tag(k: text, n: int)
+         p(A, B) :- e(A, B). p(A, C) :- e(A, B), p(B, C).",
+    )
+    .unwrap();
+    db.insert("e", (0..40).map(|i| vec![Value::Int(i), Value::Int(i + 1)]))
+        .unwrap();
+    for (k, n) in [("one", 1), ("some", 20), ("most", 21), ("all", 40)] {
+        db.insert("tag", (0..n).map(|i| vec![k.into(), Value::Int(i)]))
+            .unwrap();
+    }
+    let q = "?- tag($k, X), p(X, Y).";
+    let mut p = db.prepare(q).unwrap();
+    for (k, n) in [("one", 40), ("some", 610), ("most", 630), ("all", 820)] {
+        // `delete` goes the same way.
+        let gone = db
+            .what_if(|tx| {
+                tx.run_with(
+                    "delete e(X, _) :- tag($k, X), p(X, 40).",
+                    &[("k", k.into())],
+                )?;
+                Ok(tx.run("?- e(X, _).")?[0].rows.len())
+            })
+            .unwrap();
+        for few in [0, 32, 1000] {
+            db.set_few_starts(few);
+            let found = db.run_prepared(&mut p, &[("k", k.into())]).unwrap();
+            assert_eq!(found[0].rows.len(), n, "{k}");
+        }
+        let starts = db.run_with("?- tag($k, X).", &[("k", k.into())]).unwrap();
+        assert_eq!(gone, 40 - starts[0].rows.len());
+    }
+    let plan = db.explain("?- tag(all, X), p(X, Y).").unwrap();
+    assert!(plan.contains("more than half of \"a\" in \"e\""), "{plan}");
+    // One value needs no counting.
+    let plan = db.explain("?- p(7, Y).").unwrap();
+    assert!(!plan.contains("more than half"), "{plan}");
+    // The other part of a longer path is looked up, not read as a whole.
+    db.run("q(A, B) :- e(A, B). q(A, D) :- q(A, B), e(B, C), q(C, D).")
+        .unwrap();
+    let plan = db.explain("?- q(X, Y).").unwrap();
+    assert!(
+        plan.contains("USING INDEX sqlite_autoindex__dl_t0_q_1 (c0=?)")
+            || plan.contains("USING COVERING INDEX sqlite_autoindex__dl_t0_q_1 (c0=?)"),
+        "{plan}"
+    );
+    // Rows of the past.
+    db.set_few_starts(0);
+    db.run("delete e(20, _).").unwrap();
+    let then = db.run("?- tag(all, X), p(X, Y) as of 5.").unwrap();
+    assert_eq!(then[0].rows.len(), 820);
+}
+
+/// Two databases with the same rules, one of which stores results.
+struct Pair {
+    with: Db<TursoConn>,
+    without: Db<TursoConn>,
+}
+
+impl Pair {
+    fn new(rules: &str, stores: &str) -> Pair {
+        let (mut with, mut without) = (db(), db());
+        with.run(&format!("{rules} {stores}")).unwrap();
+        without.run(rules).unwrap();
+        Pair { with, without }
+    }
+
+    /// Run `change` in both and compare what `queries` find. Returns how many
+    /// results followed, and how many were made again.
+    fn run(&mut self, change: &str, queries: &str) -> (usize, usize) {
+        let before = self.with.store_counts();
+        let a = self.with.run(change).map_err(|e| e.to_string());
+        let b = self.without.run(change).map_err(|e| e.to_string());
+        assert_eq!(a.is_ok(), b.is_ok(), "{change}: {a:?} {b:?}");
+        for q in queries.split(';') {
+            let a = self.with.run(q).map(|a| show(&a[0].rows));
+            let b = self.without.run(q).map(|a| show(&a[0].rows));
+            let text = |r: Result<Vec<String>, mentat_datalog::Error>| r.map_err(|e| e.to_string());
+            assert_eq!(text(a), text(b), "{q} after {change}");
+        }
+        let after = self.with.store_counts();
+        (after.0 - before.0, after.1 - before.1)
+    }
+}
+
+#[test]
+fn stored_results_follow() {
+    let mut p = Pair::new(
+        ".rel edge(a: int, b: int) .rel tag(a: int, k: text)
+         left(A, B) :- edge(A, B). left(A, C) :- left(A, B), edge(B, C).
+         both(A, B) :- edge(A, B). both(A, C) :- both(A, B), both(B, C).
+         hop(A, B) :- edge(A, B), A != B. hop(A, B) :- edge(B, A).
+         near(A, K) :- hop(A, B), tag(B, K).
+         far(A, K) :- left(A, B), tag(B, K).",
+        ".store left .store both .store near .store far",
+    );
+    let q = "?- left(X, Y).;?- both(X, Y).;?- near(X, Y).;?- far(X, Y).;?- left(1, X).";
+    assert_eq!(p.run("edge(1, 2). edge(2, 3). tag(3, x).", q), (0, 4));
+    // A step at the end, in front, between two parts, and a cycle.
+    assert_eq!(p.run("edge(3, 4).", q), (4, 0));
+    assert_eq!(p.run("edge(0, 1).", q), (4, 0));
+    assert_eq!(p.run("edge(7, 8). edge(4, 7). edge(5, 5).", q), (4, 0));
+    assert_eq!(p.run("edge(8, 1). tag(1, y).", q), (4, 0));
+    // Only two read this one.
+    assert_eq!(p.run("tag(8, z).", q), (2, 0));
+    // Nothing new.
+    assert_eq!(p.run("tag(8, z). edge(3, 4).", q), (0, 0));
+    // Queries between changes, in one program.
+    p.run("edge(8, 9). ?- left(1, 9). edge(9, 10). ?- left(1, 10).", q);
+    // Rows that go or change.
+    assert_eq!(p.run("delete edge(8, 1).", q), (0, 4));
+    assert_eq!(p.run("edge(8, 1). delete edge(7, 8). edge(7, 8).", q).0, 0);
+    assert_eq!(p.run("edge(20, 21).", q), (4, 0));
+    // What is undone leaves nothing.
+    p.run("edge(30, 31). ?- nope(X).", q);
+    let undo = |db: &mut Db<TursoConn>| {
+        db.what_if(|tx| Ok(tx.run("edge(40, 41). ?- left(40, X).")?.len()))
+            .unwrap();
+        let mut tx = db.begin().unwrap();
+        tx.run("edge(50, 51).").unwrap();
+        tx.run("edge(51, 52). ?- nope(X).").unwrap_err();
+        tx.run("edge(51, 53).").unwrap();
+        tx.commit().unwrap();
+    };
+    undo(&mut p.with);
+    undo(&mut p.without);
+    assert_eq!(p.run("edge(53, 54).", q), (4, 0));
+    // Another rule, with rows added in the same program.
+    p.run("edge(60, 61). left(A, A) :- tag(A, _). edge(61, 62).", q);
+    assert_eq!(p.run("edge(62, 1). tag(62, w).", q), (4, 0));
+    // Many rows: made again, instead.
+    let many = || (100..3000).map(|i| vec![Value::Int(i), Value::Int(-i)]);
+    p.with.insert("edge", many()).unwrap();
+    p.without.insert("edge", many()).unwrap();
+    assert_eq!(p.run("tag(-200, v).", q).1, 4);
+}
+
+/// A program that fails after a query brought results up to date.
+#[test]
+fn stored_results_undone_in_part() {
+    let mut p = Pair::new(
+        ".rel edge(a: int, b: int) .rel item(id: int, n: int) key id
+         to(A, B) :- edge(A, B). to(A, C) :- to(A, B), edge(B, C).",
+        ".store to",
+    );
+    let q = "?- to(X, Y).";
+    p.run("edge(1, 2). item(1, 1).", q);
+    for (k, commit) in [(10, true), (20, false), (30, true)] {
+        for db in [&mut p.with, &mut p.without] {
+            let mut tx = db.begin().unwrap();
+            tx.run(&format!("edge(2, {k}).")).unwrap();
+            // It adds rows of its own first, whose rowids others get later.
+            let e = tx.run(&format!(
+                "edge({k}, 5). edge(5, 6). ?- to(1, X). update item(9, 9). ?- to(1, X)."
+            ));
+            assert!(e.is_err());
+            tx.run(&format!("edge({k}, 7).")).unwrap();
+            if commit {
+                tx.commit().unwrap();
+            } else {
+                tx.rollback();
+            }
+        }
+        // First without a query of the rest.
+        assert_eq!(p.run(&format!("edge(7, {}).", k + 1), q), (1, 0));
+    }
+    assert_eq!(p.with.store_counts().1, 1);
+}
+
+/// Rules where new facts can take rows away, and those that calculate.
+#[test]
+fn stored_results_that_cannot_follow() {
+    let mut p = Pair::new(
+        ".rel edge(a: int, b: int) .rel off(a: int) .rel big(n: int)
+         open(A, B) :- edge(A, B), not off(B).
+         n(A, count(B)) :- edge(A, B).
+         .rel dist(a: int, b: int, n: int) key a, b merge min(n)
+         dist(A, B, 1) :- edge(A, B). dist(A, C, N) :- dist(A, B, M), edge(B, C), N = M + 1.
+         some(X) :- edge(1, _), big(X).
+         less(X, Y) :- big(X), Y = X - 1, X > 0. less(X, Y) :- less(X, Z), Z > 0, Y = Z - 1.
+         close(A, B) :- dist(A, B, N), N < 3.",
+        ".store open .store n .store dist .store some .store less .store close",
+    );
+    let q =
+        "?- open(X, Y).;?- n(X, N).;?- dist(X, Y, N).;?- some(X).;?- less(X, Y).;?- close(X, Y).";
+    p.run("edge(1, 2). edge(2, 3). edge(3, 4). edge(4, 5). off(9).", q);
+    // `open`, `dist` and `some`. `close` reads one whose rows change.
+    assert_eq!(p.run("edge(5, 6).", q), (3, 2));
+    // A shorter way changes rows.
+    assert_eq!(p.run("edge(1, 4).", q), (3, 2));
+    assert_eq!(p.run("off(4).", q), (0, 1));
+    assert_eq!(p.run("big(3).", q), (2, 0));
+    assert_eq!(p.run("big(4).", q), (2, 0));
+    // More rounds than a rule that calculates may take: the fact stays, and
+    // the query fails.
+    p.with.set_max_rounds(20);
+    p.without.set_max_rounds(20);
+    p.run("big(50).", "?- big(X).;?- less(X, Y).");
+    p.run("delete big(50).", q);
+}
+
+/// Tables that were there before, with rowids of their own.
+#[test]
+fn stored_results_of_other_tables() {
+    let file = std::env::temp_dir().join(format!("dl-follow-{}.db", std::process::id()));
+    let path = file.to_str().unwrap();
+    let conn = TursoConn::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE person (id INTEGER PRIMARY KEY, boss INTEGER, name TEXT);
+         INSERT INTO person VALUES (10, NULL, 'a'), (20, 10, 'b');",
+    )
+    .unwrap();
+    let mut db = Db::open(conn).unwrap();
+    db.run(
+        ".rel person(id: int, boss: int?, name: text) key id table \"person\"
+         over(A, B) :- person(id: B, boss: A).
+         over(A, C) :- over(A, B), person(id: C, boss: B).
+         .store over ?- over(X, Y).",
+    )
+    .unwrap();
+    let ask = |db: &mut Db<TursoConn>| show(&db.run("?- over(X, Y).").unwrap()[0].rows);
+    // A smaller rowid than those there.
+    db.run("person(5, 20, c). person(3, 5, d).").unwrap();
+    let all = ["10|20", "10|3", "10|5", "20|3", "20|5", "5|3"];
+    assert_eq!(ask(&mut db), all);
+    assert_eq!(db.store_counts(), (1, 1));
+    drop(db);
+    // Written at the end of the transaction, with the note that it is right.
+    let mut db = Db::open(TursoConn::open(path).unwrap()).unwrap();
+    assert_eq!(ask(&mut db), all);
+    assert_eq!(db.store_counts(), (0, 0));
+    // The first thing in a session is a change.
+    drop(db);
+    let mut db = Db::open(TursoConn::open(path).unwrap()).unwrap();
+    db.run("person(30, 3, e).").unwrap();
+    assert_eq!(ask(&mut db).len(), 10);
+    assert_eq!(db.store_counts(), (1, 0));
+    drop(db);
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{path}{end}"));
+    }
+}
+
+/// For a table that seems to have one row, Turso may make an index of another
+/// column and look for rowids in it.
+#[test]
+fn joins_by_rowid_on_small_tables() {
+    let mut p = Pair::new(
+        ".rel node(id: int, tag: int?, w: int) key id
+         .rel d(a: int, n: int) key a merge min(n)
+         d(0, 0) :- node(_, null, _). e(X, T) :- node(X, T, _).
+         .rel doc(id: int, n: int, body: text) key id search body",
+        ".store d .store e",
+    );
+    let q = "?- d(X, Y).;?- e(X, T).;?- node(X, T, W).;?- doc(X, N, B), match(B, \"red\").;\
+             ?- node(X, T, W) as of 2.";
+    p.run("node(1, 3, 0). doc(1, 3, \"a red cat\").", q);
+    for db in [&mut p.with, &mut p.without] {
+        db.analyze().unwrap();
+        db.watch(&["node"], |_| {}).unwrap();
+    }
+    p.run("node(0, null, 0).", q);
+    p.run(
+        "node(2, null, 0). node(3, 1, 0). doc(2, 1, \"red\"). doc(3, 1, \"blue\").",
+        q,
+    );
+    p.run(
+        "update node(id: X, w: V) :- node(id: X, tag: T), V = X + T.",
+        q,
+    );
+    p.run("update node(id: X, w: 9) :- node(id: X, tag: null).", q);
+    let rows = |db: &mut Db<TursoConn>, q: &str| show(&db.run(q).unwrap()[0].rows);
+    for db in [&mut p.with, &mut p.without] {
+        assert_eq!(rows(db, "?- node(X, _, W)."), ["0|9", "1|4", "2|9", "3|4"]);
+        assert_eq!(rows(db, "?- e(X, T)."), ["1|3", "3|1"]);
+        assert_eq!(rows(db, "?- d(X, Y)."), ["0|0"]);
+        let q = "?- doc(X, N, B), match(B, \"red\").";
+        assert_eq!(rows(db, q), ["1|3|a red cat", "2|1|red"]);
+    }
 }

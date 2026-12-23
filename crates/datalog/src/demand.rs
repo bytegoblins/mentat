@@ -46,6 +46,28 @@ pub(crate) fn ours(rel: &str) -> bool {
     rel.contains('#')
 }
 
+/// What to read instead of a relation, from `demand`.
+#[derive(Clone)]
+pub(crate) struct Instead {
+    pub rel: String,
+    /// If the caller may start from many values: the relation that begins with
+    /// them, and a stored one with a column that has all there could be.
+    pub starts: Option<(String, (String, usize))>,
+}
+
+/// Where the values in column `i` of `rel` come from: a stored relation and its
+/// column.
+fn domain(schema: &Schema, rel: &str, i: usize) -> Option<(String, usize)> {
+    schema.rules[rel].iter().find_map(|r| {
+        r.body.iter().find_map(|l| {
+            let L::Is(a) = l else { return None };
+            let width = schema.stored(&a.rel)?.cols.len();
+            let at = a.args.iter().position(|t| t.as_ref() == Some(&r.head[i]))?;
+            (at < width && matches!(r.head[i], T::Var(_))).then(|| (a.rel.clone(), at))
+        })
+    })
+}
+
 /// Add relations that give the rows of `rel` a caller wants, and return the
 /// one to read instead. `given` has the columns with a fixed value, and
 /// `guards` conditions on the columns, written over `slot`s. `open` columns
@@ -57,7 +79,7 @@ pub(crate) fn demand(
     guards: &[L],
     open: &[bool],
     slot: &dyn Fn(usize) -> String,
-) -> Option<String> {
+) -> Option<Instead> {
     let seed = Seed {
         given,
         guards,
@@ -79,12 +101,19 @@ pub(crate) fn demand(
     let mut tries = vec![all.clone(), new.clone(), fixed.clone()];
     tries.extend(fixed.iter().chain(&new).map(|i| vec![*i]));
     let id = schema.rules.len();
+    let starts = |schema: &Schema, cols: &[usize], from: String| match cols {
+        [i] if given[*i].is_none() => Some((from, domain(schema, rel, *i)?)),
+        _ => None,
+    };
     for cols in tries.iter().filter(|c| c.iter().any(|i| new.contains(i))) {
-        if let Some(name) = walk(schema, rel, cols, &seed, id) {
-            return Some(name);
+        if let Some((go, rel)) = walk(schema, rel, cols, &seed, id) {
+            let starts = starts(schema, cols, go);
+            return Some(Instead { rel, starts });
         }
     }
-    limit(schema, rel, &all, &seed, id)
+    let (ask, rel) = limit(schema, rel, &all, &seed, id)?;
+    let starts = starts(schema, &all, ask);
+    Some(Instead { rel, starts })
 }
 
 struct Seed<'a> {
@@ -166,6 +195,19 @@ fn passes(rule: &IrRule, at: usize, i: usize) -> bool {
     rule.head[i] == T::Var(v.clone()) && !twice && !elsewhere(rule, v, at, i)
 }
 
+/// Whether column `m` of the head is that of atom `at` with something added or
+/// taken away, whatever its value.
+pub(crate) fn adds_up(rule: &IrRule, at: usize, m: usize) -> bool {
+    let L::Is(a) = &rule.body[at] else {
+        return false;
+    };
+    let Some(T::Var(v)) = &a.args[m] else {
+        return false;
+    };
+    let twice = a.args.iter().flatten().filter(|t| t.has(v)).count() > 1;
+    !twice && !elsewhere(rule, v, at, m) && adds(&rule.head[m], v)
+}
+
 /// Whether `t` is `var` with something added or taken away.
 fn adds(t: &T, var: &str) -> bool {
     match t {
@@ -207,8 +249,11 @@ fn types(schema: &Schema, rel: &str) -> Vec<Type> {
     }
 }
 
+/// The relation that begins with the caller's values, and the one to read.
+type Names = (String, String);
+
 /// Take the steps from the caller's values in `cols` ("reached from").
-fn walk(schema: &mut Schema, rel: &str, cols: &[usize], seed: &Seed, id: usize) -> Option<String> {
+fn walk(schema: &mut Schema, rel: &str, cols: &[usize], seed: &Seed, id: usize) -> Option<Names> {
     if schema.groups.get(rel)?.len() > 1 {
         return None;
     }
@@ -240,8 +285,7 @@ fn walk(schema: &mut Schema, rel: &str, cols: &[usize], seed: &Seed, id: usize) 
             let Some(T::Var(v)) = &a.args[m] else {
                 return None;
             };
-            let twice = a.args.iter().flatten().filter(|t| t.has(v)).count() > 1;
-            (!twice && !elsewhere(r, v, at, m) && adds(&r.head[m], v)).then(|| v.clone())
+            adds_up(r, at, m).then(|| v.clone())
         };
         let mut plain = true;
         for (r, at) in &steps {
@@ -329,16 +373,19 @@ fn walk(schema: &mut Schema, rel: &str, cols: &[usize], seed: &Seed, id: usize) 
         total.map(|(_, how)| (last, how)),
         go_rules,
     );
-    schema.groups.insert(go.clone(), vec![go]);
+    schema.groups.insert(go.clone(), vec![go.clone()]);
     define(schema, &out, types, merge, out_rules);
-    if !tails.is_empty() {
+    // A relation with a group gets a table. The caller joins it to its many
+    // starts, and the database would read all of a CTE for each of them.
+    let many = cols.iter().any(|i| seed.given[*i].is_none());
+    if many || !tails.is_empty() {
         schema.groups.insert(out.clone(), vec![out.clone()]);
     }
-    Some(out)
+    Some((go, out))
 }
 
 /// Limit the rules of `rel`'s group to the calls that `cols` lead to.
-fn limit(schema: &mut Schema, rel: &str, cols: &[usize], seed: &Seed, id: usize) -> Option<String> {
+fn limit(schema: &mut Schema, rel: &str, cols: &[usize], seed: &Seed, id: usize) -> Option<Names> {
     type Call = (String, Vec<usize>);
     let group = schema.groups.get(rel)?.clone();
     let mut calls: Vec<Call> = vec![(rel.to_string(), cols.to_vec())];
@@ -467,7 +514,7 @@ fn limit(schema: &mut Schema, rel: &str, cols: &[usize], seed: &Seed, id: usize)
         schema.groups.insert(asks[n].clone(), asks.clone());
         schema.groups.insert(outs[n].clone(), outs.clone());
     }
-    Some(out(0))
+    Some((ask(0), out(0)))
 }
 
 fn rule(head: Vec<T>, body: Vec<L>) -> IrRule {

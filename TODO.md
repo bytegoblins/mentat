@@ -30,8 +30,10 @@ Housekeeping:
 - [ ] CI: `make test-ephyra`. A plain `cargo test` skips it.
 
 Features, in the suggested order:
-- [ ] **Stored results that follow changes.** `.store` needs `frozen` facts
-      today. Start with insertions; deletes need counts or a recompute.
+- [ ] **Stored results that follow deletes and updates.** They follow new facts
+      now. A delete makes the next query compute the whole result again (3 to 7 s
+      for 60,000 edges). Without recursion, counts would do. With it, delete all
+      that may depend on the row and derive again what still holds.
 - [ ] `match`: the best N only, and the matching words marked in the text. The
       language has no order or limit yet, so every match comes back.
 - [ ] `match` in scripts without spaces, such as Japanese: a whole phrase is
@@ -44,19 +46,28 @@ Features, in the suggested order:
 Speed:
 - [ ] Connected components with union-find: 9.6 s through `merge min` on
       100k nodes and 300k edges.
-- [ ] Count the starts before recursing from them: with 900 of 999 starts
-      wanted, going from each takes 5.0 s against 3.6 s for everything.
 - [ ] Choose indexes from the rules for joins outside recursion. Only keys,
       whole rows, references and recursive joins get one now.
-- [ ] Reuse Turso's own prepared statements in `Prepared`. A lookup takes 54 µs,
-      of which the database spends about 26 reading the SQL again. A kept
-      statement mustn't miss a table that `as of` puts in front of another.
-- [ ] Making the index for `match`: 3.2 s for 50,000 texts of 20 words, most of
-      it inserts. It takes 3.4 times the space of the texts: pack more hits in
-      a row (`cargo run --release -p mentat_datalog --example search_speed`).
+- [ ] The index for `match` keeps the rowids and lengths of texts in a table of
+      their own, with an index on the rowids. That is most of what is left to
+      shrink.
+- [ ] Making that index checks its memory limit (32 MB) only after every 8,192
+      texts, and doesn't count the list of words, so long texts can take more.
+- [ ] A `match` with very many results takes 1.7 µs for each, most of it to put
+      them in a temporary table and join it.
 - [ ] Store check on opening: 134 ms to hash the Pokédex's 624,000 rows.
 - [ ] `as of` copies each relation changed since. The cost grows with the
       relation, not with the change.
+
+Turso:
+- [ ] **Report a wrong result** (0.9.0-pre.9). In `n CROSS JOIN t WHERE t.rowid =
+      n.id`, where `ANALYZE` counted one row in `t`, it makes a temporary index of
+      another column of `t` and looks for the rowid in that. `BY_ROWID` in
+      `compile.rs` avoids it. To repeat it:
+      `CREATE TABLE t (id INTEGER PRIMARY KEY, tag INTEGER); INSERT INTO t VALUES
+      (1, 3); ANALYZE; INSERT INTO t VALUES (3, 1); CREATE TEMP TABLE n (id
+      INTEGER PRIMARY KEY); INSERT INTO n VALUES (3); SELECT t.tag FROM temp.n AS n
+      CROSS JOIN t WHERE t.rowid = n.id;` gives 3 instead of 1.
 
 Testing gaps:
 - [ ] Not covered by the property tests: large ints together with reals,

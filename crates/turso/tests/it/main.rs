@@ -4,6 +4,7 @@
 
 mod distance;
 mod fts;
+mod kept;
 mod spike;
 mod store;
 mod vdbe;

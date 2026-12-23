@@ -15,10 +15,10 @@
 
 use std::collections::HashMap;
 
-use sql_traits::conn::{SqlConn, SqlRow, SqlValue};
+use sql_traits::conn::{SqlConn, SqlError, SqlRow, SqlValue};
 
 use crate::ast::Value;
-use crate::check::Rel;
+use crate::check::{Col, Rel};
 use crate::db::{names, value, Db};
 use crate::error::{Error, Result};
 use crate::search::Row;
@@ -115,6 +115,15 @@ fn net(events: Vec<Event>) -> Vec<RelationChanges> {
     out
 }
 
+/// Rows that one command adds, while the indexes for `match` don't have them. One
+/// by one, their blocks would be written again and again.
+pub(crate) struct NewRows {
+    search: Vec<usize>,
+    rows: Vec<Row>,
+    /// How long their texts are.
+    size: usize,
+}
+
 impl<C: SqlConn> Db<C> {
     /// Call `tell` after each transaction that changed rows of `relations`,
     /// with the rows added and removed. It isn't called for changes that were
@@ -195,23 +204,100 @@ impl<C: SqlConn> Db<C> {
     }
 
     /// Run a statement that changes rows of `rel`, and return how many. If
-    /// someone needs them, also pass them on as they are now.
+    /// someone needs them, also pass them on as they are now. `keep`: as for
+    /// `execute_sql`.
     pub(crate) fn write(
         &self,
         rel: &Rel,
         search: &[usize],
+        keep: bool,
         sql: &str,
         args: &[SqlValue],
     ) -> Result<usize> {
         if !self.is_followed(rel, search) {
-            return Ok(self.conn.execute(sql, args)?);
+            return self.execute_sql(keep, sql, args);
         }
         let sql = format!("{sql} RETURNING rowid, {}", names(rel).join(", "));
-        let rows = self.rows_of(rel, &sql, args)?;
+        let rows = self.rows_of(rel, keep, &sql, args)?;
         let n = rows.len();
         self.add_rows(rel, search, &rows)?;
         self.note(rel, rows, true);
         Ok(n)
+    }
+
+    /// Before adding rows. Nothing may read the indexes until `index_new`.
+    pub(crate) fn new_rows(&self, rel: &Rel) -> Result<NewRows> {
+        Ok(NewRows {
+            search: self.live(rel)?,
+            rows: Vec::new(),
+            size: 0,
+        })
+    }
+
+    /// As `write`, for a statement that adds rows.
+    pub(crate) fn add(
+        &self,
+        rel: &Rel,
+        new: &mut NewRows,
+        keep: bool,
+        sql: &str,
+        args: &[SqlValue],
+    ) -> Result<usize> {
+        let read = self.is_read(rel);
+        if new.search.is_empty() && !self.is_watched(rel) {
+            if !read {
+                let n = self.execute_sql(keep, sql, args)?;
+                self.known.hashes.borrow_mut().remove(&rel.name);
+                return Ok(n);
+            }
+            let mut ids = Vec::new();
+            let sql = format!("{sql} RETURNING rowid");
+            let mut each = |r: &dyn SqlRow| {
+                ids.push(r.get_i64(0)?);
+                Ok(())
+            };
+            if keep {
+                self.conn.query_cached(&sql, args, &mut each)?;
+            } else {
+                self.conn.query(&sql, args, &mut each)?;
+            }
+            let n = ids.len();
+            self.note_new(rel, ids.into_iter());
+            return Ok(n);
+        }
+        let sql = format!("{sql} RETURNING rowid, {}", names(rel).join(", "));
+        let rows = self.rows_of(rel, keep, &sql, args)?;
+        let n = rows.len();
+        if read {
+            self.note_new(rel, rows.iter().map(|r| r.0));
+        } else {
+            self.known.hashes.borrow_mut().remove(&rel.name);
+        }
+        for (_, row) in &rows {
+            let len = |c: &usize| match &row[*c] {
+                Value::Text(s) => s.len(),
+                _ => 0,
+            };
+            new.size += new.search.iter().map(len).sum::<usize>();
+        }
+        if self.is_watched(rel) {
+            self.note(rel, rows.clone(), true);
+        }
+        if !new.search.is_empty() {
+            new.rows.extend(rows);
+        }
+        // Splitting them takes some times their size.
+        if new.size > self.limits.memory / 4 {
+            self.index_new(rel, new)?;
+        }
+        Ok(n)
+    }
+
+    pub(crate) fn index_new(&self, rel: &Rel, new: &mut NewRows) -> Result<()> {
+        self.add_rows(rel, &new.search, &new.rows)?;
+        new.rows.clear();
+        new.size = 0;
+        Ok(())
     }
 
     /// Pass on rows that are about to change or go, or just did.
@@ -222,15 +308,26 @@ impl<C: SqlConn> Db<C> {
     }
 
     /// The rows of `rel` that `sql` gives: the rowid, then all columns in order.
-    pub(crate) fn rows_of(&self, rel: &Rel, sql: &str, args: &[SqlValue]) -> Result<Vec<Row>> {
+    pub(crate) fn rows_of(
+        &self,
+        rel: &Rel,
+        keep: bool,
+        sql: &str,
+        args: &[SqlValue],
+    ) -> Result<Vec<Row>> {
         let mut out = Vec::new();
-        self.conn.query(sql, args, &mut |r: &dyn SqlRow| {
-            let one =
-                |(i, c): (usize, &crate::check::Col)| Ok(value(r.get_value(i + 1)?, c.ty.base));
+        let mut each = |r: &dyn SqlRow| {
+            let one = |(i, c): (usize, &Col)| Ok(value(r.get_value(i + 1)?, c.ty.base));
             let row = rel.cols.iter().enumerate().map(one);
-            out.push((r.get_i64(0)?, row.collect::<std::result::Result<_, _>>()?));
+            let row = row.collect::<std::result::Result<_, SqlError>>()?;
+            out.push((r.get_i64(0)?, row));
             Ok(())
-        })?;
+        };
+        if keep {
+            self.conn.query_cached(sql, args, &mut each)?;
+        } else {
+            self.conn.query(sql, args, &mut each)?;
+        }
         Ok(out)
     }
 

@@ -458,3 +458,26 @@ fn others_cannot_write_during_a_transaction() {
     other.run("delete item(id: 1).").unwrap();
     assert_eq!(ask(&mut db, "?- item(X, _, _)."), ["2", "3"]);
 }
+
+/// The connection keeps statements, and `as of` puts a table in front of `t`.
+#[test]
+fn the_same_query_now_and_then() {
+    let mut db = db();
+    db.run(".rel t(id: int, a: text) key id  t(1, old).")
+        .unwrap();
+    db.run("update t(id: 1, a: new).").unwrap();
+    let (mut now, mut then) = (
+        db.prepare("?- t(id: 1, a: A).").unwrap(),
+        db.prepare("?- t(id: 1, a: A) as of 1.").unwrap(),
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            show(&db.run_prepared(&mut now, &[]).unwrap()[0].rows),
+            ["new"]
+        );
+        assert_eq!(
+            show(&db.run_prepared(&mut then, &[]).unwrap()[0].rows),
+            ["old"]
+        );
+    }
+}

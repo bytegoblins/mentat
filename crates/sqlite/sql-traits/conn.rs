@@ -212,9 +212,13 @@ pub trait SqlConn {
     fn column_count(&self, sql: &str) -> Result<usize, SqlError>;
 
     /// As [`SqlConn::query`], but the connection may keep the statement
-    /// prepared for reuse. Only for a single-table statement on the store's
-    /// own bookkeeping tables in which every value that varies is a bound
-    /// parameter, so a reused plan can't go stale on the data.
+    /// prepared for reuse. For statements that run often with the same text, so
+    /// with what varies as parameters.
+    ///
+    /// Where the connection keeps them, it notices changes to the tables that a
+    /// statement names. It doesn't notice a new temporary table with the name of
+    /// another one: don't call this while there is one, unless the statement
+    /// says which database it means.
     fn query_cached(
         &self,
         sql: &str,
@@ -228,6 +232,17 @@ pub trait SqlConn {
     /// [`SqlConn::query_cached`].
     fn execute_cached(&self, sql: &str, params: &[SqlValue]) -> Result<usize, SqlError> {
         self.execute(sql, params)
+    }
+
+    /// As [`SqlConn::query_named`], cached under the rules of
+    /// [`SqlConn::query_cached`].
+    fn query_named_cached(
+        &self,
+        sql: &str,
+        params: &[(&str, SqlValue)],
+        f: &mut dyn FnMut(&dyn SqlRow) -> Result<(), SqlError>,
+    ) -> Result<(), SqlError> {
+        self.query_named(sql, params, f)
     }
 }
 

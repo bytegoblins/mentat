@@ -84,12 +84,35 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         println!("{what:24} {best:9.2} ms  {found:6} found");
     }
-    let mut change = db.prepare("update note(id: $i, body: $t).")?;
-    let t = Instant::now();
-    for i in 0..200 {
-        let args = [("i", Value::Int(i * 7)), ("t", text().as_str().into())];
-        db.run_prepared(&mut change, &args)?;
+    // Small steps, each a transaction of its own.
+    db.run(".rel plain(id: int, body: text) key id")?;
+    for (what, src) in [
+        ("update", "update note(id: $i, body: $t)."),
+        ("insert", "note($i, $t)."),
+        ("insert, no search", "plain($i, $t)."),
+        ("update, no search", "update plain(id: $i, body: $t)."),
+        ("lookup by key", "?- plain(id: $i, body: B)."),
+    ] {
+        let mut p = db.prepare(src)?;
+        let first = if what == "insert" { texts } else { 0 };
+        let new = text();
+        let args = |i: i64| [("i", Value::Int(first + i)), ("t", new.as_str().into())];
+        let n = if what == "lookup by key" { 1 } else { 2 };
+        let t = Instant::now();
+        for i in 0..200.min(texts) {
+            db.run_prepared(&mut p, &args(i)[..n])?;
+        }
+        println!("{what:24} {:9.3} ms", t.elapsed().as_secs_f64() * 5.0);
     }
-    println!("{:24} {:9.2} ms", "update", t.elapsed().as_secs_f64() * 5.0);
+    // All in one transaction, with the index there already.
+    let more = (0..20_000).map(|i| vec![(texts + 1000 + i).into(), text().as_str().into()]);
+    let more: Vec<Vec<Value>> = more.collect();
+    let t = Instant::now();
+    db.insert("note", more)?;
+    println!(
+        "{:24} {:9.2} ms",
+        "20,000 more texts",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
     Ok(())
 }
