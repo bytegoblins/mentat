@@ -1,0 +1,41 @@
+# Property tests of `mentat_datalog` with Ephyra: `make test-ephyra`.
+#
+# A workspace of its own, so that the main one never builds, locks or fetches
+# Ephyra. Its lockfile started as a copy of the main one; a test checks that both
+# still name the same Turso.
+[workspace]
+
+[package]
+name = "mentat_datalog_ephyra"
+description = "Property tests for mentat_datalog"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[dev-dependencies]
+# Pinned: its API still changes.
+ephyra = { git = "https://github.com/datadog-labs/ephyra", rev = "d39a4cfd46596fa921cd5526084b44ca78187368" }
+mentat_datalog = { path = "../datalog" }
+mentat_turso = { path = "../turso" }
+sql_traits = { package = "mentat_sql_traits", path = "../sqlite/sql-traits", version = "=1.22.0" }
+tempfile = "3.27"
+
+# The only profile used here. Fast enough to run many cases, with the checks that
+# a release build drops.
+[profile.ephyra]
+inherits = "release"
+opt-level = 2
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+codegen-units = 16
+incremental = false
+
+[profile.ephyra.package."*"]
+debug = false

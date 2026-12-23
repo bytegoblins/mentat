@@ -1,14 +1,38 @@
 # mentat repository Makefile.
 #
 #   make test              cargo test (default members)
+#   make test-ephyra       property tests of crates/datalog (about a minute)
+#   make ephyra-campaign   the same for longer, with other seeds
 #   make outdated / fix / upgrades   dependency maintenance
 #   make build-fp          release build with frame pointers + debug info (target/prof)
 #   make flamegraph ARGS='-d x.db -f load.script'   profile it, pinned to P-cores
 
-.PHONY: test outdated fix upgrades build-fp flamegraph
+.PHONY: test test-ephyra ephyra-campaign outdated fix upgrades build-fp flamegraph
 
 test:
 	cargo test
+
+# --- Property tests -----------------------------------------------------
+# crates/datalog-ephyra is a workspace of its own with its own lockfile and
+# profile, so nothing else builds Ephyra. It shares target/ (target/ephyra).
+#   make ephyra-campaign EPHYRA_SEED=7 EPHYRA_BUDGET_MS=3600000
+#   make ephyra-campaign EPHYRA_FILTER=histories
+EPHYRA_SEED ?= 1
+EPHYRA_BUDGET_MS ?= 600000
+EPHYRA_FAILURES ?= 20
+EPHYRA_FILTER ?= match_the_reference
+EPHYRA_CARGO = cd crates/datalog-ephyra && CARGO_TARGET_DIR=$(CURDIR)/target
+
+test-ephyra:
+	cd crates/datalog-ephyra && cargo fmt --check
+	$(EPHYRA_CARGO) cargo clippy --locked --profile ephyra --all-targets -- -D warnings
+	$(EPHYRA_CARGO) cargo test --locked --profile ephyra
+
+# Each property gets the whole budget, and they run at the same time.
+ephyra-campaign:
+	$(EPHYRA_CARGO) EPHYRA_SEED=$(EPHYRA_SEED) EPHYRA_BUDGET_MS=$(EPHYRA_BUDGET_MS) \
+		EPHYRA_FAILURES=$(EPHYRA_FAILURES) EPHYRA_TESTS=1000000000 \
+		cargo test --locked --profile ephyra -- $(EPHYRA_FILTER) --nocapture
 
 # --- Maintenance --------------------------------------------------------
 upgrades:

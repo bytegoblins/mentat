@@ -1,0 +1,20 @@
+[package]
+name = "mentat_datalog"
+description = "A small Prolog-style Datalog over typed SQL tables, compiled to SQL"
+publish = false
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+sql_traits = { package = "mentat_sql_traits", path = "../sqlite/sql-traits", version = "=1.22.0" }
+
+[dev-dependencies]
+# Only for its connection. It brings in the old engine, so the library does not depend on it.
+mentat_turso = { path = "../turso", version = "=1.22.0" }
+
+[lints]
+workspace = true

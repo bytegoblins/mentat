@@ -1,0 +1,24 @@
+% Try it:  cargo run -p mentat_datalog --example dl -- :memory: crates/datalog/examples/family.dl
+
+.rel parent(parent: text, child: text)
+
+parent(ann, bob).
+parent(bob, cat).
+parent(bob, col).
+parent(cat, dan).
+
+% A is a grandparent of C if A is a parent of some B, and B is a parent of C.
+grandparent(A, C) :- parent(A, B), parent(B, C).
+
+% Your parents are your ancestors, and so are your parents' ancestors.
+ancestor(A, B) :- parent(A, B).
+ancestor(A, C) :- ancestor(A, B), parent(B, C).
+
+sibling(A, B) :- parent(P, A), parent(P, B), A != B.
+
+?- parent(ann, X).
+?- grandparent(ann, X).
+?- sibling(cat, X).
+?- parent(_, X), not parent(X, _).     % who has no children?
+?- grandparent(ann, dan).
+?- ancestor(ann, X).

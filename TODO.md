@@ -19,6 +19,54 @@ Background and evidence for the review items: the deep-dive write-up
 
 ---
 
+## 0. New engine: `crates/datalog` (started 2026-12-22)
+
+A minimal Datalog on Turso with declared, typed relations in place of the
+`datoms` schema. It is a separate crate, and the `datoms` code below keeps
+working. Language: `crates/datalog/src/lib.rs`. Design, decisions and
+measurements: `research_notes/minimal-datalog-on-turso.md`. Property tests:
+`crates/datalog-ephyra/README.md`.
+
+Built: facts, keys, rules, `not`, sums and counts, recursion with
+`merge min/max`, paths (`parent+`, `parent*`), history with `as of`,
+updates and deletes, existing SQLite tables, `frozen` and `.store`.
+
+Housekeeping:
+- [ ] Commit it: the crate, `crates/datalog-ephyra`, the research notes and
+      `crates/turso/examples` are all untracked so far.
+- [ ] CI: a job for `cargo test -p mentat_datalog` and `make test-ephyra`.
+      Neither runs today, and a plain `cargo test` skips both.
+- [ ] Trim `target/` (8.6 GB on 2026-12-23, of which `target/ephyra` 0.9).
+
+Features, in the suggested order:
+- [ ] **Stored results that follow changes.** `.store` needs `frozen` facts
+      today. Start with insertions; deletes need counts or a recompute.
+- [ ] **Fulltext columns** (a hard requirement above).
+- [ ] **Import a database with its history**, from a `datoms` store.
+- [ ] **Richer paths**: alternatives (`a|b`) and inverses inside a path.
+- [ ] **Rules that add to a stored relation**, next to its facts.
+- [ ] **Lookup by several keys, then pull.** Temporary ids only if missed.
+
+Speed:
+- [ ] Connected components with union-find: 9.6 s through `merge min` on
+      100k nodes and 300k edges.
+- [ ] Count the starts before recursing from them: with 900 of 999 starts
+      wanted, going from each takes 5.0 s against 3.6 s for everything.
+- [ ] Choose indexes from the rules for joins outside recursion. Only keys,
+      whole rows, references and recursive joins get one now.
+- [ ] Store check on opening: 134 ms to hash the Pokédex's 624,000 rows.
+- [ ] `as of` copies each relation changed since. The cost grows with the
+      relation, not with the change.
+
+Testing gaps:
+- [ ] Not covered by the property tests: large ints together with reals,
+      reals that need rounding, others altering a table while it is open,
+      endless rules, and large data.
+
+Paused: the bytecode planner (§3.8a), until this engine is fleshed out.
+
+---
+
 ## 1. Fix now (shared engine; the Turso backend inherits these)
 
 - [x] **Drop unused deps from `mentat_public_traits`.** `tokio` (features
@@ -477,6 +525,8 @@ Each needs its own design note before code.
         Datalog query (both are subqueries joined on entity).
 
 ### 3.8a Compile target: own planner + VDBE bytecode, alongside SQL (decided 2026-12-11)
+
+**Paused (user, 2026-12-22)** until the new engine is fleshed out (§0).
 
 **Decision (user, 2026-12-11):** build mentat's own planner that emits
 Turso VDBE bytecode directly. Keep the Datalog→SQL path alongside it, per

@@ -1,0 +1,917 @@
+// Copyright 2026 the Mentat authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+// this file except in compliance with the License. You may obtain a copy of the
+// License at http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software distributed
+// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+
+//! Resolved rules to SQL.
+//!
+//! Most queries are one statement. Each derived relation becomes a
+//! `MATERIALIZED` CTE without duplicates, so repeats never multiply through
+//! later joins. Before that, what the caller knows is pushed into it: constant
+//! arguments, comparisons with a constant, and base atoms that hold a constant.
+//! In
+//!
+//! ```prolog
+//! can(P, M) :- learns(pokemon: P, move: M).
+//! ?- can(P, M), move(id: M, name: flamethrower).
+//! ```
+//!
+//! `can` is computed with `move(id: M, name: flamethrower)` in its own body.
+//! The caller keeps its copy, so pushing never changes an answer, under `not`
+//! included. Calls that push the same things share one CTE.
+//!
+//! Recursive relations, and those with a `merge`, are temporary tables filled
+//! before the query. The rules that don't read the relation's own group run
+//! once. Then every round runs the others on the rows the last round added
+//! ("semi-naive" evaluation), with one statement for each recursive atom, and
+//! the loop ends when a round adds nothing:
+//!
+//! ```sql
+//! INSERT INTO path SELECT p.c0, e.y FROM path AS p CROSS JOIN edge AS e
+//! WHERE p.rowid > $lo AND p.rowid <= $hi AND e.x = p.c1 ON CONFLICT DO NOTHING
+//! ```
+//!
+//! A `merge` updates rows in place, so there the new rows are found by the
+//! round that wrote them (`r`) instead of by rowid.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+
+use crate::ast::{Agg, Merge, Op, Value};
+use crate::check::{subst, subst_body, IrAtom, IrRule, Schema, L, T};
+use crate::demand::{demand, ours};
+
+#[derive(Default)]
+pub(crate) struct Sql {
+    pub text: String,
+    /// Constants from the program, by parameter name.
+    pub consts: Vec<(String, Value)>,
+    /// The caller's parameters that the statement uses, without `$p_`.
+    pub params: Vec<String>,
+    /// The loop's own parameters that it uses.
+    pub marks: Vec<String>,
+}
+
+pub(crate) struct Loop {
+    /// Table and relation name of each member of the group.
+    pub tables: Vec<(String, String)>,
+    pub merge: bool,
+    /// Its rules calculate, so they could make new values for ever.
+    pub grows: bool,
+    /// Statements for one round, each with the table whose new rows it reads.
+    pub each: Vec<(usize, Sql)>,
+}
+
+pub(crate) enum Step {
+    Fill(Sql),
+    Loop(Loop),
+}
+
+pub(crate) struct Plan {
+    /// Columns of stored relations that need an index.
+    pub needs: BTreeSet<(String, Vec<usize>)>,
+    /// Creates the temporary tables.
+    pub setup: Vec<String>,
+    pub steps: Vec<Step>,
+    pub query: Sql,
+    /// The temporary tables, to drop at the end.
+    pub tables: Vec<String>,
+}
+
+/// A rule read from one recursive atom's new rows.
+struct Delta<'a> {
+    /// The table of each relation in the group.
+    tables: &'a BTreeMap<String, String>,
+    /// The body's recursive atoms, and which of them reads new rows only.
+    atoms: &'a [usize],
+    at: usize,
+    merge: bool,
+}
+
+struct Compiler {
+    /// Our own copy, because `demand` adds relations to it.
+    schema: Rc<Schema>,
+    /// What `demand` made of each call, if anything.
+    demands: HashMap<String, Option<String>>,
+    push: bool,
+    setup: Vec<String>,
+    needs: BTreeSet<(String, Vec<usize>)>,
+    indexes: BTreeSet<(String, Vec<usize>)>,
+    steps: Vec<Step>,
+    tables: Vec<String>,
+    /// What each temporary table holds, to share it.
+    known_tables: HashMap<String, String>,
+    // The statement being written:
+    ctes: Vec<String>,
+    known: HashMap<String, String>,
+    sql: Sql,
+}
+
+/// `row`: also give the rowid of the first atom's row, before the head.
+pub(crate) fn compile(schema: &Schema, query: &IrRule, push: bool, row: bool) -> Plan {
+    let mut c = Compiler {
+        schema: Rc::new(schema.clone()),
+        demands: HashMap::new(),
+        push,
+        setup: Vec::new(),
+        needs: BTreeSet::new(),
+        indexes: BTreeSet::new(),
+        steps: Vec::new(),
+        tables: Vec::new(),
+        known_tables: HashMap::new(),
+        ctes: Vec::new(),
+        known: HashMap::new(),
+        sql: Sql::default(),
+    };
+    let query = c.statement(|c| {
+        let mut text = c.select(query, row);
+        if query.head.is_empty() && !row {
+            text += " LIMIT 1";
+        }
+        format!("{}{text}", c.with())
+    });
+    for (table, cols) in &c.indexes {
+        let name = temp_index(table, cols);
+        let cols: Vec<String> = cols.iter().map(|i| format!("c{i}")).collect();
+        c.setup.push(format!(
+            "CREATE INDEX temp.{name} ON {} ({})",
+            quote(table),
+            cols.join(", ")
+        ));
+    }
+    Plan {
+        needs: c.needs,
+        setup: c.setup,
+        steps: c.steps,
+        query,
+        tables: c.tables,
+    }
+}
+
+pub(crate) fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The index on these columns of a stored relation.
+pub(crate) fn index_name(rel: &str, cols: &[&str]) -> String {
+    quote(&format!("_dl_{rel}.{}", cols.join(".")))
+}
+
+fn temp_index(table: &str, cols: &[usize]) -> String {
+    let cols: Vec<String> = cols.iter().map(|i| format!("c{i}")).collect();
+    quote(&format!("{table}.{}", cols.join(".")))
+}
+
+/// The positive atoms in the order to join them, starting from the new rows of
+/// atom `at` and then always taking the one with the most known columns. Also
+/// the atoms that need an index, `not` included, and on which columns.
+fn join_order(schema: &Schema, rule: &IrRule, at: usize) -> (Vec<usize>, Vec<(usize, Vec<usize>)>) {
+    let mut bound: BTreeSet<&str> = BTreeSet::new();
+    let (mut order, mut indexes) = (Vec::new(), Vec::new());
+    let mut left: Vec<usize> = (0..rule.body.len())
+        .filter(|i| matches!(rule.body[*i], L::Is(_)))
+        .collect();
+    // Columns with a value: first those joined to an earlier atom, then those
+    // that a constant fixes.
+    let known = |a: &IrAtom, bound: &BTreeSet<&str>| -> (Vec<usize>, Vec<usize>) {
+        let (mut joined, mut fixed) = (Vec::new(), Vec::new());
+        for (i, t) in a.args.iter().enumerate() {
+            let Some(t) = t else { continue };
+            let mut all = true;
+            t.each_var(&mut |v| all &= bound.contains(v));
+            if t.fixed() && *t != T::Const(Value::Null) {
+                fixed.push(i);
+            } else if all && !t.fixed() {
+                joined.push(i);
+            }
+        }
+        (joined, fixed)
+    };
+    // The columns to index, unless an index already leads to the rows. One
+    // that finds them by a constant alone doesn't: in `edge(road, X, Y)` that
+    // is every road. Nor is another index enough then, because the database
+    // often prefers the one that starts with the constant.
+    let index = |a: &IrAtom, (joined, fixed): (Vec<usize>, Vec<usize>)| {
+        let width = a.args.len();
+        let have: Vec<Vec<usize>> = match (schema.stored(&a.rel), schema.merge(&a.rel)) {
+            (Some(r), _) => r.indexes.clone(),
+            (_, Some((m, _))) => vec![(0..width).filter(|i| *i != m).collect()],
+            _ => vec![(0..width).collect()],
+        };
+        let wanted = if joined.is_empty() { &fixed } else { &joined };
+        let prefix = |ix: &Vec<usize>| -> Vec<usize> {
+            let known = |i: &&usize| joined.contains(i) || fixed.contains(i);
+            ix.iter().take_while(known).copied().collect()
+        };
+        let prefixes: Vec<Vec<usize>> = have.iter().map(prefix).collect();
+        let good = |p: &Vec<usize>| p.iter().any(|i| wanted.contains(i));
+        let lures = prefixes.iter().any(|p| !p.is_empty() && !good(p));
+        if wanted.is_empty() || (prefixes.iter().any(good) && !lures) {
+            return None;
+        }
+        Some([joined, fixed].concat())
+    };
+    let mut next = Some(at);
+    while let Some(i) = next {
+        left.retain(|l| *l != i);
+        if let L::Is(a) = &rule.body[i] {
+            if i != at {
+                indexes.extend(index(a, known(a, &bound)).map(|c| (i, c)));
+            }
+            for t in a.args.iter().flatten() {
+                if let T::Var(v) = t {
+                    bound.insert(v);
+                }
+            }
+        }
+        order.push(i);
+        let score = |i: &usize| {
+            let (L::Is(a) | L::Not(a)) = &rule.body[*i] else {
+                return Default::default();
+            };
+            let (joined, fixed) = known(a, &bound);
+            let key = schema.rels.get(&a.rel).map_or(&[][..], |r| &r.key);
+            let one =
+                !key.is_empty() && key.iter().all(|k| joined.contains(k) || fixed.contains(k));
+            (one, !joined.is_empty(), joined.len() + fixed.len())
+        };
+        // `max_by_key` takes the last of equals; the first is the author's order.
+        next = left.iter().rev().copied().max_by_key(score);
+    }
+    for (i, l) in rule.body.iter().enumerate() {
+        if let L::Not(a) = l {
+            indexes.extend(index(a, known(a, &bound)).map(|c| (i, c)));
+        }
+    }
+    (order, indexes)
+}
+
+struct Parts {
+    head: Vec<String>,
+    from: Vec<String>,
+    cond: Vec<String>,
+    /// Only where the head has sums or counts.
+    group: Vec<String>,
+    /// The order of `from` matters.
+    ordered: bool,
+}
+
+impl Parts {
+    /// Always with a `WHERE`, which `ON CONFLICT` needs before it.
+    fn rest(&self) -> String {
+        let join = if self.ordered { " CROSS JOIN " } else { ", " };
+        let mut s = String::new();
+        if !self.from.is_empty() {
+            s += &format!(" FROM {}", self.from.join(join));
+        }
+        let cond = self.cond.join(" AND ");
+        s = s + " WHERE " + if cond.is_empty() { "1" } else { &cond };
+        if !self.group.is_empty() {
+            s += &format!(" GROUP BY {}", self.group.join(", "));
+        }
+        s
+    }
+}
+
+impl Compiler {
+    /// Write one statement. Others may have to be written on the way.
+    fn statement(&mut self, f: impl FnOnce(&mut Self) -> String) -> Sql {
+        let ctes = std::mem::take(&mut self.ctes);
+        let known = std::mem::take(&mut self.known);
+        let sql = std::mem::take(&mut self.sql);
+        let text = f(self);
+        self.ctes = ctes;
+        self.known = known;
+        let done = std::mem::replace(&mut self.sql, sql);
+        Sql { text, ..done }
+    }
+
+    fn with(&self) -> String {
+        if self.ctes.is_empty() {
+            String::new()
+        } else {
+            format!("WITH {}\n", self.ctes.join(",\n"))
+        }
+    }
+
+    fn mark(&mut self, name: String) -> String {
+        if !self.sql.marks.contains(&name) {
+            self.sql.marks.push(name.clone());
+        }
+        name
+    }
+
+    fn value(&mut self, t: &T, vars: &HashMap<String, String>) -> String {
+        match t {
+            // `check` leaves no unbound variable.
+            T::Var(v) => vars.get(v).cloned().unwrap_or_else(|| "NULL".into()),
+            T::Const(v) => {
+                let name = format!("$k{}", self.sql.consts.len());
+                self.sql.consts.push((name.clone(), v.clone()));
+                name
+            }
+            T::Param(p) => {
+                if !self.sql.params.contains(p) {
+                    self.sql.params.push(p.clone());
+                }
+                format!("$p_{p}")
+            }
+            T::Calc(op, a, b) => {
+                let (a, b) = (self.value(a, vars), self.value(b, vars));
+                format!("({a} {} {b})", op.sql())
+            }
+            T::Fits(t) => {
+                // `abs` of the smallest int is an error. It depends on the
+                // value, or the database would compute it ahead of time.
+                let v = self.value(t, vars);
+                format!(
+                    "CASE typeof({v}) WHEN 'real' \
+                     THEN abs(({v} IS NULL) - 9223372036854775807 - 1) ELSE {v} END"
+                )
+            }
+        }
+    }
+
+    fn column(&self, a: &IrAtom, i: usize) -> String {
+        match self.schema.stored(&a.rel) {
+            Some(r) => r.cols[i].exact(),
+            None => format!("c{i}"),
+        }
+    }
+
+    fn source(&mut self, a: &IrAtom, rule: &IrRule, delta: Option<&Delta>) -> String {
+        if let Some(r) = self.schema.stored(&a.rel) {
+            let counted = |a: &Option<Agg>| matches!(a, Some(Agg::Sum | Agg::Count));
+            if r.unique || !rule.aggs.iter().any(counted) {
+                return quote(&r.table);
+            }
+            // Repeated rows are one fact.
+            let cols: Vec<String> = r
+                .cols
+                .iter()
+                .map(|c| format!("{} AS {}", c.exact(), quote(&c.sql)))
+                .collect();
+            return format!(
+                "(SELECT DISTINCT {} FROM {})",
+                cols.join(", "),
+                quote(&r.table)
+            );
+        }
+        if let Some(t) = delta.and_then(|d| d.tables.get(&a.rel)) {
+            return format!("temp.{}", quote(t));
+        }
+        if let Some(rel) = self.demand(a, rule) {
+            let args = a.args.clone();
+            return self.source(&IrAtom { rel, args }, rule, delta);
+        }
+        // A CTE inside a loop would be computed again every round.
+        let table = delta.is_some()
+            || self.schema.groups.contains_key(&a.rel)
+            || self.schema.merge(&a.rel).is_some();
+        if table {
+            format!("temp.{}", quote(&self.table(a, rule)))
+        } else {
+            self.cte(a, rule)
+        }
+    }
+
+    /// `fill`: join in the order written, as for a recursion's first rows.
+    fn parts(&mut self, rule: &IrRule, delta: Option<&Delta>, fill: bool) -> Parts {
+        // Start from new rows, or from the values that `demand` found.
+        let first = match (delta, rule.body.first()) {
+            (Some(d), _) => Some(d.at),
+            (None, Some(L::Is(a))) if ours(&a.rel) && rule.aggs.is_empty() => Some(0),
+            _ => None,
+        };
+        let (order, indexes) = match first {
+            None => ((0..rule.body.len()).collect(), Vec::new()),
+            Some(at) => join_order(&self.schema, rule, at),
+        };
+        let ordered = first.is_some() || fill;
+        let mut vars: HashMap<String, String> = HashMap::new();
+        let (mut from, mut cond) = (Vec::new(), Vec::new());
+        // Conditions wait until every variable has a column.
+        let mut wait: Vec<(String, &T)> = Vec::new();
+        for l in order {
+            let L::Is(a) = &rule.body[l] else { continue };
+            let alias = format!("t{}", from.len());
+            let source = self.source(a, rule, delta);
+            let index = self.indexed(a, l, &source, &indexes);
+            from.push(format!("{source} AS {alias}{index}"));
+            if let Some(d) = delta.filter(|d| d.atoms.contains(&l)) {
+                cond.extend(self.window(d, l, &a.rel, &alias));
+            }
+            for (i, t) in a.args.iter().enumerate() {
+                let Some(t) = t else { continue };
+                let col = format!("{alias}.{}", self.column(a, i));
+                match t {
+                    T::Const(Value::Null) => cond.push(format!("{col} IS NULL")),
+                    T::Var(v) if !vars.contains_key(v) => {
+                        let rel = self.schema.rels.get(&a.rel);
+                        if rel.is_some_and(|r| r.cols[i].nullable) {
+                            cond.push(format!("{col} IS NOT NULL"));
+                        }
+                        vars.insert(v.clone(), col);
+                    }
+                    t => wait.push((col, t)),
+                }
+            }
+        }
+        for (col, t) in wait {
+            cond.push(format!("{col} = {}", self.value(t, &vars)));
+        }
+        for (n, l) in rule.body.iter().enumerate() {
+            match l {
+                L::Is(_) => {}
+                L::Cmp(op, a, b) => {
+                    let (a, b) = (self.value(a, &vars), self.value(b, &vars));
+                    cond.push(format!("{a} {} {b}", op.sql()));
+                }
+                L::Not(a) => {
+                    let source = self.source(a, rule, delta);
+                    let index = self.indexed(a, n, &source, &indexes);
+                    let mut inner = Vec::new();
+                    for (i, t) in a.args.iter().enumerate() {
+                        let Some(t) = t else { continue };
+                        let col = format!("n.{}", self.column(a, i));
+                        inner.push(if *t == T::Const(Value::Null) {
+                            format!("{col} IS NULL")
+                        } else {
+                            format!("{col} = {}", self.value(t, &vars))
+                        });
+                    }
+                    let mut s = format!("NOT EXISTS (SELECT 1 FROM {source} AS n{index}");
+                    if !inner.is_empty() {
+                        s += &format!(" WHERE {}", inner.join(" AND "));
+                    }
+                    cond.push(s + ")");
+                }
+            }
+        }
+        let mut head: Vec<String> = Vec::new();
+        for (i, t) in rule.head.iter().enumerate() {
+            let count = matches!(rule.aggs.get(i), Some(Some(Agg::Count)));
+            head.push(if count {
+                String::new()
+            } else {
+                self.value(t, &vars)
+            });
+        }
+        let mut group = Vec::new();
+        for (h, agg) in head.iter_mut().zip(&rule.aggs) {
+            *h = match agg {
+                None => {
+                    group.push(h.clone());
+                    continue;
+                }
+                Some(Agg::Sum) => format!("sum({h})"),
+                Some(Agg::Count) => "count(*)".into(),
+                Some(Agg::Distinct) => format!("count(DISTINCT {h})"),
+                Some(Agg::Min) => format!("min({h})"),
+                Some(Agg::Max) => format!("max({h})"),
+            };
+        }
+        if group.is_empty() && !rule.aggs.is_empty() {
+            // Without a GROUP BY, no matches would still give a row.
+            group.push("1 = 1".into());
+        }
+        Parts {
+            head,
+            from,
+            cond,
+            group,
+            ordered,
+        }
+    }
+
+    /// Names the index made for this lookup. Left to itself, the database often
+    /// prefers one that starts with a constant.
+    fn indexed(
+        &mut self,
+        a: &IrAtom,
+        l: usize,
+        source: &str,
+        of: &[(usize, Vec<usize>)],
+    ) -> String {
+        let Some((_, cols)) = of.iter().find(|i| i.0 == l) else {
+            return String::new();
+        };
+        let name = match self.schema.stored(&a.rel) {
+            Some(r) => {
+                self.needs.insert((a.rel.clone(), cols.clone()));
+                let cols: Vec<&str> = cols.iter().map(|i| r.cols[*i].name.as_str()).collect();
+                index_name(&r.name, &cols)
+            }
+            None => {
+                // Only a table can have an index.
+                let Some(table) = source.strip_prefix("temp.") else {
+                    return String::new();
+                };
+                let table = table.trim_matches('"');
+                self.indexes.insert((table.to_string(), cols.clone()));
+                temp_index(table, cols)
+            }
+        };
+        format!(" INDEXED BY {name}")
+    }
+
+    /// Which rows a recursive atom reads: new ones for the atom at `d.at`. Two
+    /// atoms both reading new rows would find each pair twice, so atoms before
+    /// it read only older rows, and atoms after it all rows up to this round.
+    fn window(&mut self, d: &Delta, l: usize, rel: &str, alias: &str) -> Vec<String> {
+        if d.merge {
+            if l != d.at {
+                return Vec::new();
+            }
+            return vec![format!("{alias}.r = {}", self.mark("$round".into()))];
+        }
+        let n = d.tables.keys().position(|r| r == rel).unwrap_or(0);
+        let mut out = Vec::new();
+        if l == d.at {
+            out.push(format!("{alias}.rowid > {}", self.mark(format!("$lo{n}"))));
+        }
+        let top = if l < d.at { "$lo" } else { "$hi" };
+        out.push(format!(
+            "{alias}.rowid <= {}",
+            self.mark(format!("{top}{n}"))
+        ));
+        out
+    }
+
+    fn select(&mut self, rule: &IrRule, row: bool) -> String {
+        let mut p = self.parts(rule, None, false);
+        if row {
+            p.head.insert(0, "t0.rowid".into());
+        }
+        let head: Vec<String> = p
+            .head
+            .iter()
+            .enumerate()
+            .map(|(i, h)| format!("{h} AS c{i}"))
+            .collect();
+        let head = if head.is_empty() {
+            "1".to_string()
+        } else {
+            format!("DISTINCT {}", head.join(", "))
+        };
+        format!("SELECT {head}{}", p.rest())
+    }
+
+    /// Add what a rule for `rel` finds to `table`.
+    fn insert(&mut self, rel: &str, table: &str, rule: &IrRule, delta: Option<&Delta>) -> Sql {
+        let merge = self.schema.merge(rel);
+        self.statement(|c| {
+            let p = c.parts(rule, delta, true);
+            let mut cols: Vec<String> = (0..p.head.len()).map(|i| format!("c{i}")).collect();
+            let rest = p.rest();
+            let mut head = p.head;
+            let table = quote(table);
+            let Some((m, how)) = merge else {
+                let cols = cols.join(", ");
+                return format!(
+                    "INSERT INTO temp.{table} ({cols})\n{}SELECT {}{rest} \
+                     ON CONFLICT ({cols}) DO NOTHING",
+                    c.with(),
+                    head.join(", ")
+                );
+            };
+            let others = |list: &[String], none: &str| {
+                let mut l = list.to_vec();
+                l.remove(m);
+                if l.is_empty() {
+                    none.to_string()
+                } else {
+                    l.join(", ")
+                }
+            };
+            let (group, key) = (others(&head, "1 = 1"), others(&cols, "one"));
+            let better = match how {
+                Merge::Min => "<",
+                Merge::Max => ">",
+            };
+            head[m] = format!("{}({})", how.name(), head[m]);
+            head.push(match delta {
+                Some(_) => c.mark("$next".into()),
+                None => "0".into(),
+            });
+            cols.push("r".into());
+            format!(
+                "INSERT INTO temp.{table} ({})\n{}SELECT {}{rest} GROUP BY {group} \
+                 ON CONFLICT ({key}) DO UPDATE SET c{m} = excluded.c{m}, r = excluded.r \
+                 WHERE excluded.c{m} {better} {table}.c{m}",
+                cols.join(", "),
+                c.with(),
+                head.join(", "),
+            )
+        })
+    }
+
+    /// The columns of `rel` whose value the caller may fix before `rel` is
+    /// computed. Not the merged one: the smallest value above 5 isn't the
+    /// smallest value, when that is above 5. In a recursive relation, only
+    /// those that every recursive call passes on unchanged.
+    fn open(&self, rel: &str, width: usize) -> Vec<bool> {
+        if !self.push {
+            return vec![false; width];
+        }
+        let mut open = vec![true; width];
+        if let Some((m, _)) = self.schema.merge(rel) {
+            open[m] = false;
+        }
+        for r in self.schema.rules.get(rel).into_iter().flatten() {
+            for (open, agg) in open.iter_mut().zip(&r.aggs) {
+                *open &= agg.is_none();
+            }
+        }
+        match self.schema.groups.get(rel) {
+            None => {}
+            Some(group) if group.len() > 1 => open.fill(false),
+            Some(_) => {
+                for r in &self.schema.rules[rel] {
+                    for l in self.schema.recursive_atoms(rel, r) {
+                        let L::Is(a) = &r.body[l] else { continue };
+                        for (i, open) in open.iter_mut().enumerate() {
+                            *open &= a.args[i].as_ref() == Some(&r.head[i]);
+                        }
+                    }
+                }
+            }
+        }
+        open
+    }
+
+    /// What `caller` knows about the rows it wants from `call`.
+    fn wants(&self, call: &IrAtom, caller: &IrRule) -> (Vec<Option<T>>, Vec<L>) {
+        let open = self.open(&call.rel, call.args.len());
+        let given = call
+            .args
+            .iter()
+            .zip(&open)
+            .map(|(t, open)| t.clone().filter(|t| *open && t.fixed()))
+            .collect();
+        (given, self.guards(call, caller, &open))
+    }
+
+    /// The relation to read instead of a recursive one, if what `caller` knows
+    /// can start the recursion.
+    fn demand(&mut self, call: &IrAtom, caller: &IrRule) -> Option<String> {
+        if !self.push || ours(&call.rel) || !self.schema.groups.contains_key(&call.rel) {
+            return None;
+        }
+        let merge = self.schema.merge(&call.rel).map(|m| m.0);
+        let any: Vec<bool> = (0..call.args.len()).map(|i| Some(i) != merge).collect();
+        let fixed = |(t, any): (&Option<T>, &bool)| t.clone().filter(|t| *any && t.fixed());
+        let given: Vec<Option<T>> = call.args.iter().zip(&any).map(fixed).collect();
+        let guards = self.guards(call, caller, &any);
+        let id = format!("{} {given:?} {guards:?}", call.rel);
+        if let Some(done) = self.demands.get(&id) {
+            return done.clone();
+        }
+        let open = self.open(&call.rel, call.args.len());
+        let schema = Rc::make_mut(&mut self.schema);
+        let out = demand(schema, &call.rel, &given, &guards, &open, &slot);
+        self.demands.insert(id, out.clone());
+        out
+    }
+
+    /// A rule with the caller's knowledge added, or nothing if it can't match.
+    fn adapt(rule: &IrRule, given: &[Option<T>], guards: &[L]) -> Option<IrRule> {
+        let mut r = rule.clone();
+        for (i, g) in given.iter().enumerate() {
+            let Some(g) = g else { continue };
+            match r.head[i].clone() {
+                T::Var(v) => {
+                    subst_body(&mut r.body, &v, g);
+                    r.head.iter_mut().for_each(|t| subst(t, &v, g));
+                }
+                h if h == *g => {}
+                T::Const(_) if matches!(g, T::Const(_)) => return None,
+                h => r.body.push(L::Cmp(Op::Eq, h, g.clone())),
+            }
+        }
+        // Rules of ours have variables called like slots, so first give the
+        // slots other names. One by one, a slot could be replaced twice.
+        let mut extra = guards.to_vec();
+        let other = |i: usize| format!("#slot{i}");
+        for i in 0..r.head.len() {
+            subst_body(&mut extra, &slot(i), &T::Var(other(i)));
+        }
+        for (i, h) in r.head.iter().enumerate() {
+            subst_body(&mut extra, &other(i), h);
+        }
+        r.body.extend(extra);
+        Some(r)
+    }
+
+    /// The CTE for a call to a derived relation from `caller`.
+    fn cte(&mut self, call: &IrAtom, caller: &IrRule) -> String {
+        let (given, guards) = self.wants(call, caller);
+        let id = format!("{} {given:?} {guards:?}", call.rel);
+        if let Some(name) = self.known.get(&id) {
+            return name.clone();
+        }
+        let schema = Rc::clone(&self.schema);
+        let mut parts = Vec::new();
+        for r in &schema.rules[&call.rel] {
+            if let Some(r) = Self::adapt(r, &given, &guards) {
+                parts.push(self.select(&r, false));
+            }
+        }
+        let width = call.args.len();
+        if parts.is_empty() {
+            parts.push(format!("SELECT {} WHERE 0", vec!["NULL"; width].join(", ")));
+        }
+        let name = quote(&format!("_dl_{}_{}", call.rel, self.ctes.len()));
+        let cols: Vec<String> = (0..width).map(|i| format!("c{i}")).collect();
+        self.ctes.push(format!(
+            "{name}({}) AS MATERIALIZED ({})",
+            cols.join(", "),
+            parts.join(" UNION ")
+        ));
+        self.known.insert(id, name.clone());
+        name
+    }
+
+    /// The temporary table for a call from `caller`, with the steps that fill
+    /// it and the rest of its recursive group.
+    fn table(&mut self, call: &IrAtom, caller: &IrRule) -> String {
+        let (given, guards) = self.wants(call, caller);
+        let id = |rel: &str| format!("{rel} {given:?} {guards:?}");
+        if let Some(name) = self.known_tables.get(&id(&call.rel)) {
+            return name.clone();
+        }
+        let schema = Rc::clone(&self.schema);
+        let group = match schema.groups.get(&call.rel) {
+            Some(g) => g.clone(),
+            None => vec![call.rel.clone()],
+        };
+        let mut tables = BTreeMap::new();
+        for rel in &group {
+            let name = format!("_dl_t{}_{rel}", self.tables.len());
+            self.tables.push(name.clone());
+            // A larger group shares nothing with its callers, but its members
+            // differ in width, so each has its own list of nothings.
+            let width = self.width(rel);
+            let id = if *rel == call.rel {
+                id(rel)
+            } else {
+                format!("{rel} {:?} []", vec![None::<T>; width])
+            };
+            self.known_tables.insert(id, name.clone());
+            let ddl = self.create(rel, &name);
+            self.setup.push(ddl);
+            tables.insert(rel.clone(), name);
+        }
+
+        let (mut fill, mut each, mut grows) = (Vec::new(), Vec::new(), false);
+        for (rel, table) in &tables {
+            for r in schema.rules.get(rel).into_iter().flatten() {
+                let atoms = schema.recursive_atoms(rel, r);
+                if atoms.is_empty() {
+                    if let Some(r) = Self::adapt(r, &given, &guards) {
+                        fill.push(Step::Fill(self.insert(rel, table, &r, None)));
+                    }
+                    continue;
+                }
+                grows |= r.head.iter().any(|t| matches!(t, T::Calc(..) | T::Fits(_)));
+                for at in &atoms {
+                    let L::Is(a) = &r.body[*at] else { continue };
+                    let from = tables.keys().position(|t| *t == a.rel).unwrap_or(0);
+                    let delta = Delta {
+                        tables: &tables,
+                        atoms: &atoms,
+                        at: *at,
+                        merge: schema.merge(rel).is_some(),
+                    };
+                    each.push((from, self.insert(rel, table, r, Some(&delta))));
+                }
+            }
+        }
+        self.steps.extend(fill);
+        let name = tables[&call.rel].clone();
+        if !each.is_empty() {
+            self.steps.push(Step::Loop(Loop {
+                tables: tables.into_iter().map(|(rel, t)| (t, rel)).collect(),
+                merge: schema.merge(&call.rel).is_some(),
+                grows,
+                each,
+            }));
+        }
+        name
+    }
+
+    fn width(&self, rel: &str) -> usize {
+        match self.schema.rels.get(rel) {
+            Some(r) => r.cols.len(),
+            None => self.schema.derived[rel].len(),
+        }
+    }
+
+    /// STRICT, so that an int too large to store is an error, not a real.
+    fn create(&self, rel: &str, table: &str) -> String {
+        let types: Vec<&str> = match self.schema.rels.get(rel) {
+            Some(r) => r.cols.iter().map(|c| c.ty.base.sql()).collect(),
+            None => self.schema.derived[rel]
+                .iter()
+                .map(|t| t.base.sql())
+                .collect(),
+        };
+        let mut cols: Vec<String> = types
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("c{i} {t} NOT NULL"))
+            .collect();
+        let merge = self.schema.merge(rel);
+        let mut key: Vec<String> = (0..types.len())
+            .filter(|i| merge.is_none_or(|m| m.0 != *i))
+            .map(|i| format!("c{i}"))
+            .collect();
+        if merge.is_some() {
+            cols.push("r INTEGER NOT NULL".into());
+        }
+        if key.is_empty() {
+            cols.push("one INTEGER NOT NULL DEFAULT 1".into());
+            key.push("one".into());
+        }
+        let name = quote(table);
+        let mut s = format!(
+            "CREATE TEMP TABLE {name} ({}, UNIQUE ({})) STRICT",
+            cols.join(", "),
+            key.join(", ")
+        );
+        if merge.is_some() && self.schema.groups.contains_key(rel) {
+            let index = quote(&format!("{table}.r"));
+            s += &format!(";\nCREATE INDEX temp.{index} ON {name} (r)");
+        }
+        s
+    }
+
+    /// The caller's conditions that also limit the callee's rows, written over
+    /// its columns (`slot`). A variable the callee doesn't see becomes "any
+    /// value", which is weaker, so the result still follows from the caller.
+    ///
+    /// Under a sum or count, an extra atom would count each match once for every
+    /// row it finds, so there it must find at most one: its key is known.
+    fn guards(&self, call: &IrAtom, caller: &IrRule, open: &[bool]) -> Vec<L> {
+        let formal = |t: &T| {
+            call.args
+                .iter()
+                .zip(open)
+                .position(|(a, open)| *open && matches!(t, T::Var(_)) && a.as_ref() == Some(t))
+                .map(|i| T::Var(slot(i)))
+        };
+        let mut rules = self.schema.rules.get(&call.rel).into_iter().flatten();
+        let summed = rules.any(|r| !r.aggs.is_empty());
+        let mut out: Vec<L> = Vec::new();
+        for l in &caller.body {
+            let g = match l {
+                L::Is(a) if self.schema.stored(&a.rel).is_some() => {
+                    if !a.args.iter().flatten().any(T::fixed) {
+                        continue;
+                    }
+                    let mut linked = false;
+                    let args = a
+                        .args
+                        .iter()
+                        .map(|t| match t.as_ref()? {
+                            t if t.fixed() => Some(t.clone()),
+                            t => formal(t).inspect(|_| linked = true),
+                        })
+                        .collect();
+                    let args: Vec<Option<T>> = args;
+                    let one = self.schema.stored(&a.rel).is_some_and(|r| {
+                        !r.key.is_empty() && r.key.iter().all(|k| args[*k].is_some())
+                    });
+                    if !linked || (summed && !one) {
+                        continue;
+                    }
+                    L::Is(IrAtom {
+                        rel: a.rel.clone(),
+                        args,
+                    })
+                }
+                L::Cmp(op, a, b) => match (formal(a), formal(b), a, b) {
+                    (Some(x), Some(y), ..) => L::Cmp(*op, x, y),
+                    (Some(x), None, _, T::Const(_) | T::Param(_)) => L::Cmp(*op, x, b.clone()),
+                    (None, Some(y), T::Const(_) | T::Param(_), _) => L::Cmp(*op, a.clone(), y),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if !out.contains(&g) {
+                out.push(g);
+            }
+        }
+        out
+    }
+}
+
+/// Stands for the callee's column `i`. `#` can't appear in a variable's name.
+fn slot(i: usize) -> String {
+    format!("#{i}")
+}

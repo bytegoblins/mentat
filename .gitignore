@@ -107,3 +107,6 @@ docs/.jekyll-metadata
 # Profiling output (make flamegraph)
 /perf.data*
 /flamegraph*.svg
+
+# Failing inputs that Ephyra remembers (make test-ephyra)
+.ephyra/

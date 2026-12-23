@@ -1646,6 +1646,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mentat_datalog"
+version = "1.22.0"
+dependencies = [
+ "mentat_sql_traits",
+ "mentat_turso",
+]
+
+[[package]]
 name = "mentat_db"
 version = "1.22.0"
 dependencies = [
