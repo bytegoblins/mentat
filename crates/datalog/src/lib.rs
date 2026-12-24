@@ -81,6 +81,46 @@
 //! Declarations and rules hold for the whole program, wherever they stand.
 //! Facts and changes run in the order written, and queries see the result.
 //!
+//! # Integrity constraints
+//!
+//! A headless rule forbids any match of its body. In Prolog the same spelling
+//! introduces a directive. Here it declares a persistent denial constraint.
+//!
+//! ```prolog
+//! .rel edge(a: int, b: int)
+//! :- edge+(N, N).
+//! edge(1, 2).
+//! ```
+//!
+//! Adding `edge(2, 1).` would complete a cycle. The error shows the constraint and up to
+//! three matches with their rows, also as data in [`Error::violated`]. The entire
+//! transaction rolls back. In a [`Db::begin`]
+//! transaction you can repair an intermediate violation before [`Transaction::commit`].
+//! Declaring a constraint checks existing facts at that same boundary.
+//!
+//! A write transaction checks the constraints that it can have broken, also through rules,
+//! and mostly looks only at the rows that changed. That relies on the constraint having
+//! held before. It checks everything after a change to rules or columns, after your own
+//! SQL through [`Db::conn`], and after very many changes, or if something changes that a
+//! constraint reads through a sum, a `match`, or a recursion that isn't a path.
+//!
+//! If a check can't finish, because a number gets too large or a rule never ends, the
+//! transaction rolls back too, and the error names the constraint.
+//! SQL of other programs bypasses these checks, and a later write may not find what it broke.
+//! [`Db::violations`] does: it checks everything, and lists what breaks each constraint.
+//!
+//! A constraint cannot take parameters. To remove one, repeat it after `delete`, with any
+//! names for its variables. That comes first in a program, so one program can rename a
+//! column and replace the constraints that use it:
+//!
+//! ```prolog
+//! delete :- person(age: A), A < 0.
+//! .change person(id: int, years was age: int) key id
+//! :- person(years: A), A < 0.
+//! ```
+//!
+//! If there is no such constraint, nothing happens, so the program can run again.
+//!
 //! # Changes and history
 //!
 //! ```prolog
@@ -102,6 +142,9 @@
 //! transactions: each [`Db::run`] outside [`Db::begin`] is one, if it changed
 //! something. Today's rules apply. A relation's first load is where its history starts, and looking
 //! further back is an error. `.rel seen(url: text) no history` keeps none.
+//!
+//! Change such relations only through a program. If SQL of your own overwrites or deletes
+//! a row, its old values aren't kept, and `as of` shows the new ones for earlier times too.
 //!
 //! # Other columns for a relation
 //!
@@ -224,7 +267,8 @@
 //!
 //! All rows have to be written in that one way, and so are ours: a time that doesn't fit,
 //! such as half a second in `unix`, is an error. If a key or a reference is such a column,
-//! we add an index for it.
+//! we add an index for it. A column for numbers turns some texts into numbers, such as
+//! `"001"` into 1, so writing such a `text` to it is an error too.
 //!
 //! `.change` declares such a table again, for instance after someone else has added a
 //! column, but doesn't alter it.
@@ -335,6 +379,10 @@
 //! "too large": the database adds ints one by one, and gives up if a part of the sum
 //! doesn't fit, even if all of it would.
 //!
+//! In the same way, whether a sum along a path gets too large can depend on where the
+//! search starts, and that on what else a query asks for. So the same rules may give an
+//! answer to one query and refuse another. An answer that is given is right.
+//!
 //! # What others write
 //!
 //! Stored results and indexes for `match` have to notice when somebody else changes the
@@ -348,12 +396,17 @@
 //!   Turso locks it;
 //! - SQL through [`Db::conn`], and through other connections of this program;
 //! - another [`Db`] in this program. Each notices what the others change, also rules
-//!   and declarations, at the start of its next transaction.
+//!   and declarations, at the start of its next transaction;
+//! - what our own writes set off: triggers of others, foreign keys if they are switched
+//!   on, `ON CONFLICT REPLACE`, and a second relation for the same table. We can't tell
+//!   which rows such a write changed, so all stored results are compared with the rows, or
+//!   made again, after each one.
 //!
 //! It doesn't cover a program that switches triggers off, or that takes one away and puts
 //! the same one back. Who deletes our `_dl_` tables has to drop the triggers as well, or
 //! writing to those tables fails. The triggers go when nothing needs them any more and
-//! we next write to the table. Watchers only hear of changes through their own `Db`.
+//! we next write to the table. Watchers only hear of rows that their own `Db` wrote
+//! itself, and history has only those too, not what a trigger did.
 //!
 //! # Fast joins
 //!
@@ -418,6 +471,7 @@ mod db;
 mod demand;
 mod error;
 mod follow;
+mod guard;
 mod idle;
 mod parse;
 mod past;
@@ -431,6 +485,7 @@ mod stats;
 mod store;
 mod transaction;
 mod types;
+mod violations;
 mod watch;
 
 pub use ast::Value;
@@ -441,4 +496,5 @@ pub use prepare::Prepared;
 pub use pull::{Key, Node, Row};
 pub use search::find_words;
 pub use transaction::Transaction;
+pub use violations::{Constraint, ConstraintState, Match, Violation, Violations};
 pub use watch::{Changes, RelationChanges, WatchId};

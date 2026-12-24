@@ -60,6 +60,11 @@ fn pragma<C: SqlConn>(conn: &C, name: &str, of: &str) -> Result<Vec<Vec<SqlValue
     rows(conn, &format!("PRAGMA {name}({})", quote(of)))
 }
 
+/// We tell rows apart by the database's own `_rowid_`.
+fn hides_rowid(c: &TableCol) -> bool {
+    c.name.eq_ignore_ascii_case("_rowid_")
+}
+
 fn columns<C: SqlConn>(conn: &C, table: &str) -> Result<Vec<TableCol>> {
     let cols = pragma(conn, "table_info", table)?;
     Ok(cols
@@ -121,6 +126,13 @@ pub(crate) fn describe<C: SqlConn>(conn: &C, rel: &mut Rel) -> Result<()> {
         let m = format!("`{}`: there is no table `{}`", rel.name, rel.table);
         return Err(Error::new(m));
     }
+    if cols.iter().any(hides_rowid) {
+        return Err(Error::new(format!(
+            "`{}` can't use the table `{}`: we tell its rows apart by the database's own \
+             `_rowid_`, and it has a column of that name",
+            rel.name, rel.table
+        )));
+    }
     let sql = "SELECT count(*) FROM sqlite_schema
                WHERE type = 'table' AND lower(name) = lower(?) AND sql LIKE '%collate%'";
     let mut collates = false;
@@ -150,6 +162,8 @@ pub(crate) fn describe<C: SqlConn>(conn: &C, rel: &mut Rel) -> Result<()> {
         }
         c.sql = cols[n].name.clone();
         c.loose = collates && c.ty.base == Base::Text;
+        c.numeric = c.ty.base == Base::Text
+            && !matches!(affinity(&cols[n].decl), Affinity::Text | Affinity::Blob);
     }
     let mut keyed = rel.key.is_empty();
     for ix in indexes(conn, &rel.table, &cols)? {
@@ -490,6 +504,11 @@ fn propose_table<C: SqlConn>(
         skipped: Vec::new(),
         table,
     };
+    if let Some(c) = cols.iter().find(|c| hides_rowid(c)) {
+        p.skipped
+            .push(format!("all of it, because of its column {}", c.name));
+        return Ok(p);
+    }
     let mut names = BTreeSet::new();
     // The proposal's column for each of the table's.
     let mut place: Vec<Option<usize>> = Vec::new();

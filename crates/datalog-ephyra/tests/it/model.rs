@@ -286,7 +286,8 @@ pub const BASE: [BaseRel; 6] = [
     },
 ];
 
-/// Tables that others could have made: the statement, and the declaration.
+/// Tables that others could have made: the statement, and the declaration. A column named
+/// `rowid` hides the database's own.
 pub const OLD: [&[(&str, &str)]; BASE.len()] = [
     &[
         (
@@ -294,7 +295,7 @@ pub const OLD: [&[(&str, &str)]; BASE.len()] = [
             ".rel node(id \"Id\": int, tag \"Tag\": text?, w \"W\": real) key id table \"Node Table\"",
         ),
         (
-            "CREATE TABLE nodes (w NUMERIC, tag VARCHAR(20) COLLATE NOCASE, id INT NOT NULL UNIQUE)",
+            "CREATE TABLE nodes (w NUMERIC, tag VARCHAR(20) COLLATE NOCASE, id INT NOT NULL UNIQUE, rowid INT DEFAULT 1)",
             ".rel node(id: int, tag: text?, w: real) key id table \"NODES\"",
         ),
     ],
@@ -304,8 +305,8 @@ pub const OLD: [&[(&str, &str)]; BASE.len()] = [
             ".rel e(a: node, b: node) table \"edges\"",
         ),
         (
-            "CREATE TABLE edges (x INT, y INT, PRIMARY KEY (x, y))",
-            ".rel e(a \"x\": node, b \"y\": node) table \"edges\"",
+            "CREATE TABLE edges (x INT, rowid INT, PRIMARY KEY (x, rowid))",
+            ".rel e(a \"x\": node, b \"rowid\": node) table \"edges\"",
         ),
     ],
     &[

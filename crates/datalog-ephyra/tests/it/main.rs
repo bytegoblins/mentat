@@ -19,6 +19,7 @@
 )]
 
 mod both;
+mod denials;
 mod engine;
 mod gen;
 mod model;
@@ -140,6 +141,14 @@ fn others_may_alter_a_table() {
     engine::report(check(&cfg, cases, rest::outside_agrees));
 }
 
+/// Triggers, foreign keys and second names change more than what we write.
+#[test]
+fn rows_may_change_on_the_side() {
+    let cfg = Config::default().tests(1_000).name("side");
+    let cases = rest::side.with_shrink(rest::less_side);
+    engine::report(check(&cfg, cases, rest::side_agrees));
+}
+
 /// Enough rows for counts, indexes and temporary tables to matter.
 #[test]
 fn many_rows_match_the_reference() {
@@ -179,6 +188,22 @@ fn stored_totals_match() {
     let cfg = Config::default().tests(200).name("totals");
     let cases = rest::totals.with_shrink(rest::less_totals);
     engine::report(check(&cfg, cases, rest::totals_agree));
+}
+
+/// A commit succeeds if it breaks no constraint, and changes nothing otherwise.
+#[test]
+fn constraints_match_the_reference() {
+    let cfg = Config::default().tests(1_500).name("denials");
+    let cases = denials::case.with_shrink(denials::less);
+    engine::report(check(&cfg, cases, denials::agrees));
+}
+
+/// The same with one constraint and many writes, almost all with short checks.
+#[test]
+fn constraints_hold_through_many_writes() {
+    let cfg = Config::default().tests(600).name("long_denials");
+    let cases = denials::long.with_shrink(denials::less);
+    engine::report(check(&cfg, cases, denials::agrees));
 }
 
 /// The lockfile here is a copy, so the tests could end up on an old Turso.

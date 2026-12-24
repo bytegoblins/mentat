@@ -1,0 +1,9 @@
+# op src dst [edge_from edge_to]...
+# Single insertion closes a cycle. Deleting one arm leaves another derivation.
+insert 2 0 0 1 1 2
+delete 1 3 0 1 0 2 1 3 2 3
+# Empty graph, self-loop, isolated destination, and a four-node chain.
+insert 0 1
+delete 1 1 1 1
+bound 0 3 0 1 1 2
+nonlinear 0 0 0 1 1 2 2 3

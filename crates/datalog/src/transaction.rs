@@ -24,6 +24,7 @@ use crate::error::{Error, Result};
 use crate::prepare::Prepared;
 use crate::pull::{Key, Row};
 use crate::store::Known;
+use crate::violations::Constraint;
 
 /// What to go back to if a level fails. The database undoes the rows, and this
 /// is what we know about them.
@@ -68,6 +69,8 @@ impl<C: SqlConn> Db<C> {
         };
         if depth == 0 {
             self.conn.execute_batch(begin)?;
+            self.looked.set(false);
+            self.news.borrow_mut().clear();
         } else {
             self.conn.execute_batch(&format!("SAVEPOINT _dl_{depth}"))?;
         }
@@ -84,6 +87,12 @@ impl<C: SqlConn> Db<C> {
         let depth = self.depth.get() - 1;
         let mut id = None;
         if depth == 0 {
+            let checks =
+                !self.state.denials.is_empty() && (self.tx.wrote.get() || self.tx.raw.get());
+            if checks {
+                self.notice_raw();
+                self.check_denials()?;
+            }
             self.follow()?;
             id = self.finish_tx()?;
             let reads =
@@ -102,6 +111,9 @@ impl<C: SqlConn> Db<C> {
                 self.conn.execute_batch("COMMIT")?;
             }
             self.tx.restore(&Tx::default());
+            if checks {
+                self.unsure.set(false);
+            }
         } else {
             self.conn.execute_batch(&format!("RELEASE _dl_{depth}"))?;
         }
@@ -143,9 +155,9 @@ impl<C: SqlConn> Db<C> {
         self.events.borrow_mut().truncate(saved.events);
     }
 
-    fn open_tx(&mut self, begin: &str) -> Result<Transaction<'_, C>> {
+    pub(crate) fn open_tx(&mut self, begin: &str) -> Result<Transaction<'_, C>> {
         let mut saved = self.enter(begin)?;
-        while saved.depth == 0 && self.behind()? {
+        while saved.depth == 0 && self.behind().inspect_err(|_| self.back(&saved))? {
             // By itself, so that undoing this transaction doesn't undo it.
             self.back(&saved);
             self.catch_up()?;
@@ -201,6 +213,18 @@ impl<C: SqlConn> Db<C> {
     /// let late = db.what_if(|tx| tx.run("delete road(a, b). ?- road+(a, X)."))?;
     /// # Ok(()) }
     /// ```
+    ///
+    /// Constraints are checked at a commit, and here there is none. So a change that they
+    /// would refuse works here. To see what it would break, ask for that:
+    ///
+    /// ```no_run
+    /// # fn f<C: sql_traits::conn::SqlConn>(db: &mut mentat_datalog::Db<C>) -> mentat_datalog::Result<()> {
+    /// let broken = db.what_if(|tx| {
+    ///     tx.run("road(b, a).")?;
+    ///     tx.violations(10)
+    /// })?;
+    /// # Ok(()) }
+    /// ```
     pub fn what_if<R>(
         &mut self,
         f: impl FnOnce(&mut Transaction<'_, C>) -> Result<R>,
@@ -253,6 +277,17 @@ impl<C: SqlConn> Transaction<'_, C> {
         rows: impl IntoIterator<Item = Vec<Value>>,
     ) -> Result<usize> {
         self.db.insert(relation, rows)
+    }
+
+    /// As [`Db::drop_constraint`].
+    pub fn drop_constraint(&mut self, src: &str) -> Result<bool> {
+        self.db.drop_constraint(src)
+    }
+
+    /// As [`Db::violations`], with what this transaction has done so far. Constraints are
+    /// checked only when it commits, so this shows beforehand whether that will work.
+    pub fn violations(&mut self, limit: usize) -> Result<Vec<Constraint>> {
+        self.db.violations(limit)
     }
 
     /// As [`Db::drop_rules`].

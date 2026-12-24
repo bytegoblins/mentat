@@ -419,7 +419,7 @@ impl<C: SqlConn> Db<C> {
             format!(
                 "WITH k(n{names}) AS (VALUES {}) {} ORDER BY 1, {}",
                 (0..n).map(one).collect::<Vec<_>>().join(", "),
-                parts.join(" UNION ALL "),
+                parts.join(" UNION "),
                 order.join(", ")
             )
         };

@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Arith, Merge, Value};
 use crate::check::{subst, subst_body, Base, Col, IrAtom, IrRule, Rel, Schema, Type, L, T};
+use crate::guard;
 use crate::types::Form;
 
 /// Different ways of calling a group's relations before we give up.
@@ -87,9 +88,14 @@ pub(crate) fn demand(
         slot,
     };
     let merge = schema.merge(rel).map(|m| m.0);
-    let all: Vec<usize> = (0..given.len())
+    let mut all: Vec<usize> = (0..given.len())
         .filter(|i| Some(*i) != merge && seed.binds(*i))
         .collect();
+    // With one value for the first column and a thousand possible ones for the second, start
+    // from the one, and not from a thousand pairs.
+    if all.iter().any(|i| seed.few(*i)) {
+        all.retain(|i| seed.few(*i));
+    }
     let new: Vec<usize> = all.iter().copied().filter(|i| !open[*i]).collect();
     if new.is_empty() {
         return None;
@@ -127,6 +133,13 @@ impl Seed<'_> {
     fn binds(&self, i: usize) -> bool {
         let var = T::Var((self.slot)(i));
         let has = |l: &L| matches!(l, L::Is(a) if a.args.iter().flatten().any(|t| *t == var));
+        self.given[i].is_some() || self.guards.iter().any(has)
+    }
+
+    /// Whether there is one value for the column, or as many as rows that just changed.
+    fn few(&self, i: usize) -> bool {
+        let var = T::Var((self.slot)(i));
+        let has = |l: &L| matches!(l, L::Is(a) if guard::starts(&a.rel) && a.args.iter().flatten().any(|t| *t == var));
         self.given[i].is_some() || self.guards.iter().any(has)
     }
 
@@ -220,7 +233,7 @@ fn adds(t: &T, var: &str) -> bool {
 }
 
 /// Whether positive atoms give every variable a value.
-fn safe(rule: &IrRule) -> bool {
+pub(crate) fn safe(rule: &IrRule) -> bool {
     let mut bound: BTreeSet<&str> = BTreeSet::new();
     for l in &rule.body {
         if let L::Is(a) = l {
@@ -541,6 +554,7 @@ fn define(
         ty,
         nullable: false,
         loose: false,
+        numeric: false,
         form: Form::Own,
         is_ref: false,
     };

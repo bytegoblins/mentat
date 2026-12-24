@@ -15,6 +15,7 @@
 mod calls;
 mod change;
 mod connections;
+mod hazards;
 mod language;
 mod pull;
 mod random;

@@ -12,6 +12,8 @@ use std::fmt;
 
 use sql_traits::conn::SqlError;
 
+use crate::violations::Violations;
+
 /// A place in the source text, counted from 1.
 ///
 /// Positions never make two syntax trees differ, so all of them are equal.
@@ -31,6 +33,8 @@ impl PartialEq for Pos {
 pub struct Error {
     pub message: String,
     pub pos: Option<Pos>,
+    /// Set if a constraint refused the transaction: some of what breaks it.
+    pub violated: Option<Box<Violations>>,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -40,6 +44,7 @@ impl Error {
         Error {
             message: message.into(),
             pos: None,
+            violated: None,
         }
     }
 
@@ -47,6 +52,7 @@ impl Error {
         Error {
             message: message.into(),
             pos: Some(pos),
+            violated: None,
         }
     }
 }

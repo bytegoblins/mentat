@@ -467,6 +467,174 @@ fn check_outside(steps: &Outside) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------------------------ changes on the side
+
+/// Whether the tables are ours, delete along references, or replace rows with an equal
+/// value, and the steps.
+pub type Side = (u8, Vec<(u8, i64, i64)>);
+
+const TRIGGERS: [&str; 7] = [
+    "BEFORE INSERT ON a BEGIN UPDATE a SET v = v + 1 WHERE id = 1; END",
+    "BEFORE DELETE ON a BEGIN DELETE FROM a WHERE id = old.id; END",
+    "BEFORE INSERT ON b BEGIN DELETE FROM a WHERE v = new.id; END",
+    "AFTER INSERT ON a BEGIN UPDATE a SET v = v + 1 WHERE id = 1; END",
+    "AFTER DELETE ON b BEGIN DELETE FROM a WHERE v = old.id; END",
+    "AFTER INSERT ON b BEGIN INSERT OR IGNORE INTO a VALUES (new.id + 10, 2, new.id); END",
+    "AFTER UPDATE ON a BEGIN UPDATE b SET v = v + 1 WHERE id = new.id; END",
+];
+
+pub fn side(g: &mut Source) -> Side {
+    let n = g.int(1usize..=10);
+    let steps = (0..n)
+        .map(|_| (g.int(0u8..=13), g.int(0i64..=6), g.int(0i64..=4)))
+        .collect();
+    (g.int(0u8..=3), steps)
+}
+
+pub fn less_side(c: &Side, visit: &mut dyn FnMut(Side) -> ControlFlow<()>) -> ControlFlow<()> {
+    if c.0 > 0 {
+        visit((c.0 - 1, c.1.clone()))?;
+    }
+    fewer(&c.1).try_for_each(|s| visit((c.0, s)))
+}
+
+pub fn side_agrees(c: Side) -> TestResult {
+    done("side", check_side(&c))
+}
+
+fn check_side((kind, steps): &Side) -> Result<(), String> {
+    let mut db = db();
+    let sql = |db: &Db<TursoConn>, s: &str| {
+        let done = db.conn().execute_batch(s);
+        done.map_err(|e| format!("{s}: {e}"))
+    };
+    let v = match kind {
+        1 => {
+            "PRAGMA foreign_keys = ON; CREATE TABLE a (id INTEGER PRIMARY KEY, rowid INT, \
+              v INT NOT NULL REFERENCES b(id) ON DELETE CASCADE)"
+        }
+        2 => {
+            "CREATE TABLE a (id INTEGER PRIMARY KEY, rowid INT, v INT NOT NULL, \
+              UNIQUE (v) ON CONFLICT REPLACE)"
+        }
+        _ => "CREATE TABLE a (id INTEGER PRIMARY KEY, rowid INT, v INT NOT NULL)",
+    };
+    let ours = *kind == 0;
+    let (mut a, mut b, mut twin) = ("", "", "");
+    if !ours {
+        sql(
+            &db,
+            "CREATE TABLE b (id INTEGER PRIMARY KEY, v INT NOT NULL)",
+        )?;
+        sql(&db, v)?;
+        (a, b) = (" table \"a\"", " table \"b\"");
+        twin = ".rel twin(id: int, rowid: int, v: int) key id table \"A\"";
+    }
+    let more = if ours { " no history" } else { "" };
+    let mut src = format!(
+        ".rel a(id: int, rowid: int, v: int) key id{a}{more}
+         .rel b(id: int, v: int) key id{b}{more} {twin}\n"
+    );
+    // Stored, and worked out each time.
+    for p in ["", "new_"] {
+        src += &format!(
+            "{p}n(count(), sum(V)) :- a(_, _, V).
+             {p}j(X, W) :- a(X, _, V), b(V, W).
+             {p}none(X) :- b(X, _), not a(_, _, X).
+             {p}far(X, Y) :- a(X, _, Y). {p}far(X, Z) :- {p}far(X, Y), a(Y, _, Z).\n"
+        );
+    }
+    let asks = [("n", "X, Y"), ("j", "X, Y"), ("none", "X"), ("far", "X, Y")];
+    for (name, _) in asks {
+        src += &format!(".store {name}\n");
+    }
+    db.run(&src).map_err(|e| format!("{src}{e}"))?;
+    db.run("b(0, 1). b(1, 2). b(2, 0). b(3, 9). a(0, 2, 1). a(1, 2, 2). a(2, 2, 3).")
+        .map_err(|e| e.to_string())?;
+    let same = |own: Rows, db: &mut Db<TursoConn>, q: &str, at: &str| {
+        let want = ask(db, &format!("?- new_{q}."))?;
+        match sorted(own.clone()) == sorted(want.clone()) {
+            true => Ok(()),
+            false => Err(format!("{q} {at}: {own:?} but {want:?}")),
+        }
+    };
+    let (mut made, mut refused) = (0, false);
+    for (i, (what, x, y)) in steps.iter().enumerate() {
+        let put = |rel: &str, rest: &str| {
+            // Whatever is there: one of them does nothing or is refused.
+            format!(
+                "delete {rel}({x}, {}). {rel}({x}, {rest}).",
+                rest.replace(|c: char| c.is_ascii_digit(), "_")
+            )
+        };
+        let twin = if ours { "a" } else { "twin" };
+        let src = match what {
+            0..=2 => put("a", &format!("2, {y}")),
+            3 => format!("update a(id: {x}, v: {y})."),
+            4 => format!("update a(id: I, v: V + 1) :- a(I, _, V), V > {y}."),
+            5 => format!("delete a(_, _, {y})."),
+            6 => put("b", &y.to_string()),
+            7 => format!("delete b({x}, _)."),
+            8 => put(twin, &format!("2, {y}")),
+            9 => format!("update {twin}(id: {x}, v: {y})."),
+            10 => {
+                made += 1;
+                let t = TRIGGERS[*x as usize % TRIGGERS.len()];
+                sql(&db, &format!("CREATE TRIGGER t{made} {t}"))?;
+                continue;
+            }
+            // Rows that are there already.
+            11 | 12 => {
+                let rel = if *what == 11 { "a(X, R, V)" } else { "b(X, V)" };
+                let rows = ask(&mut db, &format!("?- {rel}."))?;
+                let name = &rel[..1];
+                let one = |r: &Vec<Value>| {
+                    let r: Vec<String> = r.iter().map(Value::to_string).collect();
+                    format!("{name}({}).", r.join(", "))
+                };
+                rows.iter().take(1 + *x as usize % 2).map(one).collect()
+            }
+            _ => {
+                let gone = db.begin().and_then(|mut tx| {
+                    tx.run(&format!("delete a({x}, _, _). delete b({y}, _)."))?;
+                    tx.rollback();
+                    Ok(())
+                });
+                gone.map_err(|e| e.to_string())?;
+                String::new()
+            }
+        };
+        // In the same call, and in the next one.
+        let (name, args) = asks[(i + *x as usize) % asks.len()];
+        let q = format!("{name}({args})");
+        match db.run(&format!("{src} ?- {q}.")) {
+            Ok(mut own) => same(own.remove(0).rows, &mut db, &q, &format!("with {src}"))?,
+            Err(e) => {
+                let e = e.to_string();
+                let known = [
+                    "no row with this key",
+                    "constraint",
+                    "FOREIGN KEY",
+                    "different value",
+                    "a different row",
+                ];
+                refused = true;
+                if !known.iter().any(|k| e.contains(k)) {
+                    return Err(format!("{src}: {e}"));
+                }
+            }
+        }
+        for (name, args) in asks {
+            let q = format!("{name}({args})");
+            let own = ask(&mut db, &format!("?- {q}."))?;
+            same(own, &mut db, &q, &format!("after {src}"))?;
+        }
+    }
+    classify(made > 0, "with triggers");
+    classify(refused, "refused");
+    Ok(())
+}
+
 // -------------------------------------------------------------------- many rows
 
 pub type Many = (u64, Vec<(u8, i64)>);

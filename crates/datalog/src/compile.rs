@@ -45,6 +45,7 @@ use std::sync::Arc;
 use crate::ast::{Agg, Merge, Op, Value};
 use crate::check::{subst, subst_body, Col, IrAtom, IrRule, Rel, Schema, L, T};
 use crate::demand::{demand, ours, Instead};
+use crate::guard;
 use crate::search::Search;
 use crate::spread::{spread, Spread};
 use crate::types;
@@ -58,6 +59,16 @@ pub(crate) struct Sql {
     pub params: Vec<String>,
     /// The loop's own parameters that it uses.
     pub marks: Vec<String>,
+}
+
+impl Sql {
+    /// Stop after `n` rows. A `LIMIT` in the query itself makes Turso (0.9.0-pre.9) expect
+    /// that it soon has them. If there are none, reading all of a CTE for each row takes
+    /// very long.
+    pub fn limit(self, n: &str) -> Sql {
+        let text = format!("SELECT * FROM ({}) LIMIT {n}", self.text);
+        Sql { text, ..self }
+    }
 }
 
 pub(crate) struct Loop {
@@ -194,16 +205,19 @@ pub(crate) fn compile(schema: &Arc<Schema>, query: &IrRule, push: bool, row: boo
 
 fn plan(schema: &Arc<Schema>, query: &IrRule, push: bool, row: bool, start: bool) -> Plan {
     let mut c = Compiler::new(schema, push, start);
+    let query_limit = query.head.is_empty() && !row;
     let query = c.statement(|c| {
         let mut text = match c.whole(query).filter(|_| !row) {
             Some(rules) => c.union(&rules),
             None => c.select(query, row),
         };
-        if query.head.is_empty() && !row {
-            text += " LIMIT 1";
-        }
-        format!("{}{text}", c.with())
+        text.insert_str(0, &c.with());
+        text
     });
+    let query = match query_limit {
+        true => query.limit("1"),
+        false => query,
+    };
     for (table, cols) in &c.indexes {
         let name = temp_index(table, cols);
         let cols: Vec<String> = cols.iter().map(|i| format!("c{i}")).collect();
@@ -701,7 +715,7 @@ impl Compiler {
         let of = format!("{of}.");
         match self.schema.stored(&a.rel).map(|r| r.cols.get(i)) {
             Some(Some(c)) => c.exact(&of),
-            Some(None) => of + "rowid",
+            Some(None) => of + "_rowid_",
             None => format!("{of}c{i}"),
         }
     }
@@ -738,7 +752,7 @@ impl Compiler {
                 // They have the same texts, so one of them will do.
                 let same: Vec<String> = r.cols.iter().map(|c| c.exact("")).collect();
                 return format!(
-                    "(SELECT min(rowid) AS rowid, {cols} FROM {table} GROUP BY {})",
+                    "(SELECT min(_rowid_) AS _rowid_, {cols} FROM {table} GROUP BY {})",
                     same.join(", ")
                 );
             }
@@ -991,11 +1005,14 @@ impl Compiler {
         let n = d.tables.keys().position(|r| r == rel).unwrap_or(0);
         let mut out = Vec::new();
         if l == d.at {
-            out.push(format!("{alias}.rowid > {}", self.mark(format!("$lo{n}"))));
+            out.push(format!(
+                "{alias}._rowid_ > {}",
+                self.mark(format!("$lo{n}"))
+            ));
         }
         let top = if l < d.at { "$lo" } else { "$hi" };
         out.push(format!(
-            "{alias}.rowid <= {}",
+            "{alias}._rowid_ <= {}",
             self.mark(format!("{top}{n}"))
         ));
         out
@@ -1035,7 +1052,7 @@ impl Compiler {
     fn select(&mut self, rule: &IrRule, row: bool) -> String {
         let mut p = self.parts(rule, None);
         if row {
-            p.head.insert(0, format!("{}.rowid", p.first));
+            p.head.insert(0, format!("{}._rowid_", p.first));
         }
         let head: Vec<String> = p
             .head
@@ -1230,7 +1247,11 @@ impl Compiler {
         for (i, h) in r.head.iter().enumerate() {
             subst_body(&mut extra, &other(i), h);
         }
-        r.body.extend(extra);
+        // Changed rows come first, since there are few of them.
+        let (first, rest): (Vec<L>, Vec<L>) =
+            (extra.into_iter()).partition(|l| matches!(l, L::Is(a) if guard::starts(&a.rel)));
+        r.body.splice(0..0, first);
+        r.body.extend(rest);
         Some(r)
     }
 
@@ -1421,6 +1442,10 @@ impl Compiler {
     /// Under a sum or count, an extra atom would count each match once for every
     /// row it finds, so there it must find at most one: its key is known.
     fn guards(&self, call: &IrAtom, caller: &IrRule, open: &[bool]) -> Vec<L> {
+        if guard::starts(&call.rel) {
+            // Few rows, and the same table for all callers.
+            return Vec::new();
+        }
         let formal = |t: &T| {
             call.args
                 .iter()
@@ -1433,8 +1458,8 @@ impl Compiler {
         let mut out: Vec<L> = Vec::new();
         for l in &caller.body {
             let g = match l {
-                L::Is(a) if self.schema.stored(&a.rel).is_some() => {
-                    if !a.args.iter().flatten().any(T::fixed) {
+                L::Is(a) if self.schema.stored(&a.rel).is_some() || guard::starts(&a.rel) => {
+                    if !a.args.iter().flatten().any(T::fixed) && !guard::starts(&a.rel) {
                         continue;
                     }
                     let mut linked = false;

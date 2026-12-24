@@ -943,14 +943,14 @@ impl<C: SqlConn> Db<C> {
         // still the same, all are.
         let last = |of: &str, from: &str| -> Result<Option<i64>> {
             let mut last = None;
-            let sql = format!("SELECT {of} FROM {from} ORDER BY rowid DESC LIMIT 1");
+            let sql = format!("SELECT {of} FROM {from} ORDER BY _rowid_ DESC LIMIT 1");
             self.conn.query_cached(&sql, &[], &mut |r| {
                 last = r.get_opt_i64(0)?;
                 Ok(())
             })?;
             Ok(last)
         };
-        if last("rowid", &quote(&rel.table))? != last("row + (n - 1)", &t.docs)? {
+        if last("_rowid_", &quote(&rel.table))? != last("row + (n - 1)", &t.docs)? {
             self.drop_search(&t.name)?;
             return Ok(false);
         }
@@ -965,7 +965,7 @@ impl<C: SqlConn> Db<C> {
         }
         let mut hash = DefaultHasher::new();
         let sql = format!(
-            "SELECT rowid, {} FROM {} ORDER BY rowid",
+            "SELECT _rowid_, {} FROM {} ORDER BY _rowid_",
             quote(&rel.cols[col].sql),
             quote(&rel.table)
         );
@@ -1079,11 +1079,11 @@ impl<C: SqlConn> Db<C> {
     ) -> Result<bool> {
         // No rowid is above the largest int, but the smallest one is one.
         let sql = format!(
-            "SELECT rowid, {} FROM {} WHERE {} ORDER BY rowid LIMIT {}",
+            "SELECT _rowid_, {} FROM {} WHERE {} ORDER BY _rowid_ LIMIT {}",
             quote(&rel.cols[col].sql),
             quote(&rel.table),
             if last.is_some() {
-                "rowid > ?"
+                "_rowid_ > ?"
             } else {
                 "? IS NULL"
             },

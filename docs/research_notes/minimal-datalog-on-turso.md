@@ -415,6 +415,10 @@ instead of 89, but the first query after opening takes 134 ms, to check 624,000 
 - **Turso's `INSERT` takes some 440 ns a row**, also from another table. So a `match`
   that finds much reads the relation and adds the scores in Rust.
 - **`SELECT DISTINCT` goes away** where the answer has a key of every atom.
+- **A write can set off more than itself**: triggers of others, `ON DELETE CASCADE`,
+  `ON CONFLICT REPLACE`, or a second relation for the same table. Then nothing that is
+  stored is taken for right without looking (`side_effects` in `seal.rs`).
+- **Rows are found by `_rowid_`**, not `rowid`, which can be the name of a column.
 - **The numbers of texts** are kept as runs. After a first load that is one row.
 
 ## Next steps

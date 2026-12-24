@@ -329,3 +329,23 @@ fn sql_before_the_first_seal() {
     assert_eq!(ask(&mut a, "?- all(S)."), ["9"]);
     assert_eq!(a.run(found).unwrap()[0].rows.len(), 0);
 }
+
+/// From tools/datalog-alloy/trust.als (`KeptWhenWritten`): the hash in the file is right for
+/// the rows before our own transaction, but not in the middle of it.
+#[test]
+fn a_kept_hash_is_not_for_rows_of_our_own() {
+    let mut db = crate::db();
+    db.run(".rel t(id: int, v: real) key id t(1, 10.0). n(sum(V)) :- t(_, V). .store n ?- n(X).")
+        .unwrap();
+    // A sum of reals can't follow. So the file has the hash of these rows, but `n` is from
+    // the ones before.
+    db.run("update t(1, 20.0).").unwrap();
+    let mut other = Db::open(db.conn().reconnect().unwrap()).unwrap();
+    assert_eq!(ask(&mut other, "update t(1, 30.0). ?- n(X)."), ["30.0"]);
+    // If `n` were noted as made from those with 20, it would be taken for right.
+    let sql = "UPDATE t SET v = 20.0 WHERE id = 1";
+    db.conn().execute_batch(sql).unwrap();
+    for db in [&mut db, &mut other] {
+        assert_eq!(ask(db, "?- n(X)."), ["20.0"]);
+    }
+}

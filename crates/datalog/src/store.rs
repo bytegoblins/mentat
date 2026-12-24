@@ -172,6 +172,7 @@ pub(crate) fn saved(schema: &Schema, rel: &str) -> Rel {
         ty: ty.clone(),
         nullable: false,
         loose: false,
+        numeric: false,
         form: Form::Own,
         is_ref: false,
     };

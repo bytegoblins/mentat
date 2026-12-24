@@ -124,6 +124,8 @@ impl<C: SqlConn> Db<C> {
                 Statement::Relation(_)
                 | Statement::Reshape(..)
                 | Statement::Rule(_)
+                | Statement::Deny(..)
+                | Statement::Allow(..)
                 | Statement::Store(..) => {
                     return Err(Error::new(
                         "a prepared program can't hold declarations or rules: run those first",

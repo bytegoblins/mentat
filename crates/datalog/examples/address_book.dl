@@ -1,0 +1,46 @@
+% Address book adapted from Software Abstractions, chapter 2, figure 2.18.
+% Run this and address_book_demo.dl together against an empty database.
+% One database holds one book. Target IDs share a namespace across all kinds.
+.rel target(id: text, kind: text) key id frozen
+.rel link(src: target, dst: target)
+
+target(team, "group").
+target(desk, "alias").
+target(spare, "alias").
+target("ada@example.org", "address").
+target("jo@example.org", "address").
+
+% A name belongs to the book only once it has an outgoing link.
+label(N) :- target(N, "alias").
+label(N) :- target(N, "group").
+listed(N) :- link(N, _).
+
+% Strict transitive closure, then keep only addresses.
+reach(N, T) :- link(N, T).
+reach(N, T) :- reach(N, M), link(M, T).
+lookup(N, A) :- reach(N, A), target(A, "address").
+
+% Violations are observable even if a caller writes links without the guards.
+cycle(N) :- reach(N, N).
+split_alias(N) :- target(N, "alias"), link(N, A), link(N, B), A != B.
+unresolved(N) :- listed(N), not lookup(N, _).
+invalid_source(N) :- listed(N), not label(N).
+
+% Single-edge edits from a valid state. Re-adding an existing link is legal.
+usable(T) :- target(T, "address").
+usable(T) :- label(T), lookup(T, _).
+conflict(N, T) :- target(N, "alias"), link(N, U), usable(T), T != U.
+can_add(N, T) :- label(N), usable(T), N != T, not reach(T, N), not conflict(N, T).
+
+% Only enumerate deletes that actually remove a link. A referenced name
+% must retain at least one outgoing link.
+can_delete(N, T) :- link(N, T), not link(_, N).
+can_delete(N, T) :- link(N, T), link(N, U), U != T.
+
+% Enforce the invariants even for direct writes that bypass the edit guards.
+:- reach(N, N).
+:- split_alias(N).
+:- unresolved(N).
+:- invalid_source(N).
+% Every branch must resolve, even when another branch already gives an address.
+:- link(_, T), not usable(T).

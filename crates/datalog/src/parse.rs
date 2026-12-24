@@ -417,6 +417,26 @@ impl Parser<'_> {
             }
             return self.relation(None).map(Statement::Relation);
         }
+        // `delete` begins a statement here, and isn't a relation.
+        let delete = matches!(self.peek(), Tok::Word(w) if w == "delete")
+            && matches!(self.peek2(), Tok::Sym(":-"));
+        self.at += usize::from(delete);
+        if self.eat(":-") {
+            let start = self.at;
+            let body = self.body()?;
+            for token in &self.toks[start..self.at] {
+                if let Tok::Param(p) = &token.tok {
+                    return Err(Error::at(
+                        token.pos,
+                        format!("a saved constraint can't use parameter `${p}`"),
+                    ));
+                }
+            }
+            return Ok(match delete {
+                true => Statement::Allow(body, pos),
+                false => Statement::Deny(body, pos),
+            });
+        }
         if self.eat("?-") {
             let body = self.literals()?;
             let ask = self.ask()?;

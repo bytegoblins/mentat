@@ -28,6 +28,8 @@
 //! somebody who removes the triggers or makes the table again, costs time but no wrong
 //! answer.
 
+use std::collections::BTreeSet;
+
 use sql_traits::conn::SqlConn;
 
 use crate::check::Rel;
@@ -50,6 +52,21 @@ pub(crate) struct Ours {
     rows: usize,
     /// Whether the triggers are off.
     off: bool,
+}
+
+/// What writing to a table may do besides.
+#[derive(Default)]
+pub(crate) struct Side {
+    /// Tables with triggers of others, or where a new row may push out another one. In
+    /// lower case.
+    tables: BTreeSet<String>,
+    /// Those with temporary triggers, of which `schema` says nothing.
+    temp: BTreeSet<String>,
+    /// Foreign keys are enforced, so rows may go or change together with those that
+    /// they refer to.
+    keys: bool,
+    /// The schema's version for which this is right.
+    schema: i64,
 }
 
 /// The names of the triggers, and the SQL that makes them.
@@ -150,6 +167,57 @@ impl<C: SqlConn> Db<C> {
             let rels = self.state.schema.rels.keys();
             rels.for_each(|rel| self.stranger(rel));
         }
+    }
+
+    /// After we wrote so many rows of `rel`: if that may have changed other rows than those
+    /// we know of, look at all of them again. A trigger may do something even if we wrote
+    /// none, because it runs before the database finds that a row is there already.
+    pub(crate) fn side_effects(&self, rel: &Rel, rows: usize) -> Result<()> {
+        if !self.looked.get() {
+            self.look_aside()?;
+        }
+        let side = self.side.borrow();
+        let table = rel.table.to_lowercase();
+        let fires = side.tables.contains(&table) || side.temp.contains(&table);
+        if fires {
+            self.wrote();
+        } else if rows == 0 {
+            return Ok(());
+        }
+        let any = fires || side.keys;
+        for other in self.state.schema.rels.values() {
+            let same = other.table.eq_ignore_ascii_case(&rel.table) && other.name != rel.name;
+            if any || same {
+                self.stranger(&other.name);
+            }
+        }
+        Ok(())
+    }
+
+    /// Once in each transaction, since others may add triggers.
+    fn look_aside(&self) -> Result<()> {
+        let schema = self.number("PRAGMA schema_version", &[])?.unwrap_or(0);
+        let mut side = self.side.borrow_mut();
+        side.keys = self.number("PRAGMA foreign_keys", &[])? == Some(1);
+        side.temp.clear();
+        let sql = "SELECT lower(tbl_name) FROM temp.sqlite_schema WHERE type = 'trigger'";
+        self.conn.query_cached(sql, &[], &mut |r| {
+            side.temp.insert(r.get_text(0)?);
+            Ok(())
+        })?;
+        if side.schema != schema {
+            side.tables.clear();
+            let sql = "SELECT lower(tbl_name) FROM sqlite_schema \
+                       WHERE type = 'trigger' AND name NOT LIKE '#_dl#_seal#_%' ESCAPE '#' \
+                       OR type = 'table' AND sql LIKE '%conflict%replace%'";
+            self.conn.query(sql, &[], &mut |r| {
+                side.tables.insert(r.get_text(0)?);
+                Ok(())
+            })?;
+            side.schema = schema;
+        }
+        self.looked.set(true);
+        Ok(())
     }
 
     /// The next transaction can't rely on anything.

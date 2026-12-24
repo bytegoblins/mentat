@@ -386,6 +386,10 @@ pub enum Statement {
     /// `.store name`, `.store name+`: keep the rows that its rules give.
     Store(String, Option<Path>, Pos),
     Query(Vec<Literal>, Ask, Pos),
+    /// A headless rule. Its body must have no solutions at commit.
+    Deny(Vec<Literal>, Pos),
+    /// `delete :- body.`: remove the constraint with that body.
+    Allow(Vec<Literal>, Pos),
     /// Remove the rows that match the atom, where the body holds.
     Delete(Atom, Vec<Literal>),
     /// For the rows with the atom's key, set its other columns.

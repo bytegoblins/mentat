@@ -560,3 +560,45 @@ fn broad_searches() {
     let two = "?- note(id: I, body: B), match(B, \"red\", S), by(I, W).";
     assert!(!plan(&mut db, two).contains(broad));
 }
+
+/// Found by the property tests, whose generators have changed since then.
+#[test]
+fn undone_and_repeated_changes_to_small_blocks() {
+    let found = |db: &mut Db<TursoConn>, w: &str| {
+        let q = format!("?- note(id: I, body: _b), match(_b, \"{w}\").");
+        show(&db.run(&q).unwrap()[0].rows)
+    };
+    let decl = ".rel note(id: int, body: text?) key id search body";
+    let mut db = db();
+    db.set_search_limits(7, 500, 2);
+    db.run(decl).unwrap();
+    db.run("note(0, \"frie, fire\ne \").").unwrap();
+    db.run("note(5, \"B4'a \").").unwrap();
+    db.run("note(3, \"frie \"). note(6, \"fire ice. \"). note(1, null).")
+        .unwrap();
+    db.run("delete note(id: I) :- note(id: I, body: B), match(B, ray).")
+        .unwrap();
+    let mut tx = db.begin().unwrap();
+    tx.run("update note(5, \"e ray e \"). update note(1, \"fire frie, e Fire ray a'\").")
+        .unwrap();
+    tx.run("update note(5, \"B4, \").").unwrap();
+    tx.run("delete note(id: I) :- note(id: I, body: B), match(B, fire).")
+        .unwrap();
+    tx.rollback();
+    assert_eq!(found(&mut db, "fire"), ["0", "6"]);
+    assert_eq!(found(&mut db, "frie"), ["0", "3"]);
+    assert_eq!(found(&mut db, "ray").len(), 0);
+
+    let mut db = crate::db();
+    db.run(decl).unwrap();
+    db.run("note(4, \"Fire ray ray, fir B4 fir \"). note(1, \"Fire é. x-ray. \").")
+        .unwrap();
+    for text in ["a'ray. x-ray B4 B4 x-ray\n", "B4, "] {
+        let args = [("t", Value::Text(text.into()))];
+        let q = "update note(id: I, body: $t) :- note(id: I, body: B), match(B, fire).";
+        db.run_with(q, &args).unwrap();
+        assert_eq!(found(&mut db, "fire").len(), 0);
+        assert_eq!(found(&mut db, "ray"), ["1", "4"]);
+        assert_eq!(found(&mut db, "x"), ["1", "4"]);
+    }
+}

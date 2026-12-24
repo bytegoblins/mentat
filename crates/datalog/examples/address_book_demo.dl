@@ -1,0 +1,24 @@
+% cargo run -p mentat_datalog --example dl -- :memory: crates/datalog/examples/address_book.dl crates/datalog/examples/address_book_demo.dl
+% :log flushes the preceding program so each state is read before the next edit.
+% Replay the four Book states in the addLocal counterexample.
+% Book 0 starts empty. Each edit below is a direct write for demonstration.
+?- listed(N).
+
+:log
+% Book 1. A group points to an address.
+link(team, "ada@example.org").
+
+:log
+% Book 2. An alias points at the group.
+link(desk, team).
+?- lookup(desk, A).
+?- can_delete(team, "ada@example.org").  % no, desk needs team
+?- can_add(team, desk).                  % no, this would create a cycle
+?- can_add(team, "jo@example.org").      % yes
+
+:log
+% Book 3. Adding to team also changes the lookup of desk.
+link(team, "jo@example.org").
+?- lookup(desk, A).
+?- can_delete(team, "ada@example.org").  % yes, another target remains
+?- unresolved(N).

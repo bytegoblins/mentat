@@ -14,7 +14,7 @@
 //!     dl DB            read from the terminal: a statement ends with `.`
 //!
 //! In both, a line may be a command: `:analyze`, `:time` (switch timing on or
-//! off), `:propose` (print declarations for existing tables), `:log` (list the
+//! off), `:check` (list the constraints and what breaks them), `:propose` (print declarations for existing tables), `:log` (list the
 //! transactions), `:push` (switch off, or on again, pushing constants into rules), or
 //! `:explain ?- …`.
 
@@ -31,7 +31,7 @@ fn print(a: &Answer, out: Out) -> std::io::Result<()> {
     if a.columns.is_empty() {
         return writeln!(out, "{}", if a.rows.is_empty() { "no" } else { "yes" });
     }
-    let mut rows: Vec<String> = a
+    let rows: Vec<String> = a
         .rows
         .iter()
         .map(|r| {
@@ -44,7 +44,6 @@ fn print(a: &Answer, out: Out) -> std::io::Result<()> {
             cells.join(", ")
         })
         .collect();
-    rows.sort();
     for r in &rows {
         writeln!(out, "{r}")?;
     }
@@ -58,12 +57,22 @@ struct Session {
     push: bool,
 }
 
+// A denial starts with `:-` and belongs to the current Datalog program.
+fn command(line: &str) -> bool {
+    line.starts_with(':') && !line.starts_with(":-")
+}
+
 impl Session {
     fn line(&mut self, line: &str, out: Out) -> Result<(), Box<dyn Error>> {
-        if self.text.trim().is_empty() && line.starts_with(':') {
+        if self.text.trim().is_empty() && command(line) {
             match line.trim().split_once(' ') {
                 Some((":explain", q)) => writeln!(out, "{}", self.db.explain(q)?)?,
                 None if line.trim() == ":analyze" => self.db.analyze()?,
+                None if line.trim() == ":check" => {
+                    for c in self.db.violations(20)? {
+                        writeln!(out, "{c}")?;
+                    }
+                }
                 None if line.trim() == ":time" => self.time = !self.time,
                 None if line.trim() == ":propose" => write!(out, "{}", self.db.propose()?)?,
                 None if line.trim() == ":log" => {
@@ -128,7 +137,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for f in files {
         let text = std::fs::read_to_string(f)?;
         for line in text.lines() {
-            if line.starts_with(':') {
+            if command(line) {
                 s.run(&mut out)?;
             }
             s.line(line, &mut out)?;
@@ -160,4 +169,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             writeln!(out, "error: {e}")?;
         }
     }
+}
+
+#[test]
+fn denial_is_part_of_the_program() {
+    assert!(!command(":- edge+(N,N)."));
+    assert!(command(":log"));
 }

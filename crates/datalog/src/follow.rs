@@ -90,6 +90,10 @@ use crate::types::Form;
 /// Rules that one rule may turn into when we put others into it.
 const MOST_RULES: usize = 64;
 
+/// And how many literals such a rule may have. It doubles with each layer of rules that
+/// use the one below twice, and the database joins at most 64 tables.
+const MOST_LITERALS: usize = 40;
+
 /// Positive atoms of one rule that read rows that went. Each choice of them is
 /// a rule of its own.
 const MOST_GONE: usize = 4;
@@ -177,6 +181,7 @@ fn new_rel(rel: &str) -> Rel {
             },
             nullable: false,
             loose: false,
+            numeric: false,
             form: Form::Own,
             is_ref: false,
         }],
@@ -203,6 +208,7 @@ fn gone_rel(rel: &Rel) -> Rel {
         name: format!("c{i}"),
         sql: format!("c{i}"),
         loose: false,
+        numeric: false,
         form: Form::Own,
         ..c.clone()
     };
@@ -248,7 +254,7 @@ fn lost(name: &str) -> (String, String) {
 /// `rule`, with the rules of others in place of the atoms that read them. Atoms
 /// stay if that isn't possible: `reads_tables` tells. `None` if there would be
 /// too many.
-fn unfold(schema: &Schema, own: &str, rule: &IrRule) -> Option<Vec<IrRule>> {
+pub(crate) fn unfold(schema: &Schema, own: &str, rule: &IrRule) -> Option<Vec<IrRule>> {
     let (mut open, mut done, mut n) = (vec![rule.clone()], Vec::new(), 0);
     while let Some(r) = open.pop() {
         let into = |l: &L| -> Option<&Vec<IrRule>> {
@@ -276,7 +282,8 @@ fn unfold(schema: &Schema, own: &str, rule: &IrRule) -> Option<Vec<IrRule>> {
                 }
             }
         }
-        if open.len() + done.len() > MOST_RULES {
+        let long = open.last().is_some_and(|r| r.body.len() > MOST_LITERALS);
+        if long || open.len() + done.len() > MOST_RULES {
             return None;
         }
     }
@@ -284,7 +291,7 @@ fn unfold(schema: &Schema, own: &str, rule: &IrRule) -> Option<Vec<IrRule>> {
 }
 
 /// `rule` with the body of `other` in place of atom `at`. `n`: a new number.
-fn inline(rule: &IrRule, at: usize, other: &IrRule, n: usize) -> IrRule {
+pub(crate) fn inline(rule: &IrRule, at: usize, other: &IrRule, n: usize) -> IrRule {
     let mut out = rule.clone();
     let mut other = other.clone();
     let mut vars = BTreeSet::new();
@@ -337,7 +344,7 @@ fn inline(rule: &IrRule, at: usize, other: &IrRule, n: usize) -> IrRule {
 }
 
 /// Whether nothing in the body has to be worked out first, apart from `own`.
-fn reads_tables(schema: &Schema, own: &str, rule: &IrRule) -> bool {
+pub(crate) fn reads_tables(schema: &Schema, own: &str, rule: &IrRule) -> bool {
     rule.body.iter().all(|l| match l {
         L::Is(a) => a.rel == own || schema.stored(&a.rel).is_some() && Search::of(&a.rel).is_none(),
         L::Not(a) => schema.stored(&a.rel).is_some(),
@@ -360,7 +367,7 @@ struct Go {
     again: Vec<IrRule>,
 }
 
-fn atom(rel: String, args: Vec<Option<T>>) -> L {
+pub(crate) fn atom(rel: String, args: Vec<Option<T>>) -> L {
     L::Is(IrAtom { rel, args })
 }
 
@@ -760,8 +767,8 @@ impl<C: SqlConn> Db<C> {
         }
     }
 
-    /// Before rows of `rel` change or go, note their values, if a result reads
-    /// them. `sql` gives the rowid, then all columns. `stay`: they get new ones.
+    /// Before rows of `rel` change or go, note their values, if a result or a
+    /// constraint reads them. `sql` gives the rowid, then all columns. `stay`: they get new ones.
     pub(crate) fn note_old(
         &self,
         rel: &Rel,
@@ -770,7 +777,9 @@ impl<C: SqlConn> Db<C> {
         sql: &str,
         args: &[SqlValue],
     ) -> Result<()> {
-        if !self.is_read(rel) {
+        self.note_kinds(rel, stay, true);
+        let (read, guarded) = (self.is_read(rel), self.wants_rows(rel, stay, true));
+        if !read && !guarded {
             return Ok(());
         }
         let mut rows: Vec<(i64, Vec<SqlValue>)> = Vec::new();
@@ -785,6 +794,14 @@ impl<C: SqlConn> Db<C> {
             self.conn.query(sql, args, &mut each)?;
         }
         if rows.is_empty() {
+            return Ok(());
+        }
+        if guarded {
+            let new: Vec<i64> = rows.iter().filter(|_| stay).map(|r| r.0).collect();
+            let gone = rows.iter().map(|r| r.1.clone()).collect();
+            self.note_rows(rel, &new, gone);
+        }
+        if !read {
             return Ok(());
         }
         self.note_change(rel, |c| {
@@ -879,7 +896,9 @@ impl<C: SqlConn> Db<C> {
                 other => {
                     // Such as a number that gets too large, but no bug of ours.
                     debug_assert!(
-                        !matches!(&other, Err(e) if e.message.starts_with("database error")),
+                        !matches!(&other, Err(e) if e.message.starts_with("database error")
+                            // From our tests.
+                            && !e.message.ends_with("injected failure")),
                         "following `{name}`: {:?}",
                         other.err()
                     );
@@ -931,7 +950,7 @@ impl<C: SqlConn> Db<C> {
     }
 
     /// Make the table for rows that went, or empty it.
-    fn empty_gone(&self, gone: &Rel) -> Result<()> {
+    pub(crate) fn empty_gone(&self, gone: &Rel) -> Result<()> {
         let cols: Vec<String> = gone
             .cols
             .iter()
@@ -962,7 +981,7 @@ impl<C: SqlConn> Db<C> {
         let r = &self.state.schema.rels[rel];
         let cols: Vec<String> = r.cols.iter().map(|c| c.read("t.")).collect();
         let sql = format!(
-            "SELECT {} FROM temp.{} AS n CROSS JOIN {} AS t {BY_ROWID} WHERE t.rowid = n.id",
+            "SELECT {} FROM temp.{} AS n CROSS JOIN {} AS t {BY_ROWID} WHERE t._rowid_ = n.id",
             cols.join(", "),
             quote(&new_table(rel)),
             quote(&r.table)
@@ -1022,7 +1041,7 @@ impl<C: SqlConn> Db<C> {
 
         let merge = inner.merge(name).is_some();
         let into = quote(&own.table);
-        let last = if merge { "r" } else { "rowid" };
+        let last = if merge { "r" } else { "_rowid_" };
         // Not `max`, which may read all rows.
         let last = format!("SELECT {last} FROM {into} ORDER BY {last} DESC LIMIT 1");
         let (lost, before);
@@ -1103,7 +1122,7 @@ impl<C: SqlConn> Db<C> {
             let went = format!("temp.{}", quote(&gone_table(name)));
             if grew {
                 let mut ids = BTreeSet::new();
-                let sql = format!("SELECT rowid FROM {into} WHERE rowid > ?");
+                let sql = format!("SELECT _rowid_ FROM {into} WHERE _rowid_ > ?");
                 let mut note = |r: &dyn SqlRow| {
                     ids.insert(r.get_i64(0)?);
                     Ok(())
@@ -1111,7 +1130,7 @@ impl<C: SqlConn> Db<C> {
                 self.conn.query_cached(&sql, &[before.into()], &mut note)?;
                 if lost > 0 {
                     let sql = format!(
-                        "SELECT t.rowid, g.rowid FROM {went} AS g CROSS JOIN {into} AS t WHERE {}",
+                        "SELECT t._rowid_, g._rowid_ FROM {went} AS g CROSS JOIN {into} AS t WHERE {}",
                         same("t", "g")
                     );
                     let mut back: Vec<SqlValue> = Vec::new();
@@ -1120,7 +1139,7 @@ impl<C: SqlConn> Db<C> {
                         back.push(r.get_value(1)?);
                         Ok(())
                     })?;
-                    let sql = format!("DELETE FROM {went} WHERE rowid = ?");
+                    let sql = format!("DELETE FROM {went} WHERE _rowid_ = ?");
                     *gone = back.len() < lost;
                     if *gone {
                         for id in back {
@@ -1324,7 +1343,7 @@ impl<C: SqlConn> Db<C> {
             cols.join(", ")
         );
         self.conn.execute_cached(&sql, &[])?;
-        let sql = format!("DELETE FROM {into} WHERE rowid IN (SELECT t.rowid {rows})");
+        let sql = format!("DELETE FROM {into} WHERE _rowid_ IN (SELECT t._rowid_ {rows})");
         self.conn.execute_cached(&sql, &[])?;
         let n = count(&format!("temp.{}", quote(&gone.table)))?;
         Ok(Some(n.unwrap_or(0) as usize))
@@ -1391,7 +1410,7 @@ impl<C: SqlConn> Db<C> {
         ))?;
         self.empty(&table)?;
         let into = quote(&own.table);
-        let last = format!("SELECT rowid FROM {into} ORDER BY rowid DESC LIMIT 1");
+        let last = format!("SELECT _rowid_ FROM {into} ORDER BY _rowid_ DESC LIMIT 1");
         let most = self.number(&last, &[])?.unwrap_or(0) / 4 + 1000;
         let mut steps = go_on(&inner, &rel, &table, &[], &go.lost, &go.lost_again);
         for s in &mut steps.steps {
@@ -1416,12 +1435,12 @@ impl<C: SqlConn> Db<C> {
             let cols: Vec<String> = own.cols.iter().map(|c| format!("t.{}", c.sql)).collect();
             let sql = format!(
                 "INSERT INTO temp.{} SELECT {} FROM {ids} AS n \
-                 CROSS JOIN {into} AS t {BY_ROWID} WHERE t.rowid = n.c0",
+                 CROSS JOIN {into} AS t {BY_ROWID} WHERE t._rowid_ = n.c0",
                 quote(&gone.table),
                 cols.join(", ")
             );
             self.conn.execute_cached(&sql, &[])?;
-            let sql = format!("DELETE FROM {into} WHERE rowid IN (SELECT c0 FROM {ids})");
+            let sql = format!("DELETE FROM {into} WHERE _rowid_ IN (SELECT c0 FROM {ids})");
             self.conn.execute_cached(&sql, &[])?;
         }
         self.empty(&table)?;

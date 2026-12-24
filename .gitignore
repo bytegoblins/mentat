@@ -110,3 +110,9 @@ docs/.jekyll-metadata
 
 # Failing inputs that Ephyra remembers (make test-ephyra)
 .ephyra/
+
+# Local restore of contact_book.sql
+/contact_book.sqlite
+/contact_book.sqlite-wal
+/contact_book.sqlite-shm
+/contact_book.sqlite-journal

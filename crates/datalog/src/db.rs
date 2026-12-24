@@ -23,24 +23,26 @@ use std::sync::Arc;
 use sql_traits::conn::{SqlConn, SqlError, SqlRow, SqlValue};
 
 use crate::adopt;
-use crate::ast::{Atom, Relation, Rule, Statement, Term, Value};
+use crate::ast::{Atom, Literal, Relation, Rule, Statement, Term, Value};
 use crate::check::{self, Base, Rel, Schema, L, T};
 use crate::compile::{
     broad, compile, index_name, place, quote, Broad, Loop, Plan, Sql, Step, BY_ROWID,
 };
 use crate::error::{Error, Result};
 use crate::follow::Readers;
+use crate::guard::{self, Guards, News};
 use crate::idle;
 use crate::parse::parse;
 use crate::past::{rewound, to_copy, was, Then};
 use crate::path::{any_path, expand};
 use crate::prepare::Ready;
-use crate::seal::{self, Ours};
+use crate::seal::{self, Ours, Side};
 use crate::search::{self, Scored, Search};
 use crate::spread;
 use crate::stats::{self, Stats};
 use crate::store::{self, Known, Store};
 use crate::types::{self, Form};
+use crate::violations::same;
 use crate::watch::{Event, NewRows, Watcher};
 
 /// Declarations and rules are stored as source text, and parsed again on open.
@@ -66,6 +68,16 @@ const BROAD: usize = 500;
 /// Rows per `INSERT`.
 const BATCH: usize = 128;
 
+/// A plan that stops after `n` matches.
+pub(crate) fn limited(mut plan: Plan, q: &check::Query, n: usize) -> Plan {
+    // Otherwise there is one row at most.
+    if !q.columns.is_empty() {
+        let limit = i64::try_from(n).unwrap_or(i64::MAX).to_string();
+        plan.each(&|p| p.query = std::mem::take(&mut p.query).limit(&limit));
+    }
+    plan
+}
+
 /// The rows a query found, without repeats, and in no particular order unless it
 /// says `order by`. A query with no named variables has no columns: one empty row means yes.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +93,9 @@ pub(crate) struct State {
     pub(crate) id: u64,
     pub(crate) decls: Vec<Relation>,
     pub(crate) rules: Vec<Rule>,
+    /// Each with its text.
+    pub(crate) denials: Vec<(Vec<Literal>, String)>,
+    pub(crate) guards: Arc<Guards>,
     pub(crate) stores: Vec<Store>,
     pub(crate) readers: Readers,
     pub(crate) schema: Arc<Schema>,
@@ -97,10 +112,11 @@ impl State {
         })?;
         let mut state = State::default();
         for s in sources {
-            for (stmt, _) in parse(&s)? {
+            for (stmt, src) in parse(&s)? {
                 match stmt {
                     Statement::Relation(r) | Statement::Reshape(r, _) => state.decls.push(r),
                     Statement::Rule(r) => state.rules.push(r),
+                    Statement::Deny(body, _) => state.denials.push((body, src)),
                     Statement::Store(name, path, pos) => {
                         state.stores.push(Store::new(name, path, pos));
                     }
@@ -130,9 +146,20 @@ impl State {
                 expand(&rels, &mut [any_path(&s.name, path, s.pos)], &mut paths)?;
             }
         }
+        let mut bodies = Vec::new();
+        for (body, _) in &self.denials {
+            let mut body = body.clone();
+            expand(&rels, &mut body, &mut paths)?;
+            bodies.push(body);
+        }
         static LAST: AtomicU64 = AtomicU64::new(0);
         self.id = LAST.fetch_add(1, Ordering::Relaxed) + 1;
         self.schema = Arc::new(Schema::new(rels, &self.rules, paths)?);
+        let queries = bodies
+            .iter()
+            .map(|body| self.schema.denial(body))
+            .collect::<Result<_>>()?;
+        self.guards = Arc::new(Guards::new(&self.schema, queries));
         for s in &mut self.stores {
             s.all = s.path.is_none() && self.schema.both.contains(&s.name);
         }
@@ -173,6 +200,8 @@ pub(crate) struct Tx {
     pub(crate) scanned: RefCell<BTreeSet<String>>,
     /// The caller got hold of the connection.
     pub(crate) raw: Cell<bool>,
+    /// Rules, columns or constraints changed, so a constraint need not have held before.
+    pub(crate) anew: Cell<bool>,
 }
 
 impl Tx {
@@ -187,6 +216,7 @@ impl Tx {
         self.strangers.replace(old.strangers.borrow().clone());
         self.scanned.replace(old.scanned.borrow().clone());
         self.raw.set(old.raw.get());
+        self.anew.set(old.anew.get());
     }
 }
 
@@ -221,11 +251,22 @@ pub struct Db<C> {
     broad_from: usize,
     /// The caller got hold of the connection since the last call.
     pub(crate) lent: Cell<bool>,
+    pub(crate) side: RefCell<Side>,
+    /// Whether `side` is right in this transaction.
+    pub(crate) looked: Cell<bool>,
     /// How many watchers there have been.
     pub(crate) watched: u64,
     pub(crate) watchers: Vec<Watcher>,
     /// What the open transaction did to watched relations.
     pub(crate) events: RefCell<Vec<Event>>,
+    /// What it did to relations that constraints read, also in parts of it that were undone.
+    pub(crate) news: RefCell<BTreeMap<String, News>>,
+    /// The caller may have broken a constraint with SQL outside of a transaction.
+    pub(crate) unsure: Cell<bool>,
+    /// See `set_most_news` and `set_twice`.
+    pub(crate) most_news: Cell<usize>,
+    pub(crate) twice: Cell<bool>,
+    pub(crate) checks: Cell<[usize; 3]>,
 }
 
 /// How many transactions wrote something, through any `Db`.
@@ -239,6 +280,25 @@ fn version(conn: &impl SqlConn) -> Result<i64> {
     Ok(n)
 }
 
+/// What a `Db` knows from the catalog.
+fn load(conn: &impl SqlConn) -> Result<(State, i64, idle::Indexes)> {
+    Ok((State::load(conn)?, version(conn)?, idle::load(conn)?))
+}
+
+/// Do `f` in a transaction of its own.
+fn snapshot<R>(conn: &impl SqlConn, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    conn.execute_batch("BEGIN")?;
+    let done = f().and_then(|r| {
+        conn.execute_batch("COMMIT")?;
+        Ok(r)
+    });
+    if done.is_err() {
+        // The first error is the useful one.
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    done
+}
+
 impl<C: SqlConn> Db<C> {
     /// Use the database behind `conn`, adding the catalog table if it is new.
     pub fn open(conn: C) -> Result<Db<C>> {
@@ -247,9 +307,8 @@ impl<C: SqlConn> Db<C> {
         conn.execute_batch(search::CATALOG)?;
         conn.execute_batch(idle::CATALOG)?;
         conn.execute_batch(seal::CATALOG)?;
-        let state = State::load(&conn)?;
-        let version = version(&conn)?;
-        let made = idle::load(&conn)?;
+        // Together, or another connection may write in between.
+        let (state, version, made) = snapshot(&conn, || load(&conn))?;
         Ok(Db {
             conn,
             state: Arc::new(state),
@@ -275,10 +334,17 @@ impl<C: SqlConn> Db<C> {
             count_from: stats::MANY,
             copies: false,
             lent: Cell::new(false),
+            side: RefCell::default(),
+            looked: Cell::new(false),
             broad_from: BROAD,
             watched: 0,
             watchers: Vec::new(),
             events: RefCell::default(),
+            news: RefCell::default(),
+            unsure: Cell::new(false),
+            most_news: Cell::new(guard::MOST),
+            twice: Cell::new(false),
+            checks: Cell::default(),
         })
     }
 
@@ -288,9 +354,12 @@ impl<C: SqlConn> Db<C> {
     /// Inside a transaction, we no longer trust what we know about the rows after this.
     /// So stored results are compared with all of them, or made again.
     pub fn conn(&self) -> &C {
+        self.looked.set(false);
         if self.depth.get() > 0 {
             self.tx.raw.set(true);
             self.lent.set(true);
+        } else {
+            self.unsure.set(true);
         }
         &self.conn
     }
@@ -307,6 +376,24 @@ impl<C: SqlConn> Db<C> {
     #[doc(hidden)]
     pub fn store_counts(&self) -> (usize, usize) {
         (self.known.followed.get(), self.known.made.get())
+    }
+
+    /// How many times a constraint needed no check, a short one, and a full one. For tests.
+    #[doc(hidden)]
+    pub fn check_counts(&self) -> [usize; 3] {
+        self.checks.get()
+    }
+
+    /// Compare each short check of a constraint with the full one. For tests.
+    #[doc(hidden)]
+    pub fn set_twice(&mut self, on: bool) {
+        self.twice.set(on);
+    }
+
+    /// After how many changed rows of a relation to check constraints in full. For tests.
+    #[doc(hidden)]
+    pub fn set_most_news(&mut self, n: usize) {
+        self.most_news.set(n);
     }
 
     /// After how many rows of a loop to finish it in memory. For tests.
@@ -443,6 +530,39 @@ impl<C: SqlConn> Db<C> {
         })
     }
 
+    /// Remove a constraint, given as it was declared: `:- edge+(N, N).` Spaces, comments
+    /// and the names of variables don't matter. Returns false if there is none like that.
+    ///
+    /// In a program, that is `delete :- edge+(N, N).`
+    pub fn drop_constraint(&mut self, src: &str) -> Result<bool> {
+        let program = parse(src)?;
+        let [(Statement::Deny(body, _), _)] = program.as_slice() else {
+            return Err(Error::new("expected one headless rule starting with `:-`"));
+        };
+        self.atomic(|db| {
+            if !db.allow(body)? {
+                return Ok(false);
+            }
+            let state = Arc::make_mut(&mut db.state);
+            state.rebuild(state.schema.rels.clone(), BTreeMap::new())?;
+            Ok(true)
+        })
+    }
+
+    /// Remove a constraint. The caller has to rebuild the state if there was one.
+    fn allow(&mut self, body: &[Literal]) -> Result<bool> {
+        let old = std::mem::take(&mut Arc::make_mut(&mut self.state).denials);
+        let (gone, kept): (Vec<_>, Vec<_>) = old.into_iter().partition(|(b, _)| same(b, body));
+        Arc::make_mut(&mut self.state).denials = kept;
+        // Two, if the file is older than `same`.
+        for (_, text) in &gone {
+            self.wrote();
+            let sql = "DELETE FROM _dl_source WHERE kind = 'deny' AND source = ?";
+            self.conn.execute(sql, &[text.as_str().into()])?;
+        }
+        Ok(!gone.is_empty())
+    }
+
     /// Remove every rule for `name`. Returns how many there were.
     pub fn drop_rules(&mut self, name: &str) -> Result<usize> {
         self.atomic(|db| {
@@ -450,6 +570,7 @@ impl<C: SqlConn> Db<C> {
             let n = state.rules.len();
             state.rules.retain(|r| r.head.name != name);
             let n = n - state.rules.len();
+            db.tx.anew.set(true);
             for s in db.state.stores.clone().iter().filter(|s| s.name == name) {
                 db.unstore(s)?;
             }
@@ -497,9 +618,23 @@ impl<C: SqlConn> Db<C> {
         // The database can plan only for tables that exist.
         let saved = self.enter("BEGIN")?;
         let out = (|| {
-            let (schema, _) = self.with_stores(&schema, &q.rule)?;
-            let plan = self.ask(&q, &schema);
-            self.add_indexes(&schema, &plan, &[])?;
+            let then = match &ask.at {
+                Some(Term::Param(p)) => {
+                    let m = format!("explain needs to know what `${p}` is: write the time itself");
+                    return Err(Error::new(m));
+                }
+                Some(at) => self.then(at, &schema, &q.rule, &[], &mut BTreeSet::new())?,
+                None => None,
+            };
+            let plan = match then {
+                Some((at, changed)) => self.past_plan(&q, &schema, at, changed)?,
+                None => {
+                    let (schema, _) = self.with_stores(&schema, &q.rule)?;
+                    let plan = self.ask(&q, &schema);
+                    self.add_indexes(&schema, &plan, &[])?;
+                    plan
+                }
+            };
             for s in &plan.setup {
                 self.conn.execute_batch(s)?;
             }
@@ -582,6 +717,19 @@ impl<C: SqlConn> Db<C> {
         let (mut statements, mut queries) = (Vec::new(), Vec::new());
         let (mut new_rels, mut sources) = (Vec::new(), Vec::new());
         let before = Arc::clone(&self.state.schema);
+        // First, so that a program can replace those that a `.change` doesn't go with.
+        let mut allowed = false;
+        for (stmt, _) in &program {
+            if let Statement::Allow(body, pos) = stmt {
+                let again = |s: &(Statement, String)| matches!(&s.0, Statement::Deny(b, _) if same(b, body));
+                if program.iter().any(again) {
+                    let m = "this program both deletes and declares this constraint";
+                    return Err(Error::at(*pos, m));
+                }
+                allowed |= self.allow(body)?;
+            }
+        }
+        let kept = self.state.denials.len();
         let shapes = self.new_shapes(&program, &mut sources)?;
         for (stmt, src) in program {
             match stmt {
@@ -593,6 +741,12 @@ impl<C: SqlConn> Db<C> {
                         new_rels.push(r.name.clone());
                         sources.push(("rel", r.name.clone(), src));
                         Arc::make_mut(&mut self.state).decls.push(r);
+                    }
+                }
+                Statement::Deny(body, _) => {
+                    if !self.state.denials.iter().any(|(old, _)| same(old, &body)) {
+                        sources.push(("deny", String::new(), src.clone()));
+                        Arc::make_mut(&mut self.state).denials.push((body, src));
                     }
                 }
                 Statement::Rule(r) => {
@@ -608,19 +762,21 @@ impl<C: SqlConn> Db<C> {
                         Arc::make_mut(&mut self.state).stores.push(s);
                     }
                 }
-                Statement::Reshape(..) => {}
+                Statement::Reshape(..) | Statement::Allow(..) => {}
                 Statement::Query(..) => queries.push(stmt),
                 stmt => statements.push(stmt),
             }
         }
-        if !sources.is_empty() {
+        if !sources.is_empty() || allowed {
+            // Without a constraint, the others hold as before.
+            self.tx.anew.set(self.tx.anew.get() || !sources.is_empty());
             let rels = relations(&self.conn, &self.state.decls)?;
-            self.check_shapes(&before, &rels, &shapes)?;
+            self.check_shapes(&before, &rels, &shapes, kept)?;
             let state = Arc::make_mut(&mut self.state);
             if let Err(e) = state.rebuild(rels.clone(), BTreeMap::new()) {
                 return Err(match shapes.is_empty() {
                     true => e,
-                    false => state.blame(&rels, &shapes, e),
+                    false => state.blame(&rels, &shapes, kept, e),
                 });
             }
             self.known.rules_changed();
@@ -879,9 +1035,11 @@ impl<C: SqlConn> Db<C> {
         self.changed.set(self.changed.get() + rows);
         if rows > 0 {
             self.wrote();
+            self.check_noted(rel);
             self.tx.written.borrow_mut().insert(rel.name.clone());
             self.wrote_sealed(rel, rows)?;
         }
+        self.side_effects(rel, rows)?;
         stats::note(&self.stats, &rel.table, rows);
         self.wrote_rows(&rel.table, rows);
         if rel.history {
@@ -925,11 +1083,7 @@ impl<C: SqlConn> Db<C> {
 
     /// Then read the catalog again, and forget the rest of what we knew.
     pub(crate) fn catch_up(&mut self) -> Result<()> {
-        self.conn.execute_batch("BEGIN")?;
-        let done = self.look_again();
-        let end = if done.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        self.conn.execute_batch(end)?;
-        let (state, now, made) = done?;
+        let (state, now, made) = snapshot(&self.conn, || self.look_again())?;
         self.state = Arc::new(state);
         self.known.restore(&Known {
             made_indexes: RefCell::new(made),
@@ -955,11 +1109,53 @@ impl<C: SqlConn> Db<C> {
             let sql = format!("DROP TABLE temp.{}", quote(&t));
             self.conn.execute_batch(&sql)?;
         }
-        Ok((
-            State::load(&self.conn)?,
-            version(&self.conn)?,
-            idle::load(&self.conn)?,
-        ))
+        load(&self.conn)
+    }
+
+    /// The variables of up to `n` matches.
+    pub(crate) fn violation(&self, q: &check::Query, n: usize) -> Result<Vec<Vec<Value>>> {
+        let plan = self.check_plan(q, self.push, n);
+        match self.try_match(q, &plan) {
+            // As in `retry`, but without undoing what the transaction did.
+            Err(e) if self.push && !plan.steps.is_empty() && e.message == TOO_LARGE => {
+                self.try_match(q, &self.check_plan(q, false, n))
+            }
+            found => found,
+        }
+    }
+
+    fn check_plan(&self, q: &check::Query, push: bool, n: usize) -> Plan {
+        limited(compile(&self.state.schema, &q.rule, push, false), q, n)
+    }
+
+    pub(crate) fn first_matches(&self, q: &check::Query, plan: &Plan) -> Result<Vec<Vec<Value>>> {
+        self.add_indexes(&plan.schema, plan, &[])?;
+        let (mut found, mut bad) = (Vec::new(), None);
+        self.run_plan(
+            plan,
+            HashMap::new(),
+            &[],
+            &mut BTreeSet::new(),
+            &mut |row| {
+                let mut values = Vec::with_capacity(q.types.len());
+                let mut wrong = None;
+                for (i, ty) in q.types.iter().enumerate() {
+                    let v = value(row.get_value(i)?, *ty);
+                    wrong = wrong.or(not_a_value(&v, *ty));
+                    values.push(v);
+                }
+                match wrong {
+                    Some(m) => bad = Some(m),
+                    None => found.push(values),
+                }
+                Ok(())
+            },
+        )?;
+        match bad {
+            // One real match is enough.
+            Some(m) if found.is_empty() => Err(Error::new(m)),
+            _ => Ok(found),
+        }
     }
 
     /// Record the transaction, if it changed anything, and return its number.
@@ -1187,7 +1383,7 @@ impl<C: SqlConn> Db<C> {
         let followed = self.is_followed(rel, &search);
         for ids in rows.chunks(BATCH) {
             let marks: Vec<String> = (1..=ids.len()).map(|i| format!("?{i}")).collect();
-            let cond = format!("rowid IN ({})", marks.join(", "));
+            let cond = format!("_rowid_ IN ({})", marks.join(", "));
             if let Some(tx) = stamp {
                 // A row that this transaction added was never there for
                 // anyone else.
@@ -1201,7 +1397,10 @@ impl<C: SqlConn> Db<C> {
                 let args: Vec<SqlValue> = ids.iter().cloned().chain([tx.into()]).collect();
                 self.execute_sql(common(ids.len()), &sql, &args)?;
             }
-            let sql = format!("SELECT rowid, {} FROM {table} WHERE {cond}", reads(rel, ""));
+            let sql = format!(
+                "SELECT _rowid_, {} FROM {table} WHERE {cond}",
+                reads(rel, "")
+            );
             self.note_old(rel, false, common(ids.len()), &sql, ids)?;
             if followed {
                 gone.append(&mut self.rows_of(rel, common(ids.len()), &sql, ids)?);
@@ -1251,7 +1450,7 @@ impl<C: SqlConn> Db<C> {
                 SqlValue::Null if !col.nullable => return Err(Error::new(NO_NUMBER)),
                 _ => {
                     let v = value(v.clone(), col.ty.base);
-                    if col.form.store(&v).is_none() {
+                    if col.store(&v).is_none() {
                         return Err(Error::new(coarse(rel, col, &v.to_string())));
                     }
                 }
@@ -1268,7 +1467,7 @@ impl<C: SqlConn> Db<C> {
             };
             c.cols.iter().enumerate().map(one).collect()
         };
-        let cond = format!("rowid = ?1 AND NOT ({})", each("IS").join(" AND "));
+        let cond = format!("_rowid_ = ?1 AND NOT ({})", each("IS").join(" AND "));
         let stamp = self.stamp(rel)?;
         let at = row.len() + 1;
         let stamped: Vec<SqlValue> = row.iter().cloned().chain([number(stamp)]).collect();
@@ -1282,7 +1481,10 @@ impl<C: SqlConn> Db<C> {
             self.conn.execute_cached(&sql, &stamped)?;
         }
         let search = self.changing(c)?;
-        let sql = format!("SELECT rowid, {} FROM {table} WHERE {cond}", reads(rel, ""));
+        let sql = format!(
+            "SELECT _rowid_, {} FROM {table} WHERE {cond}",
+            reads(rel, "")
+        );
         self.note_old(rel, true, true, &sql, &row)?;
         if self.is_followed(rel, &search) {
             self.gone(rel, &search, self.rows_of(rel, true, &sql, &row)?)?;
@@ -1356,6 +1558,20 @@ impl<C: SqlConn> Db<C> {
         })?;
         for (v, i) in c.cols.iter().enumerate() {
             let col = &rel.cols[*i];
+            if col.numeric {
+                let sql = format!("SELECT v{v} FROM {new} WHERE typeof(v{v}) = 'text'");
+                let mut bad = None;
+                self.conn.query(&sql, &[], &mut |r| {
+                    let v = value(r.get_value(0)?, col.ty.base);
+                    if bad.is_none() && col.store(&v).is_none() {
+                        bad = Some(v.to_string());
+                    }
+                    Ok(())
+                })?;
+                if let Some(v) = bad {
+                    return Err(Error::new(coarse(rel, col, &v)));
+                }
+            }
             if col.form == Form::Own {
                 continue;
             }
@@ -1386,12 +1602,14 @@ impl<C: SqlConn> Db<C> {
                 };
                 c.cols.iter().enumerate().map(pair).collect()
             };
-            let differs = format!("t.rowid = n.id AND NOT ({})", { pairs("IS").join(" AND ") });
+            let differs = format!("t._rowid_ = n.id AND NOT ({})", {
+                pairs("IS").join(" AND ")
+            });
             let stamp = self.stamp(rel)?;
             let old: Vec<String> = names(rel).iter().map(|c| format!("t.{c}")).collect();
             let search = self.changing(c)?;
             let sql = format!(
-                "SELECT t.rowid, {} FROM {new} AS n CROSS JOIN {table} AS t {BY_ROWID} \
+                "SELECT t._rowid_, {} FROM {new} AS n CROSS JOIN {table} AS t {BY_ROWID} \
                  WHERE {differs}",
                 reads(rel, "t.")
             );
@@ -1416,7 +1634,7 @@ impl<C: SqlConn> Db<C> {
             // it does too, and the `IN` is enough to find the right rows.
             let sql = format!(
                 "UPDATE {table} AS t SET {} FROM {new} AS n \
-                 WHERE {differs} AND t.rowid IN (SELECT id FROM {new})",
+                 WHERE {differs} AND t._rowid_ IN (SELECT id FROM {new})",
                 set.join(", ")
             );
             let args = [number(stamp)];
@@ -1537,7 +1755,7 @@ impl<C: SqlConn> Db<C> {
             if changed {
                 // Its rows come in the order in which they went.
                 let sql = format!(
-                    "SELECT _dl_until FROM {} ORDER BY rowid DESC LIMIT 1",
+                    "SELECT _dl_until FROM {} ORDER BY _rowid_ DESC LIMIT 1",
                     past(rel)
                 );
                 let last = self.number(&sql, &[])?;
@@ -1588,10 +1806,15 @@ impl<C: SqlConn> Db<C> {
         }
         plan.each(&|p| {
             p.query.text += &end;
+            let mut limit = |n: String| match q.order.is_empty() {
+                true => p.query = std::mem::take(&mut p.query).limit(&n),
+                // The order has to be in the same query.
+                false => p.query.text += &format!(" LIMIT {n}"),
+            };
             match &q.limit {
-                Some(T::Const(n)) => p.query.text += &format!(" LIMIT {n}"),
+                Some(T::Const(n)) => limit(n.to_string()),
                 Some(T::Param(name)) => {
-                    p.query.text += &format!(" LIMIT $p_{name}");
+                    limit(format!("$p_{name}"));
                     if !p.query.params.contains(name) {
                         p.query.params.push(name.clone());
                     }
@@ -1600,6 +1823,57 @@ impl<C: SqlConn> Db<C> {
             }
         });
         plan
+    }
+
+    /// Which transaction `at` means, and which relations have changed since. Nothing if
+    /// none did.
+    fn then(
+        &self,
+        at: &Term,
+        schema: &Schema,
+        rule: &check::IrRule,
+        params: &[(&str, Value)],
+        used: &mut BTreeSet<String>,
+    ) -> Result<Option<(i64, BTreeMap<String, bool>)>> {
+        self.has_past(schema, rule)?;
+        let at = self.moment(at, params, used)?;
+        let changed = self.since(schema, rule, at)?;
+        Ok((!changed.is_empty()).then_some((at, changed)))
+    }
+
+    /// The plan for a query about the state after transaction `at`.
+    fn past_plan(
+        &self,
+        q: &check::Query,
+        schema: &Arc<Schema>,
+        at: i64,
+        mut changed: BTreeMap<String, bool>,
+    ) -> Result<Plan> {
+        let copy = match self.copies {
+            true => changed.keys().cloned().collect(),
+            false => to_copy(schema, &q.rule, &changed),
+        };
+        self.copy_past(schema, &copy, at)?;
+        changed.retain(|name, _| !copy.contains(name));
+        for name in changed.iter().filter(|c| *c.1).map(|c| c.0) {
+            self.want_key(&was(&schema.rels[name], at));
+        }
+        let (schema, rule) = rewound(schema, &q.rule, &q.types, &changed, at);
+        let q = check::Query { rule, ..q.clone() };
+        let shadows: Vec<String> = copy.into_iter().collect();
+        // Stored results are about the rows of today.
+        let mut plan = self.ask(&q, &schema);
+        plan.each(&|p| {
+            p.keep = shadows.is_empty();
+            p.shadows = shadows.clone();
+            for s in &mut p.steps {
+                if let Step::Search { what, temp, .. } = s {
+                    *temp = shadows.contains(&what.rel);
+                }
+            }
+        });
+        self.add_indexes(&schema, &plan, &shadows)?;
+        Ok(plan)
     }
 
     pub(crate) fn query(
@@ -1619,45 +1893,11 @@ impl<C: SqlConn> Db<C> {
         }
         let then = match at {
             None => None,
-            Some(at) => {
-                let rule = &ready.it.rule;
-                self.has_past(schema, rule)?;
-                let at = self.moment(at, params, used)?;
-                Some((at, self.since(schema, rule, at)?)).filter(|(_, c)| !c.is_empty())
-            }
+            Some(at) => self.then(at, schema, &ready.it.rule, params, used)?,
         };
         let (past, planned);
-        let mut shadows = Vec::new();
-        let plan = if let Some((at, mut changed)) = then {
-            let rule = &ready.it.rule;
-            let copy = match self.copies {
-                true => changed.keys().cloned().collect(),
-                false => to_copy(schema, rule, &changed),
-            };
-            self.copy_past(schema, &copy, at)?;
-            changed.retain(|name, _| !copy.contains(name));
-            for name in changed.iter().filter(|c| *c.1).map(|c| c.0) {
-                self.want_key(&was(&schema.rels[name], at));
-            }
-            let (schema, rule) = rewound(schema, rule, &ready.it.types, &changed, at);
-            let q = check::Query {
-                rule,
-                ..ready.it.clone()
-            };
-            shadows = copy.into_iter().collect();
-            // Stored results are about the rows of today.
-            let mut plan = self.ask(&q, &schema);
-            plan.each(&|p| {
-                p.keep = shadows.is_empty();
-                p.shadows = shadows.clone();
-                for s in &mut p.steps {
-                    if let Step::Search { what, temp, .. } = s {
-                        *temp = shadows.contains(&what.rel);
-                    }
-                }
-            });
-            past = plan;
-            self.add_indexes(&schema, &past, &shadows)?;
+        let plan = if let Some((at, changed)) = then {
+            past = self.past_plan(&ready.it, schema, at, changed)?;
             &past
         } else {
             planned = self.planned(ready, schema, |q| &q.rule, |q, schema| self.ask(q, schema))?;
@@ -1670,12 +1910,7 @@ impl<C: SqlConn> Db<C> {
                 let mut out = Vec::with_capacity(q.types.len());
                 for (i, ty) in q.types.iter().enumerate() {
                     let v = value(row.get_value(i)?, *ty);
-                    match v {
-                        // Variables are never null, so a calculation made it.
-                        Value::Null => bad = Some(NO_NUMBER),
-                        Value::Real(_) if ty.counts() => bad = Some(TOO_LARGE),
-                        _ => {}
-                    }
+                    bad = not_a_value(&v, *ty).or(bad);
                     out.push(v);
                 }
                 rows.push(out);
@@ -1708,9 +1943,9 @@ impl<C: SqlConn> Db<C> {
         if let Some(m) = bad {
             return Err(Error::new(m));
         }
-        for t in shadows {
+        for t in &plan.shadows {
             self.conn
-                .execute_batch(&format!("DROP TABLE temp.{}", quote(&t)))?;
+                .execute_batch(&format!("DROP TABLE temp.{}", quote(t)))?;
         }
         Ok(Answer {
             columns: q.columns.clone(),
@@ -1718,7 +1953,8 @@ impl<C: SqlConn> Db<C> {
         })
     }
 
-    /// Fill a plan's temporary tables, pass its rows to `f`, and drop them.
+    /// Make the indexes that a plan names, fill its temporary tables, pass its rows to
+    /// `f`, and drop the tables.
     pub(crate) fn run_plan(
         &self,
         plan: &Plan,
@@ -1727,6 +1963,7 @@ impl<C: SqlConn> Db<C> {
         used: &mut BTreeSet<String>,
         f: &mut dyn FnMut(&dyn SqlRow) -> std::result::Result<(), SqlError>,
     ) -> Result<()> {
+        self.add_needs(&plan.schema, &plan.needs, &plan.shadows)?;
         // Compared only with other parameters, so nothing gave them a type.
         let steps = plan.steps.iter().flat_map(|s| match s {
             Step::Fill(sql) => vec![sql],
@@ -1928,7 +2165,7 @@ impl<C: SqlConn> Db<C> {
                     let sql = format!("SELECT 1 FROM {table} WHERE r = ? LIMIT 1");
                     new.push(self.number(&sql, &[round.into()])? == Some(1));
                 } else {
-                    let hi = one(&format!("SELECT max(rowid) FROM {table}"))?;
+                    let hi = one(&format!("SELECT max(_rowid_) FROM {table}"))?;
                     marks.insert(format!("$lo{i}"), lo[i]);
                     marks.insert(format!("$hi{i}"), hi);
                     new.push(hi > lo[i]);
@@ -2008,6 +2245,15 @@ pub(crate) fn common(rows: usize) -> bool {
 pub(crate) const TOO_LARGE: &str =
     "a calculation gave a number too large for an int, or a date or time \
                          outside the years 1 to 9999";
+/// What went wrong in a calculation that gave `v`. Variables are never null.
+fn not_a_value(v: &Value, ty: Base) -> Option<&'static str> {
+    match v {
+        Value::Null => Some(NO_NUMBER),
+        Value::Real(_) if ty.counts() => Some(TOO_LARGE),
+        _ => None,
+    }
+}
+
 const NO_NUMBER: &str = "a calculation gave no number, such as infinity minus infinity";
 
 /// The declared relations, with what the database knows about adopted tables.
@@ -2138,14 +2384,19 @@ fn conflict_target(rel: &Rel) -> String {
 /// A row to write into the table of `rel`.
 fn stored(rel: &Rel, row: &[Value]) -> Result<Vec<SqlValue>> {
     let one = |(v, c): (&Value, &check::Col)| {
-        c.form
-            .store(v)
+        c.store(v)
             .ok_or_else(|| Error::new(coarse(rel, c, &v.to_string())))
     };
     row.iter().zip(&rel.cols).map(one).collect()
 }
 
 fn coarse(rel: &Rel, c: &check::Col, v: &str) -> String {
+    if c.numeric {
+        return format!(
+            "{}.{} can't hold the text {v}: its table would turn that into a number",
+            rel.name, c.name
+        );
+    }
     format!(
         "{}.{} can't hold {v}: its table writes a {} as {}",
         rel.name,

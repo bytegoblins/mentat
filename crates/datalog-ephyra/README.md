@@ -20,11 +20,13 @@ plain evaluator in memory (`reference.rs`), which must agree on every answer.
 | `numbers_match_the_reference` | ints and reals that need rounding or are very large: comparing, calculating, sums and `order by` |
 | `endless_rules_are_stopped` | rules that calculate either end with the right rows, or are refused after the most rounds |
 | `others_may_alter_a_table` | an existing table that is written to, altered, indexed or made anew through the same connection, between queries |
+| `rows_may_change_on_the_side` | triggers of others, `ON DELETE CASCADE`, `ON CONFLICT REPLACE` and a second name for a table: stored results are the same as if they weren't stored, in the same call and in the next one |
 | `many_rows_match_the_reference` | 12,000 rows and more, so that counts, automatic indexes and following a stored sum matter |
 | `spreading_matches_the_loop` | a `min` or `max` that rules only pass on is the same when it is settled in memory (`spread.rs`) and by the loop |
 | `two_connections_agree` | two connections that take turns with changes, rules and `.change`, and somebody else who writes with SQL, while both are closed, between their turns or in the middle of a transaction, and may take a trigger away: each answers as a newly opened one |
 | `repeated_references_match_the_reference` | `pull` with `boss+` and `person.boss+`, also round in circles, now and in every earlier state |
 | `stored_totals_match` | sums, counts, `min` and `max` without groups, stored against not stored, with undone transactions and ints that get too large |
+| `constraints_match_the_reference` | constraints that come and go between transactions, with recursion, `not`, sums and given values: a commit succeeds if it breaks none, and changes nothing otherwise. Transactions also have undone and failing parts, questions, SQL and triggers. The reference is written in Rust, and each short check is compared with a full one. `violations` is asked in the middle of transactions too, and every row it shows has to be real. In some cases neither that nor a question happens before the end, since both make indexes that a check needs |
 | `programs_parse_as_written` | any statement, however spaced, parses as what was written, and so does the text kept for the catalog |
 | `no_text_breaks_the_engine` | pieces of programs in any order never cause a panic or a raw database error, and an error leaves nothing behind |
 

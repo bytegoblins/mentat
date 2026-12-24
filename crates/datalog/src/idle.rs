@@ -122,7 +122,7 @@ impl<C: SqlConn> Db<C> {
         for (name, m) in self.known.made_indexes.borrow_mut().iter_mut() {
             if m.idle >= self.count_from.max(1) && m.idle > m.written {
                 let sql = format!(
-                    "SELECT rowid FROM {} ORDER BY rowid DESC LIMIT 1",
+                    "SELECT _rowid_ FROM {} ORDER BY _rowid_ DESC LIMIT 1",
                     quote(&m.table)
                 );
                 // Never less than there are.

@@ -173,7 +173,7 @@ impl<C: SqlConn> Db<C> {
                     .map_or(self.count_from, |n| 2 * n + self.count_from)
                     .max(1);
                 // Quick, and never less than there are.
-                let sql = format!("SELECT rowid FROM {name} ORDER BY rowid DESC LIMIT 1");
+                let sql = format!("SELECT _rowid_ FROM {name} ORDER BY _rowid_ DESC LIMIT 1");
                 let last = self.number(&sql, &[])?;
                 let rows = match last {
                     None => 0,

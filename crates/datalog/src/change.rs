@@ -28,6 +28,7 @@ use crate::compile::quote;
 use crate::db::{past, past_table, table_sql, value, Db, State};
 use crate::error::{Error, Pos, Result};
 use crate::follow::{gone_table, new_table};
+use crate::guard;
 use crate::past::past_name;
 use crate::stats;
 use crate::store::all_of;
@@ -87,11 +88,12 @@ impl State {
         }
     }
 
-    /// The rules don't fit the new shapes: say which.
+    /// The rules, or the first `kept` constraints, don't fit the new shapes: say which.
     pub(crate) fn blame(
         &self,
         rels: &BTreeMap<String, Rel>,
         shapes: &[(Relation, Shape)],
+        kept: usize,
         e: Error,
     ) -> Error {
         let heads = self.reached(shapes.iter().map(|s| s.0.name.clone()));
@@ -112,11 +114,25 @@ impl State {
             let mut state = self.clone();
             state.rules.retain(|r| needs.contains(&*r.head.name));
             state.stores.clear();
+            state.denials.clear();
             if let Err(e) = state.rebuild(rels.clone(), BTreeMap::new()) {
                 return Error::new(format!(
                     "after this change, the rules for `{h}` don't work any more: {}. To replace \
                      them, give the new ones in the same program",
                     e.message
+                ));
+            }
+        }
+        for d in &self.denials[..kept] {
+            let mut state = self.clone();
+            state.stores.clear();
+            state.denials = vec![d.clone()];
+            if let Err(e) = state.rebuild(rels.clone(), BTreeMap::new()) {
+                return Error::new(format!(
+                    "after this change, the constraint {src} doesn't work any more: {}. To \
+                     replace it, add `delete {src}` and the new one to the same program",
+                    e.message,
+                    src = d.1
                 ));
             }
         }
@@ -235,6 +251,7 @@ impl<C: SqlConn> Db<C> {
         before: &Schema,
         rels: &BTreeMap<String, Rel>,
         shapes: &[(Relation, Shape)],
+        kept: usize,
     ) -> Result<()> {
         for (r, shape) in shapes {
             let (Some(old), Some(new)) = (before.rels.get(&r.name), rels.get(&r.name)) else {
@@ -250,6 +267,7 @@ impl<C: SqlConn> Db<C> {
                     self.no_past(old).map_err(|e| Error::at(r.pos, e.message))?;
                 }
             }
+            self.moved(old, new, shape, kept, r.pos)?;
         }
         Ok(())
     }
@@ -356,7 +374,9 @@ impl<C: SqlConn> Db<C> {
         self.known.hashes.borrow_mut().remove(&old.name);
         self.tx.written.borrow_mut().insert(old.name.clone());
         self.known.changes.borrow_mut().remove(&old.name);
-        for t in [new_table(&old.name), gone_table(&old.name)] {
+        self.note_unknown(old);
+        let ours = [new_table(&old.name), gone_table(&old.name)];
+        for t in ours.into_iter().chain(guard::tables(&old.name)) {
             let sql = format!("DROP TABLE IF EXISTS temp.{}", quote(&t));
             self.conn.execute_batch(&sql)?;
         }
@@ -476,29 +496,51 @@ impl<C: SqlConn> Db<C> {
                  it has another name now, write `… was {name}`"
             ));
         }
-        self.moved(old, new, &out, pos)?;
         Ok(out)
     }
 
-    /// Refuse if a rule would silently mean another column.
-    fn moved(&self, old: &Rel, new: &Rel, from: &[Source], pos: Pos) -> Result<()> {
-        let mut places = from.iter().enumerate();
-        // With more columns or fewer, the check of the rules has found it.
-        if old.cols.len() != new.cols.len() || places.all(|(i, s)| s.from == Some(i)) {
+    /// Refuse if a rule or a constraint would silently mean another column. Those after
+    /// the first `kept` constraints are from this program, and mean the new columns.
+    fn moved(&self, old: &Rel, new: &Rel, shape: &Shape, kept: usize, pos: Pos) -> Result<()> {
+        let was = |c: &Col| {
+            let was = shape.was.iter().find(|w| w.0 == c.name);
+            was.map_or(c.name.clone(), |w| w.1.clone())
+        };
+        let mut cols = old.cols.iter().zip(&new.cols);
+        // With more columns or fewer, the check of the rules finds it.
+        if old.cols.len() != new.cols.len() || cols.all(|(a, b)| a.name == was(b)) {
             return Ok(());
         }
-        let by_place = |a: &Atom| a.name == old.name && a.args.iter().all(|a| a.column.is_none());
-        let mut rules = self.state.rules.iter();
-        let rule = rules.find(|r| reads(r).any(by_place));
+        let by_place = |l: &Literal| match l {
+            Literal::Is(a) | Literal::Not(a) => {
+                a.name == old.name && a.args.iter().all(|a| a.column.is_none())
+            }
+            _ => false,
+        };
+        let state = &self.state;
+        let rule = state.rules.iter().find(|r| r.body.iter().any(by_place));
         let path = |s: &&crate::store::Store| s.name == old.name && s.path.is_some();
-        let path = self.state.stores.iter().find(path);
+        let path = state.stores.iter().find(path);
         let who = rule.map(|r| r.head.name.clone());
-        let Some(who) = who.or_else(|| path.map(|s| s.rel())) else {
-            return Ok(());
+        let denial = state.denials[..kept]
+            .iter()
+            .find(|d| d.0.iter().any(by_place));
+        let (who, then) = match (who.or_else(|| path.map(|s| s.rel())), denial) {
+            (Some(who), _) => (
+                format!("`{who}`"),
+                "name them there, and give its rules in the same program".to_string(),
+            ),
+            (None, Some((_, src))) => (
+                format!("the constraint {src}"),
+                format!(
+                    "add `delete {src}` to the same program, and declare it again with names \
+                     for the columns"
+                ),
+            ),
+            _ => return Ok(()),
         };
         let m = format!(
-            "`{who}` reads the columns of `{}` by their places, and this moves them: name them \
-             there, and give its rules in the same program",
+            "{who} reads the columns of `{}` by their places, and this moves them: {then}",
             old.name
         );
         Err(Error::at(pos, m))

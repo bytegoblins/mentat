@@ -16,6 +16,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use sql_traits::conn::SqlValue;
+
 use crate::ast::{
     Agg, Arg, Arith, Ask, Atom, Func, Literal, Merge, Op, Relation, Rule, Term, Value,
 };
@@ -148,11 +150,27 @@ pub(crate) struct Col {
     /// An existing table may call different texts here equal, such as `a` and
     /// `A` with `COLLATE NOCASE`.
     pub loose: bool,
+    /// The table turns texts in this column into numbers if they look like one.
+    pub numeric: bool,
     /// How the table keeps the values.
     pub form: Form,
 }
 
+/// Whether a column for numbers would turn this text into one.
+fn looks_like_number(s: &str) -> bool {
+    // Rust also takes `inf` and `nan`.
+    s.contains(|c: char| c.is_ascii_digit()) && s.trim().parse::<f64>().is_ok()
+}
+
 impl Col {
+    /// `v` to put in this column, or nothing if it would come out as another value.
+    pub fn store(&self, v: &Value) -> Option<SqlValue> {
+        match self.form.store(v)? {
+            SqlValue::Text(s) if self.numeric && looks_like_number(&s) => None,
+            v => Some(v),
+        }
+    }
+
     /// As `read`, for a condition or a result, where only equal texts are equal.
     pub fn exact(&self, of: &str) -> String {
         let end = if self.loose { " COLLATE BINARY" } else { "" };
@@ -444,6 +462,7 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
                 sql: c.sql.clone().unwrap_or_else(|| c.name.clone()),
                 ty,
                 loose: false,
+                numeric: false,
                 form,
                 nullable: c.nullable,
                 is_ref: by_name.contains_key(c.ty.as_str()),
@@ -1361,10 +1380,18 @@ impl Schema {
     pub fn query(&self, body: &[Literal], ask: &Ask) -> Result<Query> {
         let mut body = body.to_vec();
         read_all(&self.both, &mut body);
-        self.query_all(&body, ask).map_err(plain_names)
+        self.query_all(&body, ask, false).map_err(plain_names)
     }
 
-    fn query_all(&self, body: &[Literal], ask: &Ask) -> Result<Query> {
+    /// A constraint's body, with a column for each variable, also for those with a `_`.
+    pub fn denial(&self, body: &[Literal]) -> Result<Query> {
+        let mut body = body.to_vec();
+        read_all(&self.both, &mut body);
+        let all = self.query_all(&body, &Ask::default(), true);
+        all.map_err(plain_names)
+    }
+
+    fn query_all(&self, body: &[Literal], ask: &Ask, hidden: bool) -> Result<Query> {
         let mut columns: Vec<String> = Vec::new();
         for l in body {
             let terms: Vec<&Term> = match l {
@@ -1374,7 +1401,7 @@ impl Schema {
             };
             for t in terms {
                 if let Term::Var(v) = t {
-                    if !v.starts_with('_') && !columns.contains(v) {
+                    if (hidden || !v.starts_with('_')) && !columns.contains(v) {
                         columns.push(v.clone());
                     }
                 }
@@ -1957,7 +1984,7 @@ impl Schema {
 }
 
 /// How a program writes a search: `match(Text, Words)`, or with a score.
-const MATCH: &str = "match";
+pub(crate) const MATCH: &str = "match";
 
 /// The text, the words, and the score or nothing.
 fn matching(a: &Atom) -> Result<IrAtom> {

@@ -233,7 +233,7 @@ impl<C: SqlConn> Db<C> {
         if !self.is_followed(rel, search) {
             return self.execute_sql(keep, sql, args);
         }
-        let sql = format!("{sql} RETURNING rowid, {}", reads(rel, ""));
+        let sql = format!("{sql} RETURNING _rowid_, {}", reads(rel, ""));
         let rows = self.rows_of(rel, keep, &sql, args)?;
         let n = rows.len();
         self.add_rows(rel, search, &rows)?;
@@ -259,15 +259,31 @@ impl<C: SqlConn> Db<C> {
         sql: &str,
         args: &[SqlValue],
     ) -> Result<usize> {
-        let read = self.is_read(rel);
+        let (read, guarded) = (self.is_read(rel), self.wants_rows(rel, true, false));
+        let note = |ids: &[i64]| {
+            if !ids.is_empty() {
+                self.note_kinds(rel, true, false);
+            }
+            if guarded {
+                self.note_rows(rel, ids, Vec::new());
+            }
+            if read {
+                self.note_new(rel, ids.iter().copied());
+            } else {
+                self.known.hashes.borrow_mut().remove(&rel.name);
+            }
+        };
         if new.search.is_empty() && !self.is_watched(rel) {
-            if !read {
+            if !read && !guarded {
                 let n = self.execute_sql(keep, sql, args)?;
                 self.known.hashes.borrow_mut().remove(&rel.name);
+                if n > 0 {
+                    self.note_kinds(rel, true, false);
+                }
                 return Ok(n);
             }
             let mut ids = Vec::new();
-            let sql = format!("{sql} RETURNING rowid");
+            let sql = format!("{sql} RETURNING _rowid_");
             let mut each = |r: &dyn SqlRow| {
                 ids.push(r.get_i64(0)?);
                 Ok(())
@@ -277,18 +293,13 @@ impl<C: SqlConn> Db<C> {
             } else {
                 self.conn.query(&sql, args, &mut each)?;
             }
-            let n = ids.len();
-            self.note_new(rel, ids.into_iter());
-            return Ok(n);
+            note(&ids);
+            return Ok(ids.len());
         }
-        let sql = format!("{sql} RETURNING rowid, {}", reads(rel, ""));
+        let sql = format!("{sql} RETURNING _rowid_, {}", reads(rel, ""));
         let rows = self.rows_of(rel, keep, &sql, args)?;
         let n = rows.len();
-        if read {
-            self.note_new(rel, rows.iter().map(|r| r.0));
-        } else {
-            self.known.hashes.borrow_mut().remove(&rel.name);
-        }
+        note(&rows.iter().map(|r| r.0).collect::<Vec<_>>());
         for (_, row) in &rows {
             let len = |c: &usize| match &row[*c] {
                 Value::Text(s) => s.len(),
