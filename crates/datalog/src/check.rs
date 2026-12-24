@@ -16,12 +16,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::ast::{Agg, Arith, Atom, Func, Literal, Merge, Op, Relation, Rule, Term, Value};
+use crate::ast::{
+    Agg, Arg, Arith, Ask, Atom, Func, Literal, Merge, Op, Relation, Rule, Term, Value,
+};
 use crate::compile::quote;
 use crate::demand::one_step;
 use crate::error::{Error, Pos, Result};
+use crate::past::Then;
 use crate::path::expand;
 use crate::search::{self, Search};
+use crate::types::{self, Form};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Base {
@@ -29,6 +33,10 @@ pub(crate) enum Base {
     Real,
     Text,
     Bool,
+    Date,
+    Time,
+    Uuid,
+    Bytes,
 }
 
 impl Base {
@@ -38,12 +46,17 @@ impl Base {
             Base::Real => "real",
             Base::Text => "text",
             Base::Bool => "bool",
+            Base::Date => "date",
+            Base::Time => "time",
+            Base::Uuid => "uuid",
+            Base::Bytes => "bytes",
         }
     }
 
     pub fn sql(self) -> &'static str {
         match self {
-            Base::Int | Base::Bool => "INTEGER",
+            Base::Int | Base::Bool | Base::Date | Base::Time => "INTEGER",
+            Base::Uuid | Base::Bytes => "BLOB",
             Base::Real => "REAL",
             Base::Text => "TEXT",
         }
@@ -56,16 +69,32 @@ impl Base {
             Value::Real(_) => Base::Real,
             Value::Text(_) => Base::Text,
             Value::Bool(_) => Base::Bool,
+            Value::Date(_) => Base::Date,
+            Value::Time(_) => Base::Time,
+            Value::Uuid(_) => Base::Uuid,
+            Value::Bytes(_) => Base::Bytes,
         })
+    }
+
+    /// Whether calculations on ints give it, so that they can go too far.
+    pub fn counts(self) -> bool {
+        matches!(self, Base::Int | Base::Date | Base::Time)
     }
 
     fn numeric(self) -> bool {
         matches!(self, Base::Int | Base::Real)
     }
 
-    /// `v` as this type: an int is accepted where a real is wanted.
+    /// `v` as this type: an int is accepted where a real is wanted, and a date,
+    /// time or UUID may be written as a text.
     pub fn coerce(self, v: Value) -> Option<Value> {
         match (self, v) {
+            (Base::Date | Base::Time | Base::Uuid, Value::Text(s)) => types::parse(self, &s),
+            (Base::Date | Base::Time, Value::Date(n) | Value::Time(n))
+                if types::range(self).is_some_and(|(a, b)| n < a || n > b) =>
+            {
+                None
+            }
             (Base::Real, Value::Int(i)) => Some(Value::Real(i as f64)),
             (b, v) if Base::of(&v) == Some(b) => Some(v),
             _ => None,
@@ -119,13 +148,21 @@ pub(crate) struct Col {
     /// An existing table may call different texts here equal, such as `a` and
     /// `A` with `COLLATE NOCASE`.
     pub loose: bool,
+    /// How the table keeps the values.
+    pub form: Form,
 }
 
 impl Col {
-    /// The column in a condition or a result, where only equal texts are equal.
-    pub fn exact(&self) -> String {
+    /// As `read`, for a condition or a result, where only equal texts are equal.
+    pub fn exact(&self, of: &str) -> String {
         let end = if self.loose { " COLLATE BINARY" } else { "" };
-        format!("{}{end}", quote(&self.sql))
+        format!("{}{end}", self.read(of))
+    }
+
+    /// Its value, the way our own tables keep it. `of`: nothing, or an alias of the
+    /// table and a dot.
+    pub fn read(&self, of: &str) -> String {
+        self.form.read(&format!("{of}{}", quote(&self.sql)))
     }
 }
 
@@ -150,6 +187,8 @@ pub(crate) struct Rel {
     /// The columns of each index: the unique one first, then those on
     /// references. An adopted table's own are added later.
     pub indexes: Vec<Vec<usize>>,
+    /// Set if only the rows of an earlier state count.
+    pub then: Option<Then>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,31 +199,39 @@ pub(crate) enum T {
     Param(String),
     /// Never in a positive atom that `check` returns.
     Calc(Arith, Box<T>, Box<T>),
-    /// Of two texts. Never in a positive atom, either.
-    Call(Func, Box<T>, Box<T>),
-    /// A calculation of an int, to refuse if it goes too far. SQL would go on
-    /// with a real, which is rounded and so may equal another number. Left out
-    /// where the result is looked at anyway: in the head of a query and of a
-    /// rule that has a table with typed columns.
-    Fits(Box<T>),
+    /// Never in a positive atom, either.
+    Call(Func, Vec<T>),
+    /// A calculation on ints that stands for a value of this type.
+    As(Base, Box<T>),
+    /// A calculation of an int, a date or a time, to refuse if it goes too far.
+    /// SQL would go on with a real, which is rounded and so may equal another
+    /// number. For an int it is left out where the result is looked at anyway:
+    /// in the head of a query and of a rule that has a table with typed columns.
+    Fits(Base, Box<T>),
 }
 
 impl T {
-    fn fits(&mut self) {
-        if matches!(self, T::Calc(..)) {
-            let t = std::mem::replace(self, T::Const(Value::Null));
-            *self = T::Fits(Box::new(t));
+    fn fits(&mut self, base: Option<Base>) {
+        if let (T::Calc(..) | T::As(..), Some(base)) = (&*self, base) {
+            if base.counts() {
+                *self = T::Fits(base, Box::new(self.take()));
+            }
         }
+    }
+
+    fn take(&mut self) -> T {
+        std::mem::replace(self, T::Const(Value::Null))
     }
 
     pub fn each_var<'a>(&'a self, f: &mut dyn FnMut(&'a str)) {
         match self {
             T::Var(v) => f(v),
-            T::Calc(_, a, b) | T::Call(_, a, b) => {
+            T::Calc(_, a, b) => {
                 a.each_var(f);
                 b.each_var(f);
             }
-            T::Fits(t) => t.each_var(f),
+            T::Call(_, args) => args.iter().for_each(|t| t.each_var(f)),
+            T::As(_, t) | T::Fits(_, t) => t.each_var(f),
             T::Const(_) | T::Param(_) => {}
         }
     }
@@ -197,12 +244,17 @@ impl T {
 
     /// Every divisor in it.
     fn divisors(&self, out: &mut Vec<T>) {
-        if let T::Calc(op, a, b) = self {
-            a.divisors(out);
-            b.divisors(out);
-            if *op == Arith::Div {
-                out.push((**b).clone());
+        match self {
+            T::Calc(op, a, b) => {
+                a.divisors(out);
+                b.divisors(out);
+                if *op == Arith::Div {
+                    out.push((**b).clone());
+                }
             }
+            T::Call(_, args) => args.iter().for_each(|t| t.divisors(out)),
+            T::As(_, t) | T::Fits(_, t) => t.divisors(out),
+            T::Var(_) | T::Const(_) | T::Param(_) => {}
         }
     }
 
@@ -237,11 +289,12 @@ pub(crate) struct IrRule {
 pub(crate) fn subst(t: &mut T, var: &str, to: &T) {
     match t {
         T::Var(v) if v == var => *t = to.clone(),
-        T::Calc(_, a, b) | T::Call(_, a, b) => {
+        T::Calc(_, a, b) => {
             subst(a, var, to);
             subst(b, var, to);
         }
-        T::Fits(t) => subst(t, var, to),
+        T::Call(_, args) => args.iter_mut().for_each(|t| subst(t, var, to)),
+        T::As(_, t) | T::Fits(_, t) => subst(t, var, to),
         _ => {}
     }
 }
@@ -264,6 +317,9 @@ pub(crate) struct Schema {
     pub rules: BTreeMap<String, Vec<IrRule>>,
     /// Column types of the derived relations.
     pub derived: BTreeMap<String, Vec<Type>>,
+    /// Relations with facts that rules add to. What reads one reads another
+    /// relation instead, which has all rows and is called `all_name`.
+    pub both: BTreeSet<String>,
     /// For each recursive relation, all that depend on each other with it.
     pub groups: BTreeMap<String, Vec<String>>,
 }
@@ -281,15 +337,30 @@ pub(crate) struct Change {
     pub params: BTreeMap<String, Base>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Query {
     pub rule: IrRule,
     pub columns: Vec<String>,
     pub types: Vec<Base>,
+    /// The columns to sort by, and whether the largest comes first.
+    pub order: Vec<(usize, bool)>,
+    /// An int, or a parameter.
+    pub limit: Option<T>,
     pub params: BTreeMap<String, Base>,
 }
 
+pub(crate) const LIMIT: &str = "`limit` needs a number that isn't negative, or a `$parameter`";
+
 /// Not for relations.
-pub(crate) const RESERVED: [&str; 12] = [
+pub(crate) const RESERVED: [&str; 20] = [
+    "date",
+    "time",
+    "uuid",
+    "bytes",
+    "year",
+    "month",
+    "day",
+    "micros",
     "int",
     "real",
     "text",
@@ -322,7 +393,10 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
     for d in decls {
         check_name(&d.name, d.pos)?;
         if by_name.insert(&d.name, d).is_some() {
-            let m = format!("`{}` is declared twice, differently", d.name);
+            let m = format!(
+                "`{0}` is declared twice, differently; to change it, write `.change {0}(…)`",
+                d.name
+            );
             return Err(Error::at(d.pos, m));
         }
         // SQL table names ignore case.
@@ -340,12 +414,37 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
                 let m = format!("column `{}` appears twice", c.name);
                 return Err(Error::at(c.pos, m));
             }
-            let ty = column_type(&by_name, &c.ty, c.pos, 0)?;
+            let (ty, own) = column_type(&by_name, &c.ty, c.pos, 0)?;
+            let form = match &c.form {
+                _ if d.table.is_none() => Form::Own,
+                None if own == Form::Own && ty.base == Base::Date => Form::Date,
+                None if own == Form::Own && ty.base == Base::Time => {
+                    let m = format!(
+                        "say how the table writes `{}`, such as `time as unix`; `propose` finds out",
+                        c.name
+                    );
+                    return Err(Error::at(c.pos, m));
+                }
+                None => own,
+                Some(f) => Form::named(ty.base, f).ok_or_else(|| {
+                    let all: Vec<String> = Form::all(ty.base).iter().map(|f| f.name()).collect();
+                    let m = match all.is_empty() {
+                        true => format!("`{}` is {}, so it needs no `as`", c.name, ty.base.name()),
+                        false => format!(
+                            "unknown form `{f}` of {}: use {}",
+                            ty.base.name(),
+                            all.join(", ")
+                        ),
+                    };
+                    Error::at(c.pos, m)
+                })?,
+            };
             cols.push(Col {
                 name: c.name.clone(),
                 sql: c.sql.clone().unwrap_or_else(|| c.name.clone()),
                 ty,
                 loose: false,
+                form,
                 nullable: c.nullable,
                 is_ref: by_name.contains_key(c.ty.as_str()),
             });
@@ -376,7 +475,7 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
                     Error::at(d.pos, m)
                 })?;
                 if cols[i].nullable || cols[i].ty.base == Base::Bool {
-                    let m = format!("`{c}` can't be merged: it must be int, real or text");
+                    let m = format!("`{c}` can't be merged: it is a bool, or may be null");
                     return Err(Error::at(d.pos, m));
                 }
                 Some((i, *how))
@@ -404,9 +503,10 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
         if let Some(c) = d
             .columns
             .iter()
-            .find(|c| c.sql.is_some() && d.table.is_none())
+            .find(|c| (c.sql.is_some() || c.form.is_some()) && d.table.is_none())
         {
-            let m = "a second name is only for a column of an existing table: add `table \"…\"`";
+            let m = "a second name or an `as` is only for a column of an existing table: add \
+                     `table \"…\"`";
             return Err(Error::at(c.pos, m));
         }
         if merge.is_some() && (d.table.is_some() || !d.history || d.frozen) {
@@ -434,8 +534,7 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
         }
         if !search.is_empty() && d.table.is_some() && !d.frozen {
             let m = format!(
-                "`{}` uses an existing table, which others may change without telling us, so \
-                 `search` needs `frozen` here too",
+                "`{}` uses an existing table, so `search` needs `frozen` here too",
                 d.name
             );
             return Err(Error::at(d.pos, m));
@@ -465,6 +564,7 @@ pub(crate) fn relations(decls: &[Relation]) -> Result<BTreeMap<String, Rel>> {
             unique,
             search,
             indexes,
+            then: None,
         };
         out.insert(d.name.clone(), rel);
     }
@@ -476,8 +576,12 @@ fn column_type(
     ty: &str,
     pos: Pos,
     depth: usize,
-) -> Result<Type> {
+) -> Result<(Type, Form)> {
     let base = match ty {
+        "date" => Base::Date,
+        "time" => Base::Time,
+        "uuid" => Base::Uuid,
+        "bytes" => Base::Bytes,
         "int" => Base::Int,
         "real" => Base::Real,
         "text" => Base::Text,
@@ -485,7 +589,7 @@ fn column_type(
         _ => {
             let Some(d) = decls.get(ty) else {
                 let m =
-                    format!("unknown type `{ty}`: use int, real, text, bool or a relation's name");
+                    format!("unknown type `{ty}`: use int, real, text, bool, date, time, uuid, bytes or a relation's name");
                 return Err(Error::at(pos, m));
             };
             if d.merge.is_some() {
@@ -505,12 +609,16 @@ fn column_type(
                 return Err(Error::at(d.pos, m));
             };
             // A key that is itself a reference names the other relation's rows.
-            let mut t = column_type(decls, &c.ty, c.pos, depth + 1)?;
+            let (mut t, mut form) = column_type(decls, &c.ty, c.pos, depth + 1)?;
             t.of.get_or_insert_with(|| ty.to_string());
-            return Ok(t);
+            // Tables that belong together mostly write their values alike.
+            if let Some(f) = &c.form {
+                form = Form::named(t.base, f).unwrap_or(form);
+            }
+            return Ok((t, form));
         }
     };
-    Ok(Type::plain(base))
+    Ok((Type::plain(base), Form::Own))
 }
 
 /// What one rule or query body has told us so far.
@@ -559,12 +667,14 @@ impl Env {
                     let mut m = format!("`{v}` doesn't fit {}, which is {}", place(), want.show());
                     if let (Value::Text(_), Some(r)) = (&*v, &want.of) {
                         m += &format!(". To pick one by its text, add {r}(…) as a condition");
+                    } else {
+                        m += types::hint(want.base);
                     }
                     return Err(Error::at(pos, m));
                 };
                 *v = ok;
             }
-            T::Calc(..) | T::Call(..) | T::Fits(_) => {
+            T::Calc(..) | T::Call(..) | T::As(..) | T::Fits(..) => {
                 let have = self.settle(t, pos)?;
                 if have != want.base && (have, want.base) != (Base::Int, Base::Real) {
                     let m = format!(
@@ -584,30 +694,72 @@ impl Env {
     fn settle(&mut self, t: &T, pos: Pos) -> Result<Base> {
         let base = match t {
             T::Calc(op, a, b) => {
-                for (t, other) in [(a, b), (b, a)] {
-                    if let (T::Param(p), Some(base)) = (&**t, self.base(other)) {
-                        self.params.entry(p.clone()).or_insert(base);
+                for (t, other, right) in [(a, b, false), (b, a, true)] {
+                    let (T::Param(p), Some(base)) = (&**t, self.base(other)) else {
+                        continue;
+                    };
+                    if self.params.contains_key(p) {
+                        continue;
                     }
+                    let moment = matches!(base, Base::Date | Base::Time);
+                    if moment && right && *op == Arith::Sub {
+                        let m = format!(
+                            "`${p}` may be a {0} or a number here: use it in another condition \
+                             before this one, or write `+ ${p}` with a negative number",
+                            base.name()
+                        );
+                        return Err(Error::at(pos, m));
+                    }
+                    let base = match moment && *op == Arith::Add {
+                        true => Base::Int,
+                        false => base,
+                    };
+                    self.params.insert(p.clone(), base);
                 }
                 let (x, y) = (self.settle(a, pos)?, self.settle(b, pos)?);
-                if let Some(bad) = [x, y].iter().find(|b| !b.numeric()) {
-                    let m = format!("`{}` needs numbers, not {}", op.sql(), bad.name());
-                    return Err(Error::at(pos, m));
-                }
-                if x == Base::Real {
-                    x
-                } else {
-                    y
-                }
+                calculated(*op, x, y).ok_or_else(|| {
+                    let find = |f: fn(&Base) -> bool| [x, y].into_iter().find(f);
+                    let moment = find(|b| matches!(b, Base::Date | Base::Time));
+                    let bad = find(|b| !b.numeric());
+                    let m = match (moment, bad) {
+                        (Some(m), _) => format!(
+                            "`{}` doesn't work on {} and {}: a {} can take a whole number of \
+                             {}, or another {}",
+                            op.sql(),
+                            x.name(),
+                            y.name(),
+                            m.name(),
+                            if m == Base::Date { "days" } else { "seconds" },
+                            m.name()
+                        ),
+                        (_, bad) => format!(
+                            "`{}` needs numbers, not {}",
+                            op.sql(),
+                            bad.unwrap_or(x).name()
+                        ),
+                    };
+                    Error::at(pos, m)
+                })?
             }
-            T::Call(f, a, b) => {
-                for t in [a, b] {
-                    if let T::Param(p) = &**t {
-                        self.params.entry(p.clone()).or_insert(Base::Text);
+            T::Call(f, args) => {
+                let takes: &[Base] = match f {
+                    Func::Date | Func::Micros => &[Base::Time],
+                    Func::Year | Func::Month | Func::Day => &[Base::Date, Base::Time],
+                    _ => &[Base::Text],
+                };
+                for t in args {
+                    if let (T::Param(p), [base]) = (t, takes) {
+                        self.params.entry(p.clone()).or_insert(*base);
                     }
                     let have = self.settle(t, pos)?;
-                    if have != Base::Text {
-                        let m = format!("`{}` needs text, not {}", f.name(), have.name());
+                    if !takes.contains(&have) {
+                        let takes: Vec<&str> = takes.iter().map(|b| b.name()).collect();
+                        let m = format!(
+                            "`{}` needs {}, not {}",
+                            f.name(),
+                            takes.join(" or "),
+                            have.name()
+                        );
                         return Err(Error::at(pos, m));
                     }
                 }
@@ -620,33 +772,74 @@ impl Env {
         Ok(base)
     }
 
-    /// Write each division that gives a real so that SQL does the same: a
-    /// `real` column may hold whole numbers as ints.
-    fn real_division(&self, t: &mut T) {
-        let real = self.base(t) == Some(Base::Real);
-        if let T::Calc(op, a, b) = t {
-            self.real_division(a);
-            self.real_division(b);
-            if *op == Arith::Div && real {
-                let one = Box::new(T::Const(Value::Real(1.0)));
-                let left = std::mem::replace(&mut **a, T::Const(Value::Null));
-                **a = T::Calc(Arith::Mul, Box::new(left), one);
+    /// Write calculations so that SQL does what their types mean.
+    fn by_type(&self, t: &mut T) {
+        let base = self.base(t);
+        match t {
+            T::Calc(op, a, b) => {
+                let (x, y) = (self.base(a), self.base(b));
+                self.by_type(a);
+                self.by_type(b);
+                let by = |t: &mut T, op: Arith, n: Value| {
+                    *t = T::Calc(op, Box::new(t.take()), Box::new(T::Const(n)));
+                };
+                let second = Value::Int(1_000_000);
+                match (base, x, y) {
+                    // A `real` column may hold whole numbers as ints.
+                    (Some(Base::Real), ..) if *op == Arith::Div => {
+                        by(a, Arith::Mul, Value::Real(1.0));
+                    }
+                    (Some(Base::Time), Some(Base::Time), _) => by(b, Arith::Mul, second),
+                    (Some(Base::Time), ..) => by(a, Arith::Mul, second),
+                    (_, Some(Base::Time), _) => by(t, Arith::Div, second),
+                    _ => {}
+                }
+                let moment = |b: &Option<Base>| matches!(b, Some(Base::Date | Base::Time));
+                if let (true, Some(base)) = ([base, x, y].iter().any(moment), base) {
+                    *t = T::As(base, Box::new(t.take()));
+                }
             }
+            T::Call(f, args) => {
+                for t in args {
+                    let base = self.base(t);
+                    self.by_type(t);
+                    t.fits(base);
+                    let part = matches!(f, Func::Year | Func::Month | Func::Day);
+                    if part && base == Some(Base::Time) {
+                        *t = T::Call(Func::Date, vec![t.take()]);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     fn base(&self, t: &T) -> Option<Base> {
         match t {
-            T::Calc(_, a, b) => match (self.base(a), self.base(b)) {
-                (Some(Base::Int), y) => y,
-                (x, _) => x,
+            T::Calc(op, a, b) => match (self.base(a), self.base(b)) {
+                (Some(x), Some(y)) => calculated(*op, x, y),
+                (x, y) => x.or(y),
             },
             T::Var(v) => self.vars.get(v).map(|t| t.base),
             T::Call(f, ..) => Some(result(*f)),
-            T::Fits(_) => Some(Base::Int),
+            T::As(b, _) | T::Fits(b, _) => Some(*b),
             T::Const(v) => Base::of(v),
             T::Param(p) => self.params.get(p).copied(),
         }
+    }
+}
+
+/// What a calculation gives, if it is one: with days for a date, and seconds for a
+/// time.
+fn calculated(op: Arith, x: Base, y: Base) -> Option<Base> {
+    use Base::{Date, Int, Real, Time};
+    match (op, x, y) {
+        (_, Int, Int) => Some(Int),
+        (_, Int | Real, Int | Real) => Some(Real),
+        (Arith::Add | Arith::Sub, Date | Time, Int) => Some(x),
+        (Arith::Add, Int, Date | Time) => Some(y),
+        (Arith::Sub, Date, Date) | (Arith::Sub, Time, Time) => Some(Int),
+        _ => None,
     }
 }
 
@@ -654,14 +847,90 @@ impl Env {
 fn result(f: Func) -> Base {
     match f {
         Func::StartsWith | Func::EndsWith | Func::Contains => Base::Bool,
-        Func::Distance => Base::Int,
+        Func::Date => Base::Date,
+        Func::Distance | Func::Year | Func::Month | Func::Day | Func::Micros => Base::Int,
     }
+}
+
+/// The end of a name that no program can write.
+const ALL: &str = " all";
+
+pub(crate) fn all_name(rel: &str) -> String {
+    format!("{rel}{ALL}")
+}
+
+/// Call the relations in an error what the program does.
+fn plain_names(e: Error) -> Error {
+    Error {
+        message: e.message.replace(&format!("{ALL}`"), "`"),
+        ..e
+    }
+}
+
+/// Read all rows of relations that have facts and rules.
+fn read_all(both: &BTreeSet<String>, body: &mut [Literal]) {
+    for l in body {
+        if let Literal::Is(a) | Literal::Not(a) = l {
+            if both.contains(&a.name) {
+                a.name = all_name(&a.name);
+            }
+        }
+    }
+}
+
+/// The rule that gives the facts of `rel`.
+fn facts_of(rel: &Rel, pos: Pos) -> Rule {
+    let arg = |i| Arg {
+        column: None,
+        agg: None,
+        term: Term::Var(format!("C{i}")),
+        pos,
+    };
+    let atom = |name| Atom {
+        name,
+        path: None,
+        args: (0..rel.cols.len()).map(arg).collect(),
+        pos,
+    };
+    Rule {
+        head: atom(all_name(&rel.name)),
+        body: vec![Literal::Is(atom(rel.name.clone()))],
+    }
+}
+
+/// Rules can add rows to `rel`, if nothing that is said about it could be wrong
+/// then.
+fn can_add(rel: &Rel, pos: Pos) -> Result<()> {
+    let why = if !rel.key.is_empty() {
+        "has a key, and a rule could give it two rows with the same one".to_string()
+    } else if let Some(c) = rel.cols.iter().find(|c| c.nullable) {
+        format!(
+            "has a column that can be null, `{}`, and a rule's row can't",
+            c.name
+        )
+    } else {
+        return Ok(());
+    };
+    let m = format!(
+        "rules can't add to `{0}`: it {why}. Give the rules, and one that reads `{0}`, \
+                     another name",
+        rel.name
+    );
+    Err(Error::at(pos, m))
 }
 
 impl Schema {
     /// Check `rules` against the declared relations and add them. `paths` are
     /// those that `expand` made for a query.
     pub fn new(
+        rels: BTreeMap<String, Rel>,
+        rules: &[Rule],
+        paths: BTreeMap<String, Vec<Rule>>,
+    ) -> Result<Schema> {
+        Schema::from_rules(rels, rules, paths).map_err(plain_names)
+    }
+
+    fn from_rules(
         rels: BTreeMap<String, Rel>,
         rules: &[Rule],
         mut paths: BTreeMap<String, Vec<Rule>>,
@@ -671,18 +940,29 @@ impl Schema {
             expand(&rels, &mut r.body, &mut paths)?;
         }
         rules.extend(paths.into_values().flatten());
-        let mut by_head: BTreeMap<&str, Vec<&Rule>> = BTreeMap::new();
+        let (mut both, mut more) = (BTreeSet::new(), Vec::new());
         for r in &rules {
             let h = &r.head;
             check_name(&h.name, h.pos)?;
-            let declared = rels.get(&h.name);
-            if declared.is_some_and(|r| r.merge.is_none()) {
-                let m = format!(
-                    "`{}` is declared with `.rel`, so it holds facts; rules can't add to it yet",
-                    h.name
-                );
-                return Err(Error::at(h.pos, m));
+            if let Some(rel) = rels.get(&h.name).filter(|r| r.merge.is_none()) {
+                can_add(rel, h.pos)?;
+                if both.insert(h.name.clone()) {
+                    more.push(facts_of(rel, h.pos));
+                }
             }
+        }
+        for r in &mut rules {
+            read_all(&both, &mut r.body);
+            if both.contains(&r.head.name) {
+                r.head.name = all_name(&r.head.name);
+            }
+        }
+        // First, so that errors are about the others.
+        more.append(&mut rules);
+        let mut by_head: BTreeMap<&str, Vec<&Rule>> = BTreeMap::new();
+        for r in &more {
+            let h = &r.head;
+            let declared = rels.get(h.name.strip_suffix(ALL).unwrap_or(&h.name));
             let group = by_head.entry(&h.name).or_default();
             let width = match (declared, group.first()) {
                 (Some(r), _) => r.cols.len(),
@@ -700,6 +980,7 @@ impl Schema {
         }
         let mut s = Schema {
             rels,
+            both,
             ..Schema::default()
         };
         for (name, rules) in &by_head {
@@ -760,10 +1041,15 @@ impl Schema {
             for i in 0..r.head.len() {
                 // `rule` knows the type of what this counts.
                 if types[i].base == Base::Int && aggs(r, i) != Some(Agg::Distinct) {
-                    r.head[i].fits();
+                    r.head[i].fits(Some(Base::Int));
                 }
             }
         }
+    }
+
+    /// What a program declared under this name, also for the one with all rows.
+    fn declared(&self, name: &str) -> Option<&Rel> {
+        self.rels.get(name.strip_suffix(ALL).unwrap_or(name))
     }
 
     /// The table for `name`'s facts, unless rules compute it.
@@ -1023,7 +1309,8 @@ impl Schema {
             });
         }
         let (mut rule, mut env) = self.body(head, &r.body)?;
-        if let Some(rel) = self.rels.get(&r.head.name) {
+        let declared = self.declared(&r.head.name);
+        if let Some(rel) = declared {
             for ((t, c), a) in rule.head.iter_mut().zip(&rel.cols).zip(&r.head.args) {
                 env.place(t, &c.ty, a.pos, &|| format!("{}.{}", rel.name, c.name))?;
             }
@@ -1044,7 +1331,9 @@ impl Schema {
                     let m = format!("`${p}`: a stored rule can't use a parameter");
                     return Err(Error::at(a.pos, m));
                 }
-                T::Calc(..) | T::Call(..) | T::Fits(_) => Type::plain(env.settle(t, a.pos)?),
+                T::Calc(..) | T::Call(..) | T::As(..) | T::Fits(..) => {
+                    Type::plain(env.settle(t, a.pos)?)
+                }
             };
             types.push(match a.agg {
                 None | Some(Agg::Min | Agg::Max) => ty,
@@ -1058,15 +1347,24 @@ impl Schema {
         }
         for (t, a) in rule.head.iter_mut().zip(&r.head.args) {
             // Its type is that of the count.
-            if a.agg == Some(Agg::Distinct) && env.base(t) == Some(Base::Int) {
-                t.fits();
+            if a.agg == Some(Agg::Distinct) {
+                t.fits(env.base(t));
             }
+        }
+        if let Some(rel) = declared {
+            types = rel.cols.iter().map(|c| c.ty.clone()).collect();
         }
         Ok((rule, types))
     }
 
     /// The answer has a column for each named variable, in the order written.
-    pub fn query(&self, body: &[Literal]) -> Result<Query> {
+    pub fn query(&self, body: &[Literal], ask: &Ask) -> Result<Query> {
+        let mut body = body.to_vec();
+        read_all(&self.both, &mut body);
+        self.query_all(&body, ask).map_err(plain_names)
+    }
+
+    fn query_all(&self, body: &[Literal], ask: &Ask) -> Result<Query> {
         let mut columns: Vec<String> = Vec::new();
         for l in body {
             let terms: Vec<&Term> = match l {
@@ -1083,7 +1381,41 @@ impl Schema {
             }
         }
         let head = columns.iter().cloned().map(T::Var).collect();
-        let (rule, env) = self.body(head, body)?;
+        let mut order: Vec<(usize, bool)> = Vec::new();
+        for s in &ask.order {
+            let at = columns.iter().position(|c| *c == s.column);
+            let at = at.ok_or_else(|| {
+                let m = format!("`{}` isn't a column of the answer", s.column);
+                Error::at(s.pos, m)
+            })?;
+            if order.iter().any(|o| o.0 == at) {
+                let m = format!("`{}` is there twice", s.column);
+                return Err(Error::at(s.pos, m));
+            }
+            order.push((at, s.down));
+        }
+        let (rule, mut env) = self.body(head, body)?;
+        let limit = match &ask.limit {
+            None => None,
+            Some(_) if columns.is_empty() => {
+                return Err(Error::new(
+                    "without a named variable the answer is yes or no, so there is nothing to limit",
+                ));
+            }
+            Some(Term::Const(Value::Int(n))) if *n >= 0 => Some(T::Const(Value::Int(*n))),
+            Some(Term::Param(p)) => {
+                let base = env.params.entry(p.clone()).or_insert(Base::Int);
+                if *base != Base::Int {
+                    let m = format!(
+                        "`${p}` is {} elsewhere, but `limit` needs an int",
+                        base.name()
+                    );
+                    return Err(Error::new(m));
+                }
+                Some(T::Param(p.clone()))
+            }
+            Some(_) => return Err(Error::new(LIMIT)),
+        };
         let types = rule
             .head
             .iter()
@@ -1098,6 +1430,8 @@ impl Schema {
             rule,
             columns,
             types,
+            order,
+            limit,
             params: env.params,
         })
     }
@@ -1244,6 +1578,19 @@ impl Schema {
                             env.params.entry(p.clone()).or_insert(base);
                         }
                     }
+                    // A date may be written as a text.
+                    let (x, y) = (env.base(a), env.base(b));
+                    for (t, other) in [(&mut *a, y), (&mut *b, x)] {
+                        let (T::Const(v @ Value::Text(_)), Some(base)) = (t, other) else {
+                            continue;
+                        };
+                        if matches!(base, Base::Date | Base::Time | Base::Uuid) {
+                            *v = base.coerce(v.clone()).ok_or_else(|| {
+                                let m = format!("`{v}` isn't {}", base.name());
+                                Error::at(*pos, m + types::hint(base))
+                            })?;
+                        }
+                    }
                     if let (Some(x), Some(y)) = (env.base(a), env.base(b)) {
                         if x != y && !(x.numeric() && y.numeric()) {
                             let m = format!("can't compare {} with {}", x.name(), y.name());
@@ -1279,8 +1626,15 @@ impl Schema {
         }
         for t in terms {
             // In this order: a divisor may hold a division too.
-            env.real_division(t);
+            env.by_type(t);
             t.divisors(&mut divisors);
+        }
+        // An int is looked at when it comes out, but a date would pass for one.
+        for t in &mut head {
+            let base = env.base(t);
+            if base != Some(Base::Int) {
+                t.fits(base);
+            }
         }
         let zero = |t: &T| *t == T::Const(Value::Int(0)) || *t == T::Const(Value::Real(0.0));
         let never = |l: &L| matches!(l, L::Cmp(Op::Ne, a, b) if zero(a) && zero(b));
@@ -1303,9 +1657,7 @@ impl Schema {
                 L::Cmp(_, a, b) => vec![a, b],
             };
             for t in terms {
-                if env.base(t) == Some(Base::Int) {
-                    t.fits();
-                }
+                t.fits(env.base(t));
             }
         }
         let body = lits.into_iter().map(|(l, _)| l).collect();
@@ -1399,6 +1751,13 @@ impl Schema {
     /// The rows to change: those of the first atom, for each match. An
     /// `update` gives the atom's key, and the head the new values of `cols`.
     pub fn change(&self, a: &Atom, body: &[Literal], update: bool) -> Result<Change> {
+        let mut body = body.to_vec();
+        read_all(&self.both, &mut body);
+        self.change_facts(a, &body, update).map_err(plain_names)
+    }
+
+    /// Only facts can change, but `body` reads all rows.
+    fn change_facts(&self, a: &Atom, body: &[Literal], update: bool) -> Result<Change> {
         let Some(rel) = self.stored(&a.name) else {
             let m = if self.rels.contains_key(&a.name) || self.rules.contains_key(&a.name) {
                 format!("`{}` comes from rules: change the facts they read", a.name)
@@ -1500,7 +1859,7 @@ impl Schema {
 
     /// Give every column of the atom's relation a slot.
     fn atom(&self, a: &Atom) -> Result<IrAtom> {
-        let rel = self.rels.get(&a.name);
+        let rel = self.declared(&a.name);
         let width = match (rel, self.derived.get(&a.name)) {
             (Some(r), _) => r.cols.len(),
             (_, Some(d)) => d.len(),
@@ -1577,7 +1936,7 @@ impl Schema {
             }
             return Ok(());
         }
-        let rel = self.rels.get(&name);
+        let rel = self.declared(&name);
         for (i, slot) in a.args.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             if *t == T::Const(Value::Null) {
@@ -1588,7 +1947,7 @@ impl Schema {
                 None => &self.derived[&name][i],
             };
             let place = || match rel {
-                Some(r) => format!("{name}.{}", r.cols[i].name),
+                Some(r) => format!("{}.{}", r.name, r.cols[i].name),
                 None => format!("column {} of {name}", i + 1),
             };
             env.place(t, ty, pos, &place)?;
@@ -1640,7 +1999,7 @@ fn rises(t: &T, var: &str) -> bool {
             (rises(a, var) && positive(b)) || (positive(a) && rises(b, var))
         }
         T::Calc(Arith::Div, a, b) => rises(a, var) && positive(b),
-        T::Fits(t) => rises(t, var),
+        T::As(_, t) | T::Fits(_, t) => rises(t, var),
         _ => false,
     }
 }
@@ -1693,6 +2052,6 @@ fn term(t: &Term) -> T {
         Term::Const(v) => T::Const(v.clone()),
         Term::Param(p) => T::Param(p.clone()),
         Term::Calc(op, a, b) => T::Calc(*op, Box::new(term(a)), Box::new(term(b))),
-        Term::Call(f, a, b) => T::Call(*f, Box::new(term(a)), Box::new(term(b))),
+        Term::Call(f, args) => T::Call(*f, args.iter().map(term).collect()),
     }
 }

@@ -325,7 +325,11 @@ carry over.
 
 **Done on 2026-12-23: 1, 2 and 3.** What we measured:
 - 1: with a stored closure of 60,000 edges in trees, one new edge takes 0.4 ms, 1,000 take
-  80 ms and 10,000 take 0.76 s. Computing it again takes 3.3 s. Deletes still do that.
+  80 ms and 10,000 take 0.76 s. Computing it again takes 3.3 s. Deletes and
+  updates follow too, by taking out what may be lost and deriving it again (see
+  `follow.rs`): 1 to 4 ms for most edges of a tree or of many small cycles, against 1.3 to
+  4 s. In a graph where every node leads to every other we give up, which takes up to a
+  quarter longer than computing again at once.
 - 2: starting from each value is faster up to about half of all values, for chains, trees,
   layers and random graphs. Beyond that we compute everything. `right` also had a slow last
   join, which grew with the square of the starts: from all 500 nodes of a chain, 5.5 s before

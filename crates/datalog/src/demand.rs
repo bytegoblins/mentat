@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Arith, Merge, Value};
 use crate::check::{subst, subst_body, Base, Col, IrAtom, IrRule, Rel, Schema, Type, L, T};
+use crate::types::Form;
 
 /// Different ways of calling a group's relations before we give up.
 const MAX_CALLS: usize = 12;
@@ -540,9 +541,11 @@ fn define(
         ty,
         nullable: false,
         loose: false,
+        form: Form::Own,
         is_ref: false,
     };
     let rel = Rel {
+        then: None,
         name: name.to_string(),
         key: (0..types.len()).filter(|i| *i != m).collect(),
         cols: types.into_iter().enumerate().map(col).collect(),

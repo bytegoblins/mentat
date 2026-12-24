@@ -18,11 +18,14 @@
     clippy::needless_range_loop
 )]
 
+mod both;
 mod engine;
 mod gen;
 mod model;
 mod reference;
+mod rest;
 mod search;
+mod shapes;
 mod syntax;
 
 use ephyra::{check, check_shrinker, Config, GenExt};
@@ -63,7 +66,7 @@ fn histories_match_the_reference() {
     }));
 }
 
-/// Stored results follow new facts.
+/// Stored results follow changes to the facts.
 #[test]
 fn results_follow_the_reference() {
     let cfg = Config::default().tests(500).name("stored");
@@ -94,6 +97,88 @@ fn searches_match_the_reference() {
     let cfg = Config::default().tests(1_500).name("searches");
     let cases = search::case.with_shrink(search::less);
     engine::report(check(&cfg, cases, search::agrees));
+}
+
+/// Rows after `.change` are the old ones, converted.
+#[test]
+fn shapes_match_the_reference() {
+    let cfg = Config::default().tests(800).name("shapes");
+    let files = Files::new();
+    let cases = shapes::case.with_shrink(shapes::less);
+    engine::report(check(&cfg, cases, |c| shapes::agrees(c, &files.next())));
+}
+
+/// A relation with facts and rules is one with rules that reads another with facts.
+#[test]
+fn facts_and_rules_are_two_relations() {
+    let cfg = Config::default().tests(300).name("both");
+    let cases = both::case.with_shrink(both::less);
+    engine::report(check(&cfg, cases, both::agrees));
+}
+
+/// Ints and reals compare exactly, and add up as they should.
+#[test]
+fn numbers_match_the_reference() {
+    let cfg = Config::default().tests(1500).name("numbers");
+    let cases = rest::numbers.with_shrink(rest::less_numbers);
+    engine::report(check(&cfg, cases, rest::numbers_agree));
+}
+
+/// Rules that calculate end, or say that they may not.
+#[test]
+fn endless_rules_are_stopped() {
+    let cfg = Config::default().tests(800).name("endless");
+    let cases = rest::endless.with_shrink(rest::less_endless);
+    engine::report(check(&cfg, cases, rest::endless_ends));
+}
+
+/// A table that others write to and alter through the same connection.
+#[test]
+fn others_may_alter_a_table() {
+    let cfg = Config::default().tests(400).name("outside");
+    let cases = rest::outside.with_shrink(rest::less_outside);
+    engine::report(check(&cfg, cases, rest::outside_agrees));
+}
+
+/// Enough rows for counts, indexes and temporary tables to matter.
+#[test]
+fn many_rows_match_the_reference() {
+    let cfg = Config::default().tests(25).name("many");
+    let cases = rest::many.with_shrink(rest::less_many);
+    engine::report(check(&cfg, cases, rest::many_agree));
+}
+
+/// Values that are only passed on are the same however they are worked out.
+#[test]
+fn spreading_matches_the_loop() {
+    let cfg = Config::default().tests(1_000).name("spreads");
+    let cases = rest::spreads.with_shrink(rest::less_spreads);
+    engine::report(check(&cfg, cases, rest::spreads_agree));
+}
+
+/// Two connections that take turns know what the other one did.
+#[test]
+fn two_connections_agree() {
+    let cfg = Config::default().tests(300).name("shared");
+    let files = Files::new();
+    let cases = rest::shared.with_shrink(rest::less_shared);
+    engine::report(check(&cfg, cases, |c| rest::shared_agree(c, &files.next())));
+}
+
+/// `pull` follows references as far as they go, now and in every earlier state.
+#[test]
+fn repeated_references_match_the_reference() {
+    let cfg = Config::default().tests(500).name("bosses");
+    let cases = rest::bosses.with_shrink(rest::less_bosses);
+    engine::report(check(&cfg, cases, rest::bosses_agree));
+}
+
+/// Stored sums and counts of everything are the same as if they weren't stored.
+#[test]
+fn stored_totals_match() {
+    let cfg = Config::default().tests(200).name("totals");
+    let cases = rest::totals.with_shrink(rest::less_totals);
+    engine::report(check(&cfg, cases, rest::totals_agree));
 }
 
 /// The lockfile here is a copy, so the tests could end up on an old Turso.

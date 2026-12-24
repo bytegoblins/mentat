@@ -84,6 +84,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         println!("{what:24} {best:9.2} ms  {found:6} found");
     }
+    let ten = "order by S desc limit 10";
+    for (what, src) in [
+        ("best 10", "note(id: I, body: B), match(B, $q, S)"),
+        (
+            "and a condition",
+            "note(id: I, body: B), match(B, $q, S), I < 50",
+        ),
+    ] {
+        let mut ask = db.prepare(&format!("?- {src} {ten}."))?;
+        for (which, q) in [("most common", &first), ("tenth", &tenth)] {
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let t = Instant::now();
+                db.run_prepared(&mut ask, &[("q", q.as_str().into())])?;
+                best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("{:24} {best:9.2} ms", format!("{what}, {which}"));
+        }
+    }
     // Small steps, each a transaction of its own.
     db.run(".rel plain(id: int, body: text) key id")?;
     for (what, src) in [

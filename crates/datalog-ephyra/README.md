@@ -11,10 +11,20 @@ plain evaluator in memory (`reference.rs`), which must agree on every answer.
 
 | Property | What it checks |
 |---|---|
-| `programs_match_the_reference` | rules and queries over fixed facts: recursion, `merge`, sums, paths, `not`, arithmetic, functions of texts, nulls and all types, with and without starting from the caller's values |
-| `histories_match_the_reference` | a series of steps on one database: changes, `frozen`, `.store`, new and dropped rules, failing programs, reopening the file, and transactions of several steps. After each step all relations are compared, and at the end every earlier state with `as of` |
-| `results_follow_the_reference` | the same, but with several results stored at the start and mostly new facts after that |
-| `searches_match_the_reference` | `match` with prefixes, phrases, typing mistakes and scores, after changes, undone ones, reopening, and with `as of` |
+| `programs_match_the_reference` | rules and queries over fixed facts: recursion, `merge`, sums, paths, `not`, arithmetic, functions of texts, nulls and all types, `order by` and `limit`, with and without starting from the caller's values |
+| `histories_match_the_reference` | a series of steps on one database: changes, `frozen`, `.store`, new and dropped rules, failing programs, reopening the file, and transactions of several steps, in a third of them through two connections that take turns. After each step all relations are compared, and at the end every earlier state with `as of` |
+| `results_follow_the_reference` | the same, but with several results stored at the start, and after that mostly facts that come, go and change |
+| `searches_match_the_reference` | `match` with prefixes, phrases, typing mistakes, scores, the best few, equal texts, and where `find_words` finds them, after changes, undone ones, reopening, and with `as of` |
+| `shapes_match_the_reference` | `.change` with columns that come, go, and get other names, places, types and keys: today's rows, every earlier state, a stored result and a relation that refers to it, also undone or refused, and after reopening |
+| `facts_and_rules_are_two_relations` | a relation with facts and rules gives the same as one with only rules that reads another with the facts: answers, stored results, changes and earlier states, half of the time through two connections |
+| `numbers_match_the_reference` | ints and reals that need rounding or are very large: comparing, calculating, sums and `order by` |
+| `endless_rules_are_stopped` | rules that calculate either end with the right rows, or are refused after the most rounds |
+| `others_may_alter_a_table` | an existing table that is written to, altered, indexed or made anew through the same connection, between queries |
+| `many_rows_match_the_reference` | 12,000 rows and more, so that counts, automatic indexes and following a stored sum matter |
+| `spreading_matches_the_loop` | a `min` or `max` that rules only pass on is the same when it is settled in memory (`spread.rs`) and by the loop |
+| `two_connections_agree` | two connections that take turns with changes, rules and `.change`, and somebody else who writes with SQL, while both are closed, between their turns or in the middle of a transaction, and may take a trigger away: each answers as a newly opened one |
+| `repeated_references_match_the_reference` | `pull` with `boss+` and `person.boss+`, also round in circles, now and in every earlier state |
+| `stored_totals_match` | sums, counts, `min` and `max` without groups, stored against not stored, with undone transactions and ints that get too large |
 | `programs_parse_as_written` | any statement, however spaced, parses as what was written, and so does the text kept for the catalog |
 | `no_text_breaks_the_engine` | pieces of programs in any order never cause a panic or a raw database error, and an error leaves nothing behind |
 
@@ -46,6 +56,8 @@ Besides rules, changes, `frozen`, `.store` and `as of`:
 - **Existing tables**, in 30% of the cases (`OLD` in `model.rs`): other names and
   types for the columns, `NUMERIC`, `COLLATE NOCASE`, no key, and rows that are there
   twice. What `Db::propose` says about them must be accepted.
+- **Dates, times, UUIDs and bytes**, with calculations. Existing tables have them as
+  text, as Unix times and as blobs.
 - **Times in `as of`**: that of each transaction, without milliseconds, with a `T`,
   long ago, in the future, and a text that isn't one.
 - **`merge` on real and text columns**, also in recursion.
@@ -55,9 +67,10 @@ Besides rules, changes, `frozen`, `.store` and `as of`:
 
 ## Not covered
 
-Large ints together with reals, reals that need rounding (all are halves), adding
-or changing columns of an existing table while it is open, rules that never end,
-and data large enough for speed to matter.
+The first three properties leave out what the narrow ones above check on their own:
+numbers that need rounding, endless rules, altered tables and many rows. So these are
+not mixed with everything else. Another process can't open the file while we have it
+open, since Turso locks it.
 
 ## Why it is a workspace of its own
 

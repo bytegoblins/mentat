@@ -12,10 +12,12 @@
 //! is what the catalog stores.
 
 use crate::ast::{
-    Agg, Arg, Arith, Atom, Column, Func, Literal, Merge, Op, Path, Relation, Rule, Statement, Term,
-    Value,
+    Agg, Arg, Arith, Ask, Atom, Column, Func, Item, Literal, Merge, Op, Path, Pattern, Relation,
+    Rule, Shape, Sort, Statement, Term, Value,
 };
+use crate::check::Base;
 use crate::error::{Error, Pos, Result};
+use crate::types;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -258,7 +260,79 @@ pub fn parse(src: &str) -> Result<Vec<(Statement, String)>> {
     Ok(out)
 }
 
+/// Levels of a pattern. Each adds one to our own calls.
+const DEEP: usize = 100;
+
+pub(crate) fn parse_pattern(src: &str) -> Result<Pattern> {
+    let mut p = Parser {
+        src,
+        toks: lex(src)?,
+        at: 0,
+    };
+    let pos = p.pos();
+    let rel = p.word("a relation name")?;
+    let items = p.pattern(0)?;
+    let mut at = None;
+    if matches!(p.peek(), Tok::Word(w) if w == "as") {
+        p.at += 1;
+        if !matches!(p.peek(), Tok::Word(w) if w == "of") {
+            return p.unexpected("`as of`");
+        }
+        p.at += 1;
+        let pos = p.pos();
+        let then = p.term()?;
+        if !matches!(then, Term::Const(_)) {
+            return Err(Error::at(pos, "`as of` needs a number or a time in quotes"));
+        }
+        at = Some(then);
+    }
+    if *p.peek() != Tok::End {
+        return p.unexpected("the end");
+    }
+    Ok(Pattern {
+        rel,
+        items,
+        at,
+        pos,
+    })
+}
+
 impl Parser<'_> {
+    fn pattern(&mut self, depth: usize) -> Result<Vec<Item>> {
+        if depth == DEEP {
+            return Err(Error::at(self.pos(), "this pattern is too deep"));
+        }
+        self.need("(")?;
+        let mut out = Vec::new();
+        loop {
+            let pos = self.pos();
+            if self.eat("*") {
+                out.push(Item::All);
+            } else {
+                let name = self.word("a column or `*`")?;
+                let col = match self.eat(".") {
+                    true => Some(self.word("a column that refers here")?),
+                    false => None,
+                };
+                let far = self.eat("+");
+                let list = far || col.is_some() || matches!(self.peek(), Tok::Sym("("));
+                let items = match list {
+                    true => Some(self.pattern(depth + 1)?),
+                    false => None,
+                };
+                let item = match col {
+                    Some(col) => Item::Back(name, col, items.unwrap_or_default(), pos),
+                    None => Item::Column(name, items, pos),
+                };
+                out.push(if far { Item::Far(Box::new(item)) } else { item });
+            }
+            if !self.eat(",") {
+                self.need(")")?;
+                return Ok(out);
+            }
+        }
+    }
+
     fn peek(&self) -> &Tok {
         &self.toks[self.at].tok
     }
@@ -313,7 +387,7 @@ impl Parser<'_> {
     fn statement(&mut self) -> Result<Statement> {
         let pos = self.pos();
         if self.eat(".") {
-            let w = self.word("`rel` or `store`")?;
+            let w = self.word("`rel`, `change` or `store`")?;
             if w == "store" {
                 let pos = self.pos();
                 let name = self.word("a relation name")?;
@@ -326,23 +400,27 @@ impl Parser<'_> {
                 };
                 return Ok(Statement::Store(name, path, pos));
             }
+            if w == "change" {
+                let mut shape = Shape::default();
+                let mut r = self.relation(Some(&mut shape))?;
+                if r.table.is_none() {
+                    for c in &mut r.columns {
+                        shape
+                            .forms
+                            .extend(c.form.take().map(|f| (c.name.clone(), f)));
+                    }
+                }
+                return Ok(Statement::Reshape(r, shape));
+            }
             if w != "rel" {
                 return Err(Error::at(pos, format!("unknown directive `.{w}`")));
             }
-            return self.relation().map(Statement::Relation);
+            return self.relation(None).map(Statement::Relation);
         }
         if self.eat("?-") {
             let body = self.literals()?;
-            let mut at = None;
-            if matches!(self.peek(), Tok::Word(w) if w == "as") {
-                self.at += 1;
-                if self.word("`of`")? != "of" {
-                    return Err(Error::at(pos, "expected `as of`"));
-                }
-                at = Some(self.term()?);
-            }
-            self.end()?;
-            return Ok(Statement::Query(body, at, pos));
+            let ask = self.ask()?;
+            return Ok(Statement::Query(body, ask, pos));
         }
         if let (Tok::Word(w), Tok::Word(_)) = (self.peek(), self.peek2()) {
             let delete = w == "delete";
@@ -375,8 +453,61 @@ impl Parser<'_> {
         Ok(Statement::Fact(head))
     }
 
-    /// `name(col: type, …) key a, b`, after `.rel`.
-    fn relation(&mut self) -> Result<Relation> {
+    /// `order by S desc, X limit 10 as of 3.`, in any order.
+    fn ask(&mut self) -> Result<Ask> {
+        let mut out = Ask::default();
+        while let Tok::Word(w) = self.peek() {
+            let (w, pos) = (w.clone(), self.pos());
+            let (again, next) = match w.as_str() {
+                "as" => (out.at.is_some(), Some("of")),
+                "order" => (!out.order.is_empty(), Some("by")),
+                "limit" => (out.limit.is_some(), None),
+                _ => break,
+            };
+            if again {
+                return Err(Error::at(pos, format!("`{w}` is given twice")));
+            }
+            self.at += 1;
+            if let Some(next) = next {
+                if !matches!(self.peek(), Tok::Word(n) if n == next) {
+                    return self.unexpected(&format!("`{w} {next}`"));
+                }
+                self.at += 1;
+            }
+            match w.as_str() {
+                "as" => out.at = Some(self.term()?),
+                "limit" => out.limit = Some(self.term()?),
+                _ => loop {
+                    out.order.push(self.sort()?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                },
+            }
+        }
+        if !self.eat(".") {
+            return self.unexpected("`,`, `order by`, `limit`, `as of` or `.`");
+        }
+        Ok(out)
+    }
+
+    fn sort(&mut self) -> Result<Sort> {
+        let pos = self.pos();
+        let Tok::Var(column) = self.peek() else {
+            return self.unexpected("a variable to order by");
+        };
+        let column = column.clone();
+        self.at += 1;
+        let down = matches!(self.peek(), Tok::Word(w) if w == "desc");
+        if down || matches!(self.peek(), Tok::Word(w) if w == "asc") {
+            self.at += 1;
+        }
+        Ok(Sort { column, down, pos })
+    }
+
+    /// `name(col: type, …) key a, b`, after `.rel`. After `.change`, columns may also
+    /// say where their values come from, which goes to `shape`.
+    fn relation(&mut self, mut shape: Option<&mut Shape>) -> Result<Relation> {
         let pos = self.pos();
         let name = self.word("a relation name")?;
         self.need("(")?;
@@ -384,15 +515,39 @@ impl Parser<'_> {
         loop {
             let pos = self.pos();
             let name = self.word("a column name")?;
+            if let (Some(s), Tok::Word(w)) = (&mut shape, self.peek()) {
+                if w == "was" {
+                    self.at += 1;
+                    s.was.push((name.clone(), self.word("the old name")?));
+                }
+            }
             let sql = self.string();
             self.need(":")?;
             let ty = self.word("a type")?;
             let nullable = self.eat("?");
+            let form = if matches!(self.peek(), Tok::Word(w) if w == "as") {
+                self.at += 1;
+                Some(match self.string() {
+                    Some(s) => s,
+                    None => self.word("how the table writes it")?,
+                })
+            } else {
+                None
+            };
+            if let (Some(s), true) = (&mut shape, matches!(self.peek(), Tok::Sym("="))) {
+                self.at += 1;
+                let pos = self.pos();
+                match self.term()? {
+                    Term::Const(v) if v != Value::Null => s.fill.push((name.clone(), v)),
+                    _ => return Err(Error::at(pos, "expected a value, such as `= 0`")),
+                }
+            }
             columns.push(Column {
                 name,
                 sql,
                 ty,
                 nullable,
+                form,
                 pos,
             });
             if !self.eat(",") {
@@ -423,6 +578,16 @@ impl Parser<'_> {
                     search.push(self.word("a column name")?);
                     while self.eat(",") {
                         search.push(self.word("a column name")?);
+                    }
+                }
+                "drop" if shape.as_ref().is_some_and(|s| s.drop.is_empty()) => {
+                    self.at += 1;
+                    let mut drop = vec![self.word("a column name")?];
+                    while self.eat(",") {
+                        drop.push(self.word("a column name")?);
+                    }
+                    if let Some(s) = &mut shape {
+                        s.drop = drop;
                     }
                 }
                 "merge" if merge.is_none() => {
@@ -516,16 +681,14 @@ impl Parser<'_> {
         if let Tok::Word(w) = self.peek() {
             if w == "not" {
                 self.at += 1;
-                if self.func().is_some() {
+                if self.calls() {
                     let pos = self.pos();
                     let test = self.term()?;
                     return self.holds(test, false, pos);
                 }
                 return self.body_atom().map(Literal::Not);
             }
-            if self.func().is_none() && matches!(self.peek2(), Tok::Sym("("))
-                || self.path().is_some()
-            {
+            if !self.calls() && matches!(self.peek2(), Tok::Sym("(")) || self.path().is_some() {
                 return self.body_atom().map(Literal::Is);
             }
         }
@@ -537,7 +700,8 @@ impl Parser<'_> {
         if matches!(a, Term::Call(..)) && matches!(self.peek(), Tok::Sym("," | ".")) {
             return self.holds(a, true, pos);
         }
-        if matches!((&a, self.peek()), (Term::Call(..), Tok::Word(w)) if w == "as") {
+        let ends = |w: &str| ["as", "order", "limit"].contains(&w);
+        if matches!((&a, self.peek()), (Term::Call(..), Tok::Word(w)) if ends(w)) {
             return self.holds(a, true, pos);
         }
         let op = match self.peek() {
@@ -560,6 +724,12 @@ impl Parser<'_> {
             let m = "`distance` is a number: compare it, as in `distance(A, B) <= 2`";
             return Err(Error::at(pos, m));
         }
+        if let Term::Call(f, _) = &test {
+            if f.takes() == 1 {
+                let m = format!("`{0}` is a value: compare it, as in `X = {0}(T)`", f.name());
+                return Err(Error::at(pos, m));
+            }
+        }
         let yes = Term::Const(Value::Bool(yes));
         Ok(Literal::Compare(Op::Eq, test, yes, pos))
     }
@@ -568,6 +738,28 @@ impl Parser<'_> {
     fn func(&self) -> Option<Func> {
         match (self.peek(), self.peek2()) {
             (Tok::Word(w), Tok::Sym("(")) => Func::named(w),
+            _ => None,
+        }
+    }
+
+    /// Whether a function, or a value such as `uuid("…")`, stands here.
+    fn calls(&self) -> bool {
+        self.func().is_some() || self.typed().is_some()
+    }
+
+    /// The type of the value that is written here, as in `date("2026-12-31")`.
+    fn typed(&self) -> Option<Base> {
+        match (self.peek(), self.peek2()) {
+            (Tok::Word(w), Tok::Sym("(")) => match w.as_str() {
+                "date" => {
+                    let arg = self.toks.get(self.at + 2).map(|t| &t.tok);
+                    matches!(arg, Some(Tok::Const(Value::Text(_)))).then_some(Base::Date)
+                }
+                "time" => Some(Base::Time),
+                "uuid" => Some(Base::Uuid),
+                "bytes" => Some(Base::Bytes),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -720,7 +912,7 @@ impl Parser<'_> {
         let pos = self.pos();
         match self.term()? {
             Term::Any | Term::Const(Value::Null) | Term::Call(..) => {
-                Err(Error::at(pos, "a function takes texts and variables"))
+                Err(Error::at(pos, "a function takes values and variables"))
             }
             t => Ok(t),
         }
@@ -736,13 +928,25 @@ impl Parser<'_> {
     }
 
     fn term(&mut self) -> Result<Term> {
+        if let Some(base) = self.typed() {
+            self.at += 2;
+            let pos = self.pos();
+            let Some(text) = self.string() else {
+                return self.unexpected("a text in quotes");
+            };
+            self.need(")")?;
+            let v = types::read(base, &text).map_err(|e| Error::at(pos, e.message))?;
+            return Ok(Term::Const(v));
+        }
         if let Some(f) = self.func() {
             self.at += 2;
-            let a = self.text()?;
-            self.need(",")?;
-            let b = self.text()?;
+            let mut args = vec![self.text()?];
+            while args.len() < f.takes() {
+                self.need(",")?;
+                args.push(self.text()?);
+            }
             self.need(")")?;
-            return Ok(Term::Call(f, Box::new(a), Box::new(b)));
+            return Ok(Term::Call(f, args));
         }
         let t = match self.peek() {
             Tok::Word(w) if w != "not" => Term::Const(Value::Text(w.clone())),

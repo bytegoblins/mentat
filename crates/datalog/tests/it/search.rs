@@ -10,7 +10,7 @@
 
 //! `match`: words, prefixes, phrases, typing mistakes and scores.
 
-use mentat_datalog::{Db, Value};
+use mentat_datalog::{find_words, Db, Value};
 use mentat_turso::TursoConn;
 use sql_traits::conn::SqlConn;
 
@@ -276,9 +276,9 @@ fn declaring_it_later() {
     let title = "?- note(id: I, title: _t), match(_t, c).";
     assert_eq!(show(&db.run(title).unwrap()[0].rows), ["3"]);
     let tables = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name LIKE '%note.%'";
-    assert_eq!(count(&db, tables), 6);
+    assert_eq!(count(&db, tables), 8);
     db.run(&decl("search title")).unwrap();
-    assert_eq!(count(&db, tables), 3);
+    assert_eq!(count(&db, tables), 4);
     assert_eq!(show(&db.run(title).unwrap()[0].rows), ["3"]);
     let mut db = Db::open(db.conn().reconnect().unwrap()).unwrap();
     assert_eq!(show(&db.run(title).unwrap()[0].rows), ["3"]);
@@ -419,4 +419,144 @@ fn others_write_the_rows_again() {
         .unwrap();
     let mut db = Db::open(other).unwrap();
     assert_eq!(show(&db.run(q).unwrap()[0].rows), ["hot"]);
+}
+
+/// The best texts are looked at first, but conditions may leave too few of them.
+#[test]
+fn best_texts() {
+    let mut db = db();
+    db.run(".rel note(id: int, body: text, kind: text?) key id search body")
+        .unwrap();
+    // Many as good as each other, around where the first ones end.
+    let text = |i: i64| match i % 50 {
+        0 => "fire fire",
+        _ => "fire water",
+    };
+    let kind = |i: i64| if i % 7 == 3 { "x".into() } else { Value::Null };
+    db.insert(
+        "note",
+        (0..1000).map(|i| vec![Value::Int(i), text(i).into(), kind(i)]),
+    )
+    .unwrap();
+    for body in [
+        "note(id: I, body: _b), match(_b, fire, S)",
+        "note(id: I, body: _b, kind: x), match(_b, fire, S)",
+        "note(id: I, body: _b, kind: null), match(_b, \"fire\", S), I > 900",
+        "note(id: I, body: _b), match(_b, fire, S), not match(_b, water)",
+        "note(id: I, body: _b), match(_b, fire, S), match(_b, water, T)",
+        // One row for many texts.
+        "note(body: B), match(B, fire, S)",
+    ] {
+        let all = db.run(&format!("?- {body} order by S desc.")).unwrap();
+        for n in [0, 1, 3, 19, 20, 21, 90, 200, 2000] {
+            let q = format!("?- {body} order by S desc limit {n}.");
+            let some = db.run(&q).unwrap();
+            let want = &all[0].rows[..all[0].rows.len().min(n)];
+            assert_eq!(some[0].rows, want, "{q}");
+        }
+    }
+}
+
+#[test]
+fn words_in_a_text() {
+    let mark = |text: &str, words: &str| {
+        let (mut out, mut last) = (String::new(), 0);
+        for at in find_words(text, words).unwrap() {
+            out += &format!("{}[{}]", &text[last..at.start], &text[at.clone()]);
+            last = at.end;
+        }
+        out + &text[last..]
+    };
+    let text = "It spits purple fire at Volcanoes. FIRE!";
+    assert_eq!(
+        mark(text, "fire vol*"),
+        "It spits purple [fire] at [Volcanoes]. [FIRE]!"
+    );
+    assert_eq!(
+        mark(text, "\"purple  fire\" spits"),
+        "It [spits] [purple fire] at Volcanoes. FIRE!"
+    );
+    assert_eq!(mark(text, "\"fire purple\" water"), text);
+    assert_eq!(
+        mark(text, "\"purple fire\" \"fire at\" volcano~2"),
+        "It spits [purple fire at] [Volcanoes]. FIRE!"
+    );
+    // Other lengths in lower case, a hidden hyphen, and an accent on its own.
+    assert_eq!(
+        mark("İİ x\u{ad}-ray, É!", "x-ray é"),
+        "İİ [x\u{ad}-ray], [É]!"
+    );
+    assert_eq!(
+        mark("ca\u{ad}fe cafe\u{301}", "cafe"),
+        "[ca\u{ad}fe] cafe\u{301}"
+    );
+    assert_eq!(mark("", "a"), "");
+    assert_eq!(mark("a b", ""), "a b");
+    assert!(find_words("a", "a~3").is_err());
+}
+
+/// A `match` that finds much reads the whole relation. The answers are the same.
+#[test]
+fn broad_searches() {
+    let mut db = db();
+    db.run(
+        ".rel hidden(id: int) .rel note(id: int, kind: int, body: text?) key id search body
+         .rel plain(a: int, body: text) search body .rel by(id: int, who: text)
+         hidden(3). hidden(8). by(1, ann). by(5, bob).",
+    )
+    .unwrap();
+    for i in 0..40i64 {
+        let body = match i % 5 {
+            0 => Value::Null,
+            1 => "red green".into(),
+            2 => "red red blue".into(),
+            3 => "green".into(),
+            _ => "red".into(),
+        };
+        // Not in the order of the keys.
+        db.insert(
+            "note",
+            [vec![
+                Value::Int((i * 7) % 40),
+                Value::Int(i % 3),
+                body.clone(),
+            ]],
+        )
+        .unwrap();
+        if body != Value::Null {
+            db.insert("plain", [vec![Value::Int(i % 4), body]]).unwrap();
+        }
+    }
+    for q in [
+        "note(id: I, body: B), match(B, \"red\", S)",
+        "note(id: I, body: B), match(B, \"red\")",
+        "note(I, K, B), match(B, \"red green\", S), K > 0, I != 7",
+        "note(id: I, body: B), match(B, \"red\", S), not hidden(I)",
+        "note(id: 7, body: B), match(B, $q, S)",
+        // These can't.
+        "note(kind: K, body: B), match(B, \"red\")",
+        "note(id: I, body: B), match(B, \"red\", S), S > 0.5",
+        "note(id: I, body: B), match(B, \"red\", S), by(I, W)",
+        "note(id: I, body: B), match(B, \"red\", S), match(B, \"green\")",
+        "note(id: I, body: B), match(B, \"nothing\", S)",
+        "plain(A, B), match(B, \"red\", S)",
+        "plain(A, _b), match(_b, \"red\", S)",
+        "note(id: I, body: B), match(B, \"red\", S), X = S * 2",
+    ] {
+        let mut ask = |from: usize| {
+            db.set_broad_from(from);
+            let given = [("q", "red".into())];
+            let given = if q.contains('$') { &given[..] } else { &[] };
+            let found = db.run_with(&format!("?- {q}."), given);
+            let mut rows = show(&found.unwrap_or_else(|e| panic!("{q}: {e}"))[0].rows);
+            rows.sort();
+            rows
+        };
+        assert_eq!(ask(0), ask(usize::MAX), "{q}");
+    }
+    let plan = |db: &mut Db<TursoConn>, q: &str| db.explain(q).unwrap();
+    let broad = "read all rows instead";
+    assert!(plan(&mut db, "?- note(id: I, body: B), match(B, \"red\", S).").contains(broad));
+    let two = "?- note(id: I, body: B), match(B, \"red\", S), by(I, W).";
+    assert!(!plan(&mut db, two).contains(broad));
 }

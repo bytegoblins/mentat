@@ -14,7 +14,8 @@
 //! Its table is filled when a query first needs it. Next to it we note what it
 //! was made from: the rules, and a hash of the rows they read. Those are
 //! compared once each time the database is opened, because another program may
-//! have written to it in between (while we have it open, it can't).
+//! have written to it in between. The hash is kept as well, and `seal.rs` tells
+//! whether it still holds, so that we needn't read the rows for it.
 //!
 //! What this one writes, `follow` takes into the table if it can. Otherwise the
 //! note doesn't fit the facts any more, and the next query fills it again. The
@@ -28,29 +29,57 @@ use std::sync::Arc;
 use sql_traits::conn::{SqlConn, SqlError, SqlRow, SqlValue};
 
 use crate::ast::Path;
-use crate::check::{Col, IrAtom, IrRule, Rel, Schema, Type, L, T};
+use crate::check::{all_name, Col, IrAtom, IrRule, Rel, Schema, Type, L, T};
 use crate::compile::{compile, quote, STORE};
-use crate::db::Db;
+use crate::db::{reads, Db};
 use crate::error::{Error, Pos, Result};
+use crate::follow::{gone_table, groups_table, Changed};
+use crate::idle::Indexes;
+use crate::types::Form;
 
 /// Change this when stored rows made by an older version would be wrong.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 pub(crate) const CATALOG: &str = "CREATE TABLE IF NOT EXISTS _dl_stored (
-    rel TEXT PRIMARY KEY, rules INTEGER NOT NULL, data INTEGER NOT NULL)";
+    rel TEXT PRIMARY KEY, rules INTEGER NOT NULL, data INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS _dl_rows (rel TEXT PRIMARY KEY, source INTEGER NOT NULL,
+    hash INTEGER NOT NULL, n INTEGER NOT NULL)";
 
 /// A `.store` directive.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Store {
     pub name: String,
     pub path: Option<Path>,
     pub pos: Pos,
+    /// Rules add to the facts of this relation. Known when the rules are.
+    pub all: bool,
 }
 
 impl Store {
-    /// The relation's full name, such as `parent+`.
-    pub fn rel(&self) -> String {
+    pub fn new(name: String, path: Option<Path>, pos: Pos) -> Store {
+        Store {
+            name,
+            path,
+            pos,
+            all: false,
+        }
+    }
+
+    /// As a program writes it, such as `parent+`.
+    pub fn shown(&self) -> String {
         format!("{}{}", self.name, self.path.map_or("", Path::sign))
+    }
+
+    /// The relation's full name.
+    pub fn rel(&self) -> String {
+        match self.all {
+            true => all_name(&self.name),
+            false => self.shown(),
+        }
+    }
+
+    pub fn same(&self, other: &Store) -> bool {
+        (&self.name, self.path) == (&other.name, other.path)
     }
 }
 
@@ -61,15 +90,22 @@ pub(crate) struct Known {
     pub ready: RefCell<BTreeSet<String>>,
     /// Those that we looked at. If they aren't ready, they are out of date.
     pub checked: RefCell<BTreeSet<String>>,
-    /// Of the rows of relations, and how many there are. Without those in `new`.
+    /// Of the rows of relations, and how many there are, before `changes`.
     pub hashes: RefCell<BTreeMap<String, (i64, usize)>>,
-    /// Rows added since then to what ready results read, by rowid.
-    pub new: RefCell<BTreeMap<String, Vec<i64>>>,
-    /// How many results followed new facts, and how many were made.
+    /// Those that are in `_dl_rows`, as far as we know.
+    pub kept: RefCell<BTreeMap<String, (i64, usize)>>,
+    /// Relations with triggers that are as we made them.
+    pub sealed: RefCell<BTreeSet<String>>,
+    /// `PRAGMA schema_version` when they were.
+    pub sealed_at: Cell<i64>,
+    /// What was done since then to relations that ready results read.
+    pub changes: RefCell<BTreeMap<String, Arc<Changed>>>,
+    /// How many results followed changes, and how many were made.
     pub followed: Cell<usize>,
     pub made: Cell<usize>,
     /// Indexes for `match` that were up to date when we first looked.
     pub fresh: RefCell<BTreeSet<String>>,
+    pub made_indexes: RefCell<Indexes>,
 }
 
 impl Known {
@@ -77,14 +113,18 @@ impl Known {
         self.ready.replace(old.ready.borrow().clone());
         self.checked.replace(old.checked.borrow().clone());
         self.hashes.replace(old.hashes.borrow().clone());
-        self.new.replace(old.new.borrow().clone());
+        self.kept.replace(old.kept.borrow().clone());
+        self.sealed.replace(old.sealed.borrow().clone());
+        self.sealed_at.set(old.sealed_at.get());
+        self.changes.replace(old.changes.borrow().clone());
         self.fresh.replace(old.fresh.borrow().clone());
+        self.made_indexes.replace(old.made_indexes.borrow().clone());
     }
 
     pub fn rules_changed(&self) {
         self.ready.borrow_mut().clear();
         self.checked.borrow_mut().clear();
-        for rel in self.new.take().keys() {
+        for rel in self.changes.take().keys() {
             self.hashes.borrow_mut().remove(rel);
         }
     }
@@ -109,7 +149,8 @@ pub(crate) fn all_of(schema: &Schema, rel: &str) -> IrRule {
     }
 }
 
-fn types(schema: &Schema, rel: &str) -> Vec<Type> {
+/// Of the columns of any relation.
+pub(crate) fn types(schema: &Schema, rel: &str) -> Vec<Type> {
     match schema.rels.get(rel) {
         Some(r) => r.cols.iter().map(|c| c.ty.clone()).collect(),
         None => schema.derived.get(rel).cloned().unwrap_or_default(),
@@ -120,13 +161,18 @@ fn types(schema: &Schema, rel: &str) -> Vec<Type> {
 pub(crate) fn saved(schema: &Schema, rel: &str) -> Rel {
     let types = types(schema, rel);
     let merge = schema.merge(rel).map(|m| m.0);
-    let key: Vec<usize> = (0..types.len()).filter(|i| Some(*i) != merge).collect();
+    // Of a sum or count, there is one row for each group.
+    let rules = schema.rules.get(rel).and_then(|r| r.first());
+    let sums = |i: usize| rules.is_some_and(|r| matches!(r.aggs.get(i), Some(Some(_))));
+    let key = (0..types.len()).filter(|i| Some(*i) != merge && !sums(*i));
+    let key: Vec<usize> = key.collect();
     let col = |(i, ty): (usize, &Type)| Col {
         name: format!("c{i}"),
         sql: format!("c{i}"),
         ty: ty.clone(),
         nullable: false,
         loose: false,
+        form: Form::Own,
         is_ref: false,
     };
     let mut indexes = vec![key.clone()];
@@ -137,6 +183,7 @@ pub(crate) fn saved(schema: &Schema, rel: &str) -> Rel {
             .map(|i| vec![i]),
     );
     Rel {
+        then: None,
         name: rel.to_string(),
         cols: types.iter().enumerate().map(col).collect(),
         key,
@@ -164,29 +211,40 @@ pub(crate) fn check(schema: &Schema, stores: &[Store]) -> Result<()> {
         }
         let same = |o: &&Store| o.rel().eq_ignore_ascii_case(&rel);
         if let Some(o) = stores[..i].iter().find(same) {
-            let m = format!("`{rel}` and `{}` differ only in case", o.rel());
+            let m = format!("`{}` and `{}` differ only in case", s.shown(), o.shown());
             return Err(Error::at(s.pos, m));
         }
     }
     Ok(())
 }
 
+fn hash_value(v: SqlValue, h: &mut DefaultHasher) {
+    match v {
+        SqlValue::Null => 0u8.hash(h),
+        SqlValue::Integer(n) => (1u8, n).hash(h),
+        SqlValue::Real(x) => (2u8, x.to_bits()).hash(h),
+        SqlValue::Text(s) => (3u8, s).hash(h),
+        SqlValue::Blob(b) => (4u8, b).hash(h),
+    }
+}
+
 /// Of a row that has just these columns.
 pub(crate) fn row_hash(r: &dyn SqlRow) -> std::result::Result<DefaultHasher, SqlError> {
     let mut h = DefaultHasher::new();
     for i in 0..r.column_count() {
-        match r.get_value(i)? {
-            SqlValue::Null => 0u8.hash(&mut h),
-            SqlValue::Integer(n) => (1u8, n).hash(&mut h),
-            SqlValue::Real(x) => (2u8, x.to_bits()).hash(&mut h),
-            SqlValue::Text(s) => (3u8, s).hash(&mut h),
-            SqlValue::Blob(b) => (4u8, b).hash(&mut h),
-        }
+        hash_value(r.get_value(i)?, &mut h);
     }
     Ok(h)
 }
 
-fn hash(v: impl Hash) -> i64 {
+/// The same, of a row that was read before.
+pub(crate) fn values_hash(row: &[SqlValue]) -> i64 {
+    let mut h = DefaultHasher::new();
+    row.iter().for_each(|v| hash_value(v.clone(), &mut h));
+    h.finish() as i64
+}
+
+pub(crate) fn hash(v: impl Hash) -> i64 {
     let mut h = DefaultHasher::new();
     v.hash(&mut h);
     h.finish() as i64
@@ -258,6 +316,7 @@ impl<C: SqlConn> Db<C> {
             let (rules, data) = self.made_from(schema, name)?;
             self.drop_store(name)?;
             self.known.made.set(self.known.made.get() + 1);
+            self.store_changed(schema, name, None);
             let rel = saved(schema, name);
             busy.push(name.to_string());
             let inner = self.stores_for(schema, &all, busy);
@@ -300,6 +359,7 @@ impl<C: SqlConn> Db<C> {
             for cols in &rel.indexes[1..] {
                 self.index(&rel, cols, false)?;
             }
+            self.wrote();
             let sql = "INSERT INTO _dl_stored VALUES (?, ?, ?)";
             self.conn
                 .execute(sql, &[name.into(), rules.into(), data.into()])?;
@@ -309,10 +369,17 @@ impl<C: SqlConn> Db<C> {
     }
 
     pub(crate) fn drop_store(&self, name: &str) -> Result<()> {
+        self.forget_indexes(name)?;
         self.known.ready.borrow_mut().remove(name);
         Arc::make_mut(&mut self.indexed.borrow_mut()).retain(|i| i.0 != name);
         let sql = format!("DROP TABLE IF EXISTS {}", quote(&table(name)));
         self.conn.execute_batch(&sql)?;
+        // The next one may have other columns.
+        for t in [gone_table(name), groups_table(name)] {
+            let sql = format!("DROP TABLE IF EXISTS temp.{}", quote(&t));
+            self.conn.execute_batch(&sql)?;
+        }
+        self.wrote();
         let sql = "DELETE FROM _dl_stored WHERE rel = ?";
         self.conn.execute(sql, &[name.into()])?;
         Ok(())
@@ -370,16 +437,90 @@ impl<C: SqlConn> Db<C> {
         if let Some(h) = self.known.hashes.borrow().get(&rel.name) {
             return Ok(h.0);
         }
-        let cols: Vec<String> = rel.cols.iter().map(|c| quote(&c.sql)).collect();
-        let sql = format!("SELECT {} FROM {}", cols.join(", "), quote(&rel.table));
+        let sql = format!("SELECT {} FROM {}", reads(rel, ""), quote(&rel.table));
+        if let Some(h) = self.kept_hash(rel, hash(&sql))? {
+            debug_assert_eq!(h, self.count_rows(&sql)?, "kept hash of `{}`", rel.name);
+            self.known.hashes.borrow_mut().insert(rel.name.clone(), h);
+            return Ok(h.0);
+        }
+        let h = self.count_rows(&sql)?;
+        self.tx.scanned.borrow_mut().insert(rel.name.clone());
+        self.known.hashes.borrow_mut().insert(rel.name.clone(), h);
+        Ok(h.0)
+    }
+
+    /// Whether the rows are still those that we know the hash of, if we do.
+    pub(crate) fn same_hash(&self, rel: &Rel) -> Result<bool> {
+        let known = self.known.hashes.borrow().get(&rel.name).copied();
+        let sql = format!("SELECT {} FROM {}", reads(rel, ""), quote(&rel.table));
+        Ok(match known {
+            Some(h) => h == self.count_rows(&sql)?,
+            None => true,
+        })
+    }
+
+    /// The hash of all rows that `sql` gives, and how many there are.
+    fn count_rows(&self, sql: &str) -> Result<(i64, usize)> {
         let (mut sum, mut n) = (0i64, 0);
-        self.conn.query(&sql, &[], &mut |r| {
+        self.conn.query(sql, &[], &mut |r| {
             sum = sum.wrapping_add(row_hash(r)?.finish() as i64);
             n += 1;
             Ok(())
         })?;
-        let mut hashes = self.known.hashes.borrow_mut();
-        hashes.insert(rel.name.clone(), (sum, n));
-        Ok(sum)
+        Ok((sum, n))
+    }
+
+    /// What was kept, if nobody else may have written and it is for all rows of now.
+    /// `from`: a hash of how the rows are read.
+    fn kept_hash(&self, rel: &Rel, from: i64) -> Result<Option<(i64, usize)>> {
+        if self.tx.written.borrow().contains(&rel.name) || !self.is_sealed(rel)? {
+            return Ok(None);
+        }
+        let mut kept = None;
+        let sql = "SELECT hash, n FROM _dl_rows WHERE rel = ? AND source = ?";
+        self.conn
+            .query_cached(sql, &[rel.name.as_str().into(), from.into()], &mut |r| {
+                kept = Some((r.get_i64(0)?, r.get_i64(1)?));
+                Ok(())
+            })?;
+        let Some((hash, n)) = kept else {
+            return Ok(None);
+        };
+        let now = self.number(&format!("SELECT count(*) FROM {}", quote(&rel.table)), &[])?;
+        Ok((now == Some(n)).then_some((hash, n as usize)))
+    }
+
+    /// At the end of a transaction that wrote something, keep the hashes that we have,
+    /// and forget those of relations whose rows changed otherwise.
+    pub(crate) fn keep_hashes(&self) -> Result<()> {
+        let hashes = self.known.hashes.borrow();
+        let mut kept = self.known.kept.borrow_mut();
+        for rel in self.tx.written.borrow().iter() {
+            if !hashes.contains_key(rel) {
+                kept.remove(rel);
+                let sql = "DELETE FROM _dl_rows WHERE rel = ?";
+                self.conn.execute_cached(sql, &[rel.as_str().into()])?;
+            }
+        }
+        for (name, h) in hashes.iter() {
+            let Some(rel) = self.state.schema.rels.get(name) else {
+                continue;
+            };
+            if kept.get(name) == Some(h) {
+                continue;
+            }
+            let from = format!("SELECT {} FROM {}", reads(rel, ""), quote(&rel.table));
+            let row = [
+                name.as_str().into(),
+                hash(&from).into(),
+                h.0.into(),
+                (h.1 as i64).into(),
+            ];
+            let sql = "INSERT INTO _dl_rows VALUES (?, ?, ?, ?) ON CONFLICT (rel) DO UPDATE \
+                       SET source = excluded.source, hash = excluded.hash, n = excluded.n";
+            self.conn.execute_cached(sql, &row)?;
+            kept.insert(name.clone(), *h);
+        }
+        Ok(())
     }
 }

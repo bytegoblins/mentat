@@ -33,6 +33,51 @@
 //! - A variable never holds null. On a column declared `type?`, a variable
 //!   matches only rows with a value, and `null` matches only rows without one.
 //!
+//! ```prolog
+//! ?- item(id: I, price: P) order by P desc, I limit 10.
+//! ```
+//!
+//! `order by` sorts the answer by its columns, and `desc` puts the largest first.
+//! The columns not named decide between equal rows, so that `limit` always gives
+//! the same ones. Texts are in the order of their characters' codes: `B` comes
+//! before `a`. `limit` takes a number or a `$parameter`. Without `order by`, it
+//! gives any rows.
+//!
+//! # Types
+//!
+//! | Type | Holds | Written |
+//! |---|---|---|
+//! | `int`, `real` | 64-bit numbers | `7`, `-2.5` |
+//! | `text`, `bool` | | `"ann"`, `true` |
+//! | `date` | a day in the years 1 to 9999 | `date("2026-12-23")` |
+//! | `time` | a moment in UTC, to the microsecond | `time("2026-12-23 18:00")` |
+//! | `uuid` | 16 bytes | `uuid("6f9619ff-8b86-d011-b42d-00c04fc964ff")` |
+//! | `bytes` | any bytes | `bytes("00ff")`, in hex |
+//! | another relation's name | the key of one of its rows | as that key |
+//!
+//! ```prolog
+//! .rel visit(id: uuid, on: date, at: time?) key id
+//! ?- visit(on: D, at: T), D >= "2026-12-01", D < $day + 7, year(T) = 2026.
+//! ```
+//!
+//! Where the type is known, as in a fact or next to a column, the plain text will do,
+//! except for bytes. A time may have seconds, a fraction, a `T`, and at the end `Z` or
+//! an offset such as `+05:30`, which is worked in and not kept. From Rust there are
+//! [`Value::date`], [`Value::time`] and [`Value::uuid`], also for parameters.
+//!
+//! | Write | to get |
+//! |---|---|
+//! | `D + 7`, `D - 7` | the date so many days on or back |
+//! | `D - E` | the days between two dates, an int |
+//! | `T + 3600`, `T - 3600` | the time so many seconds on or back |
+//! | `T - U` | the whole seconds between two times, an int |
+//! | `date(T)` | the day of a time |
+//! | `year(X)`, `month(X)`, `day(X)` | parts of a date or a time |
+//! | `micros(T)` | the microseconds since 1970 |
+//!
+//! There is no `now()`, since an answer that is kept would be wrong a moment later: pass
+//! the time as a parameter.
+//!
 //! Declarations and rules hold for the whole program, wherever they stand.
 //! Facts and changes run in the order written, and queries see the result.
 //!
@@ -55,9 +100,41 @@
 //!
 //! This asks after transaction 3, or at a time in UTC. [`Db::log`] lists the
 //! transactions: each [`Db::run`] outside [`Db::begin`] is one, if it changed
-//! something. Today's rules
-//! apply. A relation's first load is where its history starts, and looking
+//! something. Today's rules apply. A relation's first load is where its history starts, and looking
 //! further back is an error. `.rel seen(url: text) no history` keeps none.
+//!
+//! # Other columns for a relation
+//!
+//! ```prolog
+//! .change person(id: int, full_name was name: text, email: text = "none", age: real) key id
+//!     drop phone
+//! ```
+//!
+//! `.change` says what the relation looks like from now on, and keeps its rows:
+//!
+//! - `was` gives a column another name.
+//! - `= …` is for the rows that are there, where a column is new or stops being
+//!   optional. Later facts still have to give a value.
+//! - `drop` names the columns to lose. One that is missing and not named is an error.
+//! - Another type is fine if every value can be written in it, such as the text `"41"`
+//!   as an int, where `"041"` becomes the same. If one can't, the error shows it, and
+//!   nothing changes. For
+//!   ints that become times, say what they count: `time as unix`, `unix_ms` or `unix_us`.
+//! - The key, references, `search`, `frozen` and `no history` can change as well.
+//!   Relations that refer to a changed key follow it.
+//!
+//! Rows that become equal are one row. Different ones with the same new key are an error.
+//! `as of` shows earlier rows with today's columns, so what is dropped is gone from the
+//! past too. `no history` would delete the past, so it is refused once there is one, unless
+//! you write `no history drop history`.
+//!
+//! If a rule doesn't fit any more, the change is refused. Give the new rules for that
+//! relation in the same program: they replace all of its old ones. This goes for every
+//! relation whose rules read the changed one, also through others.
+//!
+//! Running the same `.change` again does nothing, so it can stay in a program. So can
+//! the plain `.rel` with the new columns. The tables are written anew, and all different
+//! values of a column that changes its type are in memory meanwhile.
 //!
 //! # Arithmetic, sums and counts
 //!
@@ -112,16 +189,22 @@
 //!
 //! The score (BM25) is higher for texts that have the words more often, for
 //! rarer words, and for shorter texts. Fewer typing mistakes always come first:
-//! without any, the score is above 0. Answers have no order, so sort them by it.
+//! without any, the score is above 0. This gives the ten best texts:
+//!
+//! ```prolog
+//! ?- note(id: I, body: B), match(B, $words, S) order by S desc limit 10.
+//! ```
+//!
+//! It is quicker than asking for all of them. [`find_words`] tells where in a text
+//! the words are, to mark them.
 //!
 //! The words come from the program or a parameter, and the text from a `search`
 //! column in the same body. The index is made when a query first needs it, which
-//! takes some 9 µs for a text of 20 words. Then it follows every change: 26 µs
+//! takes some 6 µs for a text of 20 words. Then it follows every change: 26 µs
 //! for each such text if many are added at once. `as of` reads all texts of that
-//! moment each time, if the relation has changed since. Rows that others change,
-//! also through [`Db::conn`], can go unnoticed: an existing table has to be
-//! `frozen`, and is read once each time the database is opened to see if it is
-//! still the same. Declare a relation again to add or remove `search`.
+//! moment each time, if the relation has changed since. An existing table has to be
+//! `frozen`. If others change its texts, or those of any relation, the index is made
+//! again. Declare a relation again to add or remove `search`.
 //!
 //! # Tables that already exist
 //!
@@ -129,9 +212,25 @@
 //! .rel album(id "AlbumId": int, title "Title": text) key id table "Album"
 //! ```
 //!
-//! [`Db::propose`] writes these declarations for every table. The values are
-//! checked when the relation is declared, not later. We add a catalog to the
-//! database, and indexes for recursive rules, but leave its rows alone until a
+//! [`Db::propose`] writes these declarations for every table. SQLite has no dates, times
+//! or UUIDs of its own, so say how the table writes them:
+//!
+//! | Type | In the table |
+//! |---|---|
+//! | `time as unix`, `as unix_ms`, `as unix_us` | seconds, milliseconds or microseconds since 1970 |
+//! | `time as "YYYY-MM-DD HH:MM:SS"` | text, also with a `T`, without seconds, with `.SSS` or `.SSSSSS`, or with `Z` at the end |
+//! | `date`, or `date as "YYYY-MM-DD"` | text |
+//! | `uuid as text`, `uuid` | text in lower case with hyphens, or 16 bytes |
+//!
+//! All rows have to be written in that one way, and so are ours: a time that doesn't fit,
+//! such as half a second in `unix`, is an error. If a key or a reference is such a column,
+//! we add an index for it.
+//!
+//! `.change` declares such a table again, for instance after someone else has added a
+//! column, but doesn't alter it.
+//!
+//! The values are checked when the relation is declared, not later. We add a catalog to the
+//! database, indexes, and triggers (see below), but leave its rows alone until a
 //! program changes them. There is no history, because others can write there too.
 //!
 //! # Recursion
@@ -163,6 +262,18 @@
 //! `parent*(X, X)` holds for every value in either column, and if both refer to
 //! the same relation, for all of its rows.
 //!
+//! A rule can also add to a relation that holds facts. Whatever reads it sees both:
+//!
+//! ```prolog
+//! .rel friend(a: text, b: text)
+//! friend(ann, bob).
+//! friend(A, B) :- friend(B, A).
+//! ```
+//!
+//! Only facts can be deleted, so what a rule still gives stays. `as of` takes the facts
+//! of then, and a watcher hears of facts only. The relation can't have a key or a column
+//! that can be null.
+//!
 //! `merge` keeps one row for each key, the one with the smallest or largest
 //! value. Rules compute such a relation, so it holds no facts:
 //!
@@ -170,6 +281,21 @@
 //! .rel dist(from: text, to: text, km: real) key from, to merge min(km)
 //! dist(A, A, 0) :- road(a: A).
 //! dist(A, C, D) :- dist(A, B, E), road(B, C, F), D = E + F.
+//! ```
+//!
+//! Rules that pass a `min` on, and at most add something to it that isn't below zero,
+//! settle the smallest values first once more than 5,000 rows have turned up. So long
+//! ways and large graphs don't take a round for each step. The same goes for `max` and
+//! what isn't above zero. It works for shortest paths, also with a limit such as
+//! `D + W < 100`, and for the parts of a graph that hang together. It keeps the links in
+//! memory meanwhile, about 20 bytes for each, and the keys:
+//!
+//! ```prolog
+//! .rel part(n: text, first: text) key n merge min(first)
+//! part(A, A) :- road(a: A).
+//! part(B, B) :- road(b: B).
+//! part(B, F) :- part(A, F), road(A, B, _).
+//! part(A, F) :- part(B, F), road(A, B, _).
 //! ```
 //!
 //! A recursive rule that calculates could go on for ever, so it stops with an
@@ -186,20 +312,62 @@
 //!
 //! `.store` keeps the rows of a rule's relation or a path in a table with
 //! indexes, so that queries only look them up. The table is filled when a query
-//! first needs it. Then new facts are worked into it at the end of each
-//! transaction, which takes time for what is new and not for all there is.
+//! first needs it. Then changes to the facts are worked into it at the end of each
+//! transaction, which takes time for what they change and not for all there is.
 //!
-//! Some changes could take rows away: facts that are deleted or updated, and
-//! new ones where the result reads them under `not`, or in a count or sum. Then
-//! the next query makes the whole result again. It also does so after very many
-//! new facts, where the rules use another recursion that isn't stored, and if
-//! the rules change.
+//! Sometimes the next query makes the whole result again instead:
 //!
-//! Each time the database is opened, we read all of the facts once before the
-//! first use or change, to notice if another program has written to them. So
-//! `.store` helps with rules that take much longer than that. While we have the
-//! file open, other programs can't write to it; rows changed through
-//! [`Db::conn`] go unnoticed.
+//! - after a change to facts that are read through another recursion or sum that
+//!   isn't stored;
+//! - after a change to what a sum, count, `min(…)` or `max(…)` reads, if its groups
+//!   hold a large part of the rows. Otherwise only the groups that the change touches
+//!   are worked out again;
+//! - the same without groups, if it adds up reals, counts different values, reads
+//!   what changed in several atoms, or if the smallest or largest value goes.
+//!   Otherwise the change is added to the old total, or taken from it;
+//! - after very many changes, or one that could take a large part of the rows
+//!   away, such as deleting an edge where every node leads to every other;
+//! - after a deletion or update, for a `min` of sums of reals of which some are
+//!   below zero, or a `max` with some above zero, where rounding could matter;
+//! - if the rules change.
+//!
+//! A stored sum may give an answer where the same rule without `.store` is refused with
+//! "too large": the database adds ints one by one, and gives up if a part of the sum
+//! doesn't fit, even if all of it would.
+//!
+//! # What others write
+//!
+//! Stored results and indexes for `match` have to notice when somebody else changes the
+//! rows they were made from. So each table that one of them reads gets three triggers,
+//! `_dl_seal_insert_…`, `_dl_seal_update_…` and `_dl_seal_delete_…`, also if the table
+//! was there before. They are part of the file and run in SQLite too. We look at the
+//! start of each transaction whether they noted anything, and then read that table again.
+//! If a trigger isn't there as we made it, we do the same. This covers:
+//!
+//! - other programs, while we don't have the file open. When we do, they can't open it:
+//!   Turso locks it;
+//! - SQL through [`Db::conn`], and through other connections of this program;
+//! - another [`Db`] in this program. Each notices what the others change, also rules
+//!   and declarations, at the start of its next transaction.
+//!
+//! It doesn't cover a program that switches triggers off, or that takes one away and puts
+//! the same one back. Who deletes our `_dl_` tables has to drop the triggers as well, or
+//! writing to those tables fails. The triggers go when nothing needs them any more and
+//! we next write to the table. Watchers only hear of changes through their own `Db`.
+//!
+//! # Fast joins
+//!
+//! The database puts the joins of a query in order, by how many rows each table
+//! has and how many share a value. We count that before a query for tables that
+//! are new or have changed much. When a second query has to look up a column that
+//! no index starts with, we also make one, in tables of 500 rows or more. Both are
+//! kept in the file, also for tables that were there before. An index that we made goes
+//! again when half as many rows as the table has were changed since a query could last
+//! use it. Indexes for keys and references stay, and so do any that you make with SQL.
+//!
+//! Neither can happen inside of [`Db::begin`], but it does just before. If another
+//! program writes many rows while this one has the file open, call
+//! [`Db::analyze`].
 //!
 //! # Rows that never change
 //!
@@ -213,7 +381,7 @@
 //! # From Rust
 //!
 //! ```no_run
-//! # use mentat_datalog::{Db, Result};
+//! # use mentat_datalog::{Db, Result, Value};
 //! # fn f<C: sql_traits::conn::SqlConn>(db: &mut Db<C>) -> Result<()> {
 //! // Several calls that are kept together, or not at all.
 //! let mut tx = db.begin()?;
@@ -223,6 +391,12 @@
 //!
 //! // Try a change, look, and undo it.
 //! let then = db.what_if(|tx| tx.run("delete parent(ann, _). ?- grandparent(X, Y)."))?;
+//!
+//! // Look up rows by their keys, with the rows that refer to them.
+//! let found = db.pull("person(name, boss(name), pet.owner(*))", &[Value::Int(7), Value::Int(9)])?;
+//!
+//! // The boss, their boss and so on, and how that was in an earlier state.
+//! let found = db.pull("person(name, boss+(name)) as of 5", &[Value::Int(7)])?;
 //!
 //! // Hear which rows each transaction added and removed.
 //! db.watch(&["parent"], |c| println!("{:?}", c.relations))?;
@@ -237,18 +411,26 @@
 
 mod adopt;
 pub mod ast;
+mod change;
 mod check;
 mod compile;
 mod db;
 mod demand;
 mod error;
 mod follow;
+mod idle;
 mod parse;
+mod past;
 mod path;
 mod prepare;
+mod pull;
+mod seal;
 mod search;
+mod spread;
+mod stats;
 mod store;
 mod transaction;
+mod types;
 mod watch;
 
 pub use ast::Value;
@@ -256,5 +438,7 @@ pub use db::{Answer, Db};
 pub use error::{Error, Pos, Result};
 pub use parse::parse;
 pub use prepare::Prepared;
+pub use pull::{Key, Node, Row};
+pub use search::find_words;
 pub use transaction::Transaction;
 pub use watch::{Changes, RelationChanges, WatchId};

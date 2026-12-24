@@ -13,7 +13,10 @@
 
 use std::fmt;
 
+use sql_traits::conn::SqlValue;
+
 use crate::error::Pos;
+use crate::types;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -22,6 +25,27 @@ pub enum Value {
     Real(f64),
     Text(String),
     Bool(bool),
+    /// Days since 1970-01-01, for the years 1 to 9999. See [`Value::date`].
+    Date(i64),
+    /// Microseconds since the start of 1970 in UTC, for the same years. See
+    /// [`Value::time`].
+    Time(i64),
+    Uuid([u8; 16]),
+    Bytes(Vec<u8>),
+}
+
+impl Value {
+    pub(crate) fn to_sql(&self) -> SqlValue {
+        match self {
+            Value::Null => SqlValue::Null,
+            Value::Int(i) | Value::Date(i) | Value::Time(i) => SqlValue::Integer(*i),
+            Value::Real(r) => SqlValue::Real(*r),
+            Value::Text(s) => SqlValue::Text(s.clone()),
+            Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
+            Value::Uuid(b) => SqlValue::Blob(b.to_vec()),
+            Value::Bytes(b) => SqlValue::Blob(b.clone()),
+        }
+    }
 }
 
 impl fmt::Display for Value {
@@ -32,6 +56,10 @@ impl fmt::Display for Value {
             Value::Real(r) => write!(f, "{r:?}"),
             Value::Text(s) => f.write_str(s),
             Value::Bool(b) => write!(f, "{b}"),
+            Value::Date(n) => f.write_str(&types::show_date(*n)),
+            Value::Time(n) => f.write_str(&types::show_time(*n)),
+            Value::Uuid(b) => f.write_str(&types::show_uuid(b)),
+            Value::Bytes(b) => f.write_str(&types::show_hex(b)),
         }
     }
 }
@@ -54,6 +82,12 @@ impl From<bool> for Value {
     }
 }
 
+impl From<Vec<u8>> for Value {
+    fn from(v: Vec<u8>) -> Value {
+        Value::Bytes(v)
+    }
+}
+
 impl From<&str> for Value {
     fn from(v: &str) -> Value {
         Value::Text(v.to_string())
@@ -71,10 +105,10 @@ pub enum Term {
     /// Only in comparisons and rule heads.
     Calc(Arith, Box<Term>, Box<Term>),
     /// `distance(A, B)` and the like. In the same places.
-    Call(Func, Box<Term>, Box<Term>),
+    Call(Func, Vec<Term>),
 }
 
-/// A function of two texts.
+/// A function of two texts, or of a date or time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Func {
     StartsWith,
@@ -82,15 +116,36 @@ pub enum Func {
     Contains,
     /// The number of characters to change to get from one to the other.
     Distance,
+    /// The day of a time.
+    Date,
+    /// Of a date or a time, like the next two.
+    Year,
+    Month,
+    Day,
+    /// Microseconds since the start of 1970.
+    Micros,
 }
 
 impl Func {
-    pub(crate) const ALL: [Func; 4] = [
+    pub(crate) const ALL: [Func; 9] = [
         Func::StartsWith,
         Func::EndsWith,
         Func::Contains,
         Func::Distance,
+        Func::Date,
+        Func::Year,
+        Func::Month,
+        Func::Day,
+        Func::Micros,
     ];
+
+    /// How many values it takes.
+    pub(crate) fn takes(self) -> usize {
+        match self {
+            Func::StartsWith | Func::EndsWith | Func::Contains | Func::Distance => 2,
+            _ => 1,
+        }
+    }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -98,6 +153,11 @@ impl Func {
             Func::EndsWith => "ends_with",
             Func::Contains => "contains",
             Func::Distance => "distance",
+            Func::Date => "date",
+            Func::Year => "year",
+            Func::Month => "month",
+            Func::Day => "day",
+            Func::Micros => "micros",
         }
     }
 
@@ -106,7 +166,12 @@ impl Func {
     }
 
     /// `LIKE` would ignore case, and give `%` and `_` a meaning.
-    pub(crate) fn sql(self, a: &str, b: &str) -> String {
+    /// `check` leaves only dates to the functions of either.
+    pub(crate) fn sql(self, args: &[String]) -> String {
+        let (Some(a), Some(b)) = (args.first(), args.last()) else {
+            return "NULL".into();
+        };
+        let part = |p: &str| format!("CAST(strftime('%{p}', {a} * 86400, 'unixepoch') AS INTEGER)");
         match self {
             Func::StartsWith => format!("(substr({a}, 1, length({b})) = {b})"),
             Func::EndsWith => {
@@ -114,6 +179,14 @@ impl Func {
             }
             Func::Contains => format!("(instr({a}, {b}) > 0)"),
             Func::Distance => format!("edit_distance({a}, {b})"),
+            Func::Date => {
+                let day = types::DAY;
+                format!("(({a} - ({a} % {day} + {day}) % {day}) / {day})")
+            }
+            Func::Year => part("Y"),
+            Func::Month => part("m"),
+            Func::Day => part("d"),
+            Func::Micros => a.clone(),
         }
     }
 }
@@ -222,10 +295,26 @@ pub struct Column {
     pub name: String,
     /// The column's name in an existing table, where that differs.
     pub sql: Option<String>,
-    /// `int`, `real`, `text`, `bool`, or a relation whose key this refers to.
+    /// `int`, `real`, `text`, `bool`, `date`, `time`, `uuid`, `bytes`, or a
+    /// relation whose key this refers to.
     pub ty: String,
     pub nullable: bool,
+    /// How an existing table writes the values, after `as`.
+    pub form: Option<String>,
     pub pos: Pos,
+}
+
+/// How to get from a relation's old columns to its new ones.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shape {
+    /// New names, each with the old one.
+    pub was: Vec<(String, String)>,
+    /// What to put where there is no value yet.
+    pub fill: Vec<(String, Value)>,
+    /// What the ints in a column meant that becomes a time, after `as`.
+    pub forms: Vec<(String, String)>,
+    /// Old columns to leave out, and `history` for the past.
+    pub drop: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -268,17 +357,59 @@ pub struct Rule {
     pub body: Vec<Literal>,
 }
 
+/// What a query says after its conditions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ask {
+    /// `order by`: the columns to sort by, the first one first.
+    pub order: Vec<Sort>,
+    /// `limit`: how many rows to give.
+    pub limit: Option<Term>,
+    /// `as of`: the transaction or time to look at, if not now.
+    pub at: Option<Term>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sort {
+    pub column: String,
+    /// The largest first.
+    pub down: bool,
+    pub pos: Pos,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
     Relation(Relation),
+    /// `.change`: what a relation is to look like from now on.
+    Reshape(Relation, Shape),
     Fact(Atom),
     Rule(Rule),
     /// `.store name`, `.store name+`: keep the rows that its rules give.
     Store(String, Option<Path>, Pos),
-    /// With the transaction or time to look at, if not now.
-    Query(Vec<Literal>, Option<Term>, Pos),
+    Query(Vec<Literal>, Ask, Pos),
     /// Remove the rows that match the atom, where the body holds.
     Delete(Atom, Vec<Literal>),
     /// For the rows with the atom's key, set its other columns.
     Update(Atom, Vec<Literal>),
+}
+
+/// What `Db::pull` is to read: `person(name, boss(name), pet.owner(*))`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Pattern {
+    pub rel: String,
+    pub items: Vec<Item>,
+    /// `as of`
+    pub at: Option<Term>,
+    pub pos: Pos,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Item {
+    /// `*`
+    All,
+    /// A column, and what to read of the row it refers to.
+    Column(String, Option<Vec<Item>>, Pos),
+    /// Rows of another relation that refer to this one in a column.
+    Back(String, String, Vec<Item>, Pos),
+    /// `boss+(…)` or `person.boss+(…)`: the same again and again.
+    Far(Box<Item>),
 }

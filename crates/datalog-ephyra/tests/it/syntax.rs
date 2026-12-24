@@ -15,7 +15,8 @@ use std::ops::ControlFlow;
 
 use ephyra::{classify, signature, Source, TestResult};
 use mentat_datalog::ast::{
-    Agg, Arg, Arith, Atom, Column, Func, Literal, Merge, Op, Path, Relation, Rule, Statement, Term,
+    Agg, Arg, Arith, Ask, Atom, Column, Func, Literal, Merge, Op, Path, Relation, Rule, Shape,
+    Sort, Statement, Term,
 };
 use mentat_datalog::{parse, Db, Pos, Value};
 use mentat_turso::TursoConn;
@@ -90,7 +91,31 @@ fn quoted(g: &mut Source, s: &str) -> String {
 }
 
 fn constant(g: &mut Source) -> (Value, String) {
-    match g.index(9) {
+    match g.index(11) {
+        9 => {
+            let v = g
+                .pick(&[Value::Date(-1), Value::Date(20_818), Value::Date(11_016)])
+                .clone();
+            let s = format!("date(\"{v}\")");
+            (v, s)
+        }
+        10 => match g.index(3) {
+            0 => {
+                let v = Value::Time(*g.pick(&[-1, 0, 1_798_048_800_125_000]));
+                let s = format!("time(\"{v}\")");
+                (v, s)
+            }
+            1 => {
+                let v = Value::Uuid([g.int(0u8..=255); 16]);
+                let s = format!("uuid(\"{v}\")");
+                (v, s)
+            }
+            _ => {
+                let v = Value::Bytes(vec![0xab; g.index(3)]);
+                let s = format!("bytes(\"{v}\")");
+                (v, s)
+            }
+        },
         0 => (Value::Null, "null".into()),
         1 => {
             let b = g.bool();
@@ -138,11 +163,16 @@ fn plain(g: &mut Source, t: &mut Vec<String>) -> Term {
     term
 }
 
-const FUNCS: [(Func, &str); 4] = [
+const FUNCS: [(Func, &str); 9] = [
     (Func::StartsWith, "starts_with"),
     (Func::EndsWith, "ends_with"),
     (Func::Contains, "contains"),
     (Func::Distance, "distance"),
+    (Func::Date, "date"),
+    (Func::Year, "year"),
+    (Func::Month, "month"),
+    (Func::Day, "day"),
+    (Func::Micros, "micros"),
 ];
 
 fn call(g: &mut Source, t: &mut Vec<String>, all: &[(Func, &str)]) -> Term {
@@ -151,16 +181,22 @@ fn call(g: &mut Source, t: &mut Vec<String>, all: &[(Func, &str)]) -> Term {
     let mut arg = |end: &str| {
         let start = t.len();
         let mut term = plain(g, t);
-        if matches!(term, Term::Any | Term::Const(Value::Null)) {
+        // `date("…")` is a constant.
+        if matches!(term, Term::Any | Term::Const(Value::Null))
+            || (f == Func::Date && matches!(term, Term::Const(_)))
+        {
             t.truncate(start);
             t.push("X".into());
             term = Term::Var("X".into());
         }
         t.push(end.into());
-        Box::new(term)
+        term
     };
-    let (a, b) = (arg(","), arg(")"));
-    Term::Call(f, a, b)
+    let args = match FUNCS[..4].iter().any(|x| x.0 == f) {
+        true => vec![arg(","), arg(")")],
+        false => vec![arg(")")],
+    };
+    Term::Call(f, args)
 }
 
 /// `level` is that of what stands around it: a sum in a product needs brackets.
@@ -298,9 +334,11 @@ fn literals(g: &mut Source, t: &mut Vec<String>) -> Vec<Literal> {
     out
 }
 
-fn relation(g: &mut Source, t: &mut Vec<String>) -> Relation {
+/// With a shape, it is a `.change`.
+fn relation(g: &mut Source, t: &mut Vec<String>, mut shape: Option<&mut Shape>) -> Relation {
     let name = word(g);
-    t.extend([".".into(), "rel".into(), name.clone(), "(".into()]);
+    let what = if shape.is_some() { "change" } else { "rel" };
+    t.extend([".".into(), what.into(), name.clone(), "(".into()]);
     let mut r = Relation {
         name,
         columns: Vec::new(),
@@ -318,30 +356,66 @@ fn relation(g: &mut Source, t: &mut Vec<String>) -> Relation {
         }
         let name = word(g);
         t.push(name.clone());
+        if let (Some(s), true) = (&mut shape, g.bool_with(0.3)) {
+            let old = word(g);
+            t.extend(["was".into(), old.clone()]);
+            s.was.push((name.clone(), old));
+        }
         let sql = g.bool_with(0.2).then(|| text(g));
         if let Some(s) = &sql {
             let s = quoted(g, s);
             t.push(s);
         }
-        let ty = g.pick(&["int", "real", "text", "bool", "edge"]).to_string();
+        let ty = g
+            .pick(&[
+                "int", "real", "text", "bool", "edge", "date", "time", "uuid", "bytes",
+            ])
+            .to_string();
         let nullable = g.bool_with(0.2);
         t.extend([":".into(), ty.clone()]);
         if nullable {
             t.push("?".into());
+        }
+        let form = g.bool_with(0.2).then(|| {
+            t.push("as".into());
+            if g.bool() {
+                t.push("unix".into());
+                return "unix".to_string();
+            }
+            let s = text(g);
+            let q = quoted(g, &s);
+            t.push(q);
+            s
+        });
+        if let (Some(s), true) = (&mut shape, g.bool_with(0.3)) {
+            let (v, text) = constant(g);
+            if v != Value::Null {
+                t.extend(["=".into(), text]);
+                s.fill.push((name.clone(), v));
+            }
         }
         r.columns.push(Column {
             name,
             sql,
             ty,
             nullable,
+            form,
             pos: Pos::default(),
         });
     }
     t.push(")".into());
     // The options, in any order.
     let mut options = vec![0, 1, 2, 3, 4, 5];
+    options.extend(shape.is_some().then_some(6));
     while !options.is_empty() && g.bool_with(0.6) {
         match options.remove(g.index(options.len())) {
+            6 => {
+                let c = word(g);
+                t.extend(["drop".into(), c.clone()]);
+                if let Some(s) = &mut shape {
+                    s.drop.push(c);
+                }
+            }
             0 => {
                 t.push("key".into());
                 for i in 0..g.int(1usize..=2) {
@@ -390,7 +464,20 @@ fn relation(g: &mut Source, t: &mut Vec<String>) -> Relation {
 fn statement(g: &mut Source) -> (Statement, Vec<String>) {
     let mut t = Vec::new();
     let s = match g.index(8) {
-        0 | 1 => Statement::Relation(relation(g, &mut t)),
+        0 => Statement::Relation(relation(g, &mut t, None)),
+        1 => {
+            let mut shape = Shape::default();
+            let mut r = relation(g, &mut t, Some(&mut shape));
+            if r.table.is_none() {
+                // Then `as` is about the old values.
+                for c in &mut r.columns {
+                    shape
+                        .forms
+                        .extend(c.form.take().map(|f| (c.name.clone(), f)));
+                }
+            }
+            Statement::Reshape(r, shape)
+        }
         2 => Statement::Fact(atom(g, &mut t, false, false)),
         3 => {
             let head = atom(g, &mut t, false, true);
@@ -423,14 +510,44 @@ fn statement(g: &mut Source) -> (Statement, Vec<String>) {
         _ => {
             t.push("?-".into());
             let body = literals(g, &mut t);
-            let at = g.bool_with(0.4).then(|| {
-                t.extend(["as".into(), "of".into()]);
-                plain(g, &mut t)
-            });
-            Statement::Query(body, at, Pos::default())
+            let mut ask = Ask::default();
+            let mut parts = vec![0, 1, 2];
+            while !parts.is_empty() {
+                let part = parts.remove(g.index(parts.len()));
+                if g.bool_with(0.7) {
+                    continue;
+                }
+                match part {
+                    0 => {
+                        t.extend(["as".into(), "of".into()]);
+                        ask.at = Some(plain(g, &mut t));
+                    }
+                    1 => {
+                        t.push("limit".into());
+                        ask.limit = Some(plain(g, &mut t));
+                    }
+                    _ => {
+                        t.extend(["order".into(), "by".into()]);
+                        for i in 0..g.int(1usize..=3) {
+                            if i > 0 {
+                                t.push(",".into());
+                            }
+                            let column = g.pick(&["X", "Y", "Order"]).to_string();
+                            t.push(column.clone());
+                            let down = g.bool();
+                            if down || g.bool_with(0.3) {
+                                t.push(if down { "desc" } else { "asc" }.into());
+                            }
+                            let pos = Pos::default();
+                            ask.order.push(Sort { column, down, pos });
+                        }
+                    }
+                }
+            }
+            Statement::Query(body, ask, Pos::default())
         }
     };
-    if !matches!(s, Statement::Relation(_)) {
+    if !matches!(s, Statement::Relation(_) | Statement::Reshape(..)) {
         t.push(".".into());
     }
     (s, t)
@@ -486,7 +603,7 @@ pub fn parses_back(s: Written) {
     }
 }
 
-const PIECES: [&str; 83] = [
+const PIECES: [&str; 105] = [
     "e",
     "k",
     "to",
@@ -545,6 +662,10 @@ const PIECES: [&str; 83] = [
     "delete",
     "update",
     "as of",
+    "order by X",
+    "order by Y desc, X",
+    "limit 1",
+    "limit $p",
     "e(X, Y)",
     "e(1, X)",
     "k(id: X, x: Y)",
@@ -570,6 +691,24 @@ const PIECES: [&str; 83] = [
     "é",
     "9223372036854775807",
     ";",
+    "date(",
+    "year(",
+    "micros(",
+    "\"2026-12-31\"",
+    "\"2026-02-30\"",
+    "date(\"2026-12-31\")",
+    "time(\"2026-12-31 18:00\")",
+    "bytes(\"00\")",
+    "on",
+    "at",
+    ": date",
+    "as unix",
+    ".change",
+    ".change e(a: int, b: int)",
+    "was a",
+    "= 1",
+    "drop b",
+    ".change k(id: int, y was x: text) key id",
 ];
 
 /// Pieces of programs, sometimes in an order that means something.

@@ -43,9 +43,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::ast::{Agg, Merge, Op, Value};
-use crate::check::{subst, subst_body, Col, IrAtom, IrRule, Schema, L, T};
+use crate::check::{subst, subst_body, Col, IrAtom, IrRule, Rel, Schema, L, T};
 use crate::demand::{demand, ours, Instead};
 use crate::search::Search;
+use crate::spread::{spread, Spread};
+use crate::types;
 
 #[derive(Default)]
 pub(crate) struct Sql {
@@ -66,6 +68,8 @@ pub(crate) struct Loop {
     pub grows: bool,
     /// Statements for one round, each with the table whose new rows it reads.
     pub each: Vec<(usize, Sql)>,
+    /// To do the rest at once when there are many rows.
+    pub spread: Option<Spread>,
 }
 
 pub(crate) enum Step {
@@ -87,9 +91,35 @@ pub(crate) enum Step {
     },
 }
 
+/// Atoms that the database joins in the order it likes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Join {
+    pub starts: Vec<Start>,
+}
+
+/// One of them, if it comes first.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Start {
+    pub rel: String,
+    /// Columns that have a value from the start.
+    pub fixed: Vec<usize>,
+    /// They are its key.
+    pub one: bool,
+    /// Relations and columns that lead from there to the other atoms, and that
+    /// no declared index has.
+    pub needs: Vec<(String, Vec<usize>)>,
+}
+
+/// Relations and their columns.
+pub(crate) type Uses = BTreeSet<(String, usize)>;
+
 pub(crate) struct Plan {
     /// Columns of stored relations that need an index.
     pub needs: BTreeSet<(String, Vec<usize>)>,
+    /// For those that would only help.
+    pub joins: Vec<Join>,
+    /// Columns that rows are looked up by, so that an index could be of use.
+    pub uses: Uses,
     /// Creates the temporary tables.
     pub setup: Vec<String>,
     pub steps: Vec<Step>,
@@ -101,6 +131,8 @@ pub(crate) struct Plan {
     /// Computes recursive relations as a whole, for when that takes less time
     /// than to start from each of the caller's values.
     pub other: Option<Box<Plan>>,
+    /// For when a `match` finds a large part of all texts.
+    pub broad: Option<Broad>,
     pub schema: Arc<Schema>,
     /// Relations with a temporary table in front of them.
     pub shadows: Vec<String>,
@@ -138,6 +170,8 @@ struct Compiler {
     start: bool,
     setup: Vec<String>,
     needs: BTreeSet<(String, Vec<usize>)>,
+    joins: Vec<Join>,
+    uses: Uses,
     indexes: BTreeSet<(String, Vec<usize>)>,
     steps: Vec<Step>,
     tables: Vec<String>,
@@ -161,7 +195,10 @@ pub(crate) fn compile(schema: &Arc<Schema>, query: &IrRule, push: bool, row: boo
 fn plan(schema: &Arc<Schema>, query: &IrRule, push: bool, row: bool, start: bool) -> Plan {
     let mut c = Compiler::new(schema, push, start);
     let query = c.statement(|c| {
-        let mut text = c.select(query, row);
+        let mut text = match c.whole(query).filter(|_| !row) {
+            Some(rules) => c.union(&rules),
+            None => c.select(query, row),
+        };
         if query.head.is_empty() && !row {
             text += " LIMIT 1";
         }
@@ -178,34 +215,161 @@ fn plan(schema: &Arc<Schema>, query: &IrRule, push: bool, row: bool, start: bool
     }
     Plan {
         needs: c.needs,
+        joins: c.joins,
+        uses: c.uses,
         setup: c.setup,
         steps: c.steps,
         query,
         keep: true,
         tables: c.tables,
         other: None,
+        broad: None,
         schema: Arc::clone(schema),
         shadows: Vec::new(),
     }
 }
 
+/// A query that reads all of a relation instead of joining what a `match` found.
+pub(crate) struct Broad {
+    /// Gives the rowid, and then the head.
+    pub query: Sql,
+    /// Which columns of the head are scores.
+    pub scores: Vec<bool>,
+}
+
+/// If `rule` only looks into the texts of one relation, how to do it by reading all
+/// of its rows. The caller adds the scores and leaves out rows without one.
+pub(crate) fn broad(schema: &Arc<Schema>, rule: &IrRule) -> Option<Broad> {
+    if !rule.aggs.is_empty() || rule.head.is_empty() || !once(schema, rule) {
+        return None;
+    }
+    let searches = |l: &L| matches!(l, L::Is(a) if Search::of(&a.rel).is_some());
+    let (found, body): (Vec<L>, Vec<L>) = rule.body.iter().cloned().partition(searches);
+    let [L::Is(found)] = &found[..] else {
+        return None;
+    };
+    let atoms = |l: &&L| matches!(l, L::Is(_));
+    let (Some(Some(T::Var(row))), 1) = (found.args.first(), body.iter().filter(atoms).count())
+    else {
+        return None;
+    };
+    let score = match found.args.get(1) {
+        Some(Some(T::Var(v))) => Some(v.as_str()),
+        Some(Some(_)) => return None,
+        _ => None,
+    };
+    let is_score = |t: &T| matches!((t, score), (T::Var(v), Some(s)) if v == s);
+    let calculates = |t: &T| !is_score(t) && score.is_some_and(|s| t.has(s));
+    let reads = |l: &L| match l {
+        L::Is(a) | L::Not(a) => a
+            .args
+            .iter()
+            .flatten()
+            .any(|t| is_score(t) || calculates(t)),
+        L::Cmp(_, a, b) => [a, b].into_iter().any(|t| is_score(t) || calculates(t)),
+    };
+    if rule.head.iter().any(calculates) || body.iter().any(reads) {
+        return None;
+    }
+    let scores: Vec<bool> = rule.head.iter().map(is_score).collect();
+    let head = rule.head.iter().map(|t| match is_score(t) {
+        true => T::Const(Value::Real(0.0)),
+        false => t.clone(),
+    });
+    let all = IrRule {
+        head: [T::Var(row.clone())].into_iter().chain(head).collect(),
+        body,
+        aggs: Vec::new(),
+    };
+    let plan = plan(schema, &all, false, false, true);
+    let simple = plan.steps.is_empty() && plan.setup.is_empty() && plan.needs.is_empty();
+    simple.then_some(Broad {
+        query: plan.query,
+        scores,
+    })
+}
+
+/// Whether no row can come twice, because the values in the head lead to a
+/// single row of each atom. If in doubt, no.
+fn once(schema: &Schema, rule: &IrRule) -> bool {
+    if !rule.aggs.is_empty() {
+        // One for each group.
+        return true;
+    }
+    let vars = |t: &T| match t {
+        T::Var(v) => Some(v.clone()),
+        _ => None,
+    };
+    let mut known: BTreeSet<String> = rule.head.iter().filter_map(vars).collect();
+    let atoms = rule.body.iter().filter_map(|l| match l {
+        L::Is(a) => Some(a),
+        _ => None,
+    });
+    let mut open: Vec<&IrAtom> = atoms.collect();
+    loop {
+        let before = open.len();
+        open.retain(|a| {
+            let fixed = |i: usize| match a.args.get(i) {
+                Some(Some(T::Var(v))) => known.contains(v),
+                Some(Some(T::Const(_) | T::Param(_))) => true,
+                _ => false,
+            };
+            let single = if Search::of(&a.rel).is_some() {
+                fixed(0)
+            } else {
+                schema.stored(&a.rel).is_some_and(|r| {
+                    // In an existing table, two values may read as the same.
+                    // Of rows that went, there may be several with a key.
+                    let ours = [r.name.clone(), crate::store::table(&r.name)];
+                    let ours = !r.adopted && r.unique && ours.contains(&r.table);
+                    let key = match r.key.is_empty() {
+                        true if r.cols.iter().any(|c| c.nullable) => false,
+                        true => (0..r.cols.len()).all(fixed),
+                        false => r.key.iter().all(|i| fixed(*i)),
+                    };
+                    ours && (key || fixed(r.cols.len()))
+                })
+            };
+            if single {
+                known.extend(a.args.iter().flatten().filter_map(vars));
+            }
+            !single
+        });
+        if open.is_empty() {
+            return true;
+        }
+        if open.len() == before {
+            return false;
+        }
+    }
+}
+
 /// Statements that go on with a stored result.
 pub(crate) struct GoOn {
+    pub uses: Uses,
     pub needs: BTreeSet<(String, Vec<usize>)>,
     pub steps: Vec<Step>,
 }
 
-/// Add rows to `table`, which has all those of `rel` so far: first what `once`
-/// gives, then what `again` gives from new rows until there are none.
+/// Add rows to `table`, which has all those of `rel` so far: first what `back`
+/// and `once` give, then what `again` gives from new rows until there are none.
+///
+/// `back`: for rows that were taken out, which the first atom has, and which may
+/// still follow in another way.
 pub(crate) fn go_on(
     schema: &Arc<Schema>,
     rel: &str,
     table: &str,
+    back: &[IrRule],
     once: &[IrRule],
     again: &[IrRule],
 ) -> GoOn {
     let mut c = Compiler::new(schema, false, false);
     c.stored = Some((rel.to_string(), table.to_string()));
+    for r in back {
+        let sql = c.put_back(rel, table, r);
+        c.steps.push(Step::Fill(sql));
+    }
     for r in once {
         let sql = c.insert(rel, table, r, None);
         c.steps.push(Step::Fill(sql));
@@ -222,16 +386,18 @@ pub(crate) fn go_on(
             merge: schema.merge(rel).is_some(),
             grows,
             each,
+            spread: None,
         }));
     }
     GoOn {
+        uses: c.uses,
         needs: c.needs,
         steps: c.steps,
     }
 }
 
 fn calculates(rule: &IrRule) -> bool {
-    let calc = |t: &T| matches!(t, T::Calc(..) | T::Fits(_));
+    let calc = |t: &T| matches!(t, T::Calc(..) | T::As(..) | T::Fits(..));
     rule.head.iter().any(calc)
 }
 
@@ -350,6 +516,62 @@ fn join_order(schema: &Schema, rule: &IrRule, at: usize) -> (Vec<usize>, Vec<(us
     (order, indexes)
 }
 
+/// The columns that are compared with something.
+fn uses(rule: &IrRule) -> Uses {
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    for l in &rule.body {
+        let args: Vec<&T> = match l {
+            L::Is(a) | L::Not(a) => a.args.iter().flatten().collect(),
+            L::Cmp(_, a, b) => vec![a, b],
+        };
+        for t in args {
+            t.each_var(&mut |v| *times.entry(v).or_default() += 1);
+        }
+    }
+    let mut out = Uses::new();
+    for l in &rule.body {
+        let (L::Is(a) | L::Not(a)) = l else { continue };
+        for (i, t) in a.args.iter().enumerate() {
+            let used = match t {
+                Some(T::Var(v)) => times[v.as_str()] > 1,
+                t => t.is_some(),
+            };
+            if used {
+                out.insert((a.rel.clone(), i));
+            }
+        }
+    }
+    out
+}
+
+/// Where the database could start, and what it would need from there.
+fn joins(schema: &Schema, rule: &IrRule) -> Option<Join> {
+    let mut starts = Vec::new();
+    for (at, l) in rule.body.iter().enumerate() {
+        let L::Is(a) = l else { continue };
+        let fixed = |t: &Option<T>| t.as_ref().is_some_and(T::fixed);
+        let one = |r: &Rel| !r.key.is_empty() && r.key.iter().all(|k| fixed(&a.args[*k]));
+        let mut needs = Vec::new();
+        for (i, mut cols) in join_order(schema, rule, at).1 {
+            let (L::Is(b) | L::Not(b)) = &rule.body[i] else {
+                continue;
+            };
+            cols.retain(|c| !fixed(&b.args[*c]));
+            if !cols.is_empty() && schema.stored(&b.rel).is_some() {
+                needs.push((b.rel.clone(), cols));
+            }
+        }
+        starts.push(Start {
+            rel: a.rel.clone(),
+            fixed: (0..a.args.len()).filter(|i| fixed(&a.args[*i])).collect(),
+            one: schema.stored(&a.rel).is_some_and(one),
+            needs,
+        });
+    }
+    let any = starts.iter().any(|s| !s.needs.is_empty());
+    any.then_some(Join { starts })
+}
+
 /// Whether a `match` has found the rowid. It comes after the columns.
 fn by_row(schema: &Schema, a: &IrAtom, joined: &[usize]) -> bool {
     let width = schema.stored(&a.rel).map(|r| r.cols.len());
@@ -395,6 +617,8 @@ impl Compiler {
             start,
             setup: Vec::new(),
             needs: BTreeSet::new(),
+            joins: Vec::new(),
+            uses: Uses::new(),
             indexes: BTreeSet::new(),
             steps: Vec::new(),
             tables: Vec::new(),
@@ -451,27 +675,42 @@ impl Compiler {
                 let (a, b) = (self.value(a, vars), self.value(b, vars));
                 format!("({a} {} {b})", op.sql())
             }
-            T::Call(f, a, b) => {
-                let (a, b) = (self.value(a, vars), self.value(b, vars));
-                f.sql(&a, &b)
+            T::Call(f, args) => {
+                let args: Vec<String> = args.iter().map(|t| self.value(t, vars)).collect();
+                f.sql(&args)
             }
-            T::Fits(t) => {
+            T::As(_, t) => self.value(t, vars),
+            T::Fits(base, t) => {
                 // `abs` of the smallest int is an error. It depends on the
                 // value, or the database would compute it ahead of time.
                 let v = self.value(t, vars);
+                let mut far = format!("typeof({v}) = 'real'");
+                if let Some((from, to)) = types::range(*base) {
+                    far += &format!(" OR {v} NOT BETWEEN {from} AND {to}");
+                }
                 format!(
-                    "CASE typeof({v}) WHEN 'real' \
+                    "CASE WHEN {far} \
                      THEN abs(({v} IS NULL) - 9223372036854775807 - 1) ELSE {v} END"
                 )
             }
         }
     }
 
-    fn column(&self, a: &IrAtom, i: usize) -> String {
-        match self.schema.stored(&a.rel) {
-            Some(r) => r.cols.get(i).map_or("rowid".into(), Col::exact),
-            None => format!("c{i}"),
+    /// `of`: the alias of the atom's table.
+    fn column(&self, a: &IrAtom, i: usize, of: &str) -> String {
+        let of = format!("{of}.");
+        match self.schema.stored(&a.rel).map(|r| r.cols.get(i)) {
+            Some(Some(c)) => c.exact(&of),
+            Some(None) => of + "rowid",
+            None => format!("{of}c{i}"),
         }
+    }
+
+    /// Which rows of an atom's table count, if not all.
+    fn then(&mut self, a: &IrAtom, of: &str) -> Option<String> {
+        let then = self.schema.stored(&a.rel)?.then?;
+        let at = self.value(&T::Const(Value::Int(then.at)), &HashMap::new());
+        Some(then.sql(of, &at))
     }
 
     fn source(&mut self, a: &IrAtom, rule: &IrRule, delta: Option<&Delta>) -> String {
@@ -484,15 +723,20 @@ impl Compiler {
                 return quote(&r.table);
             }
             // Repeated rows are one fact.
+            // Whoever reads this converts them.
+            let raw = |c: &Col| match c.loose {
+                true => c.exact(""),
+                false => quote(&c.sql),
+            };
             let cols: Vec<String> = r
                 .cols
                 .iter()
-                .map(|c| format!("{} AS {}", c.exact(), quote(&c.sql)))
+                .map(|c| format!("{} AS {}", raw(c), quote(&c.sql)))
                 .collect();
             let (cols, table) = (cols.join(", "), quote(&r.table));
             if a.args.len() > r.cols.len() {
                 // They have the same texts, so one of them will do.
-                let same: Vec<String> = r.cols.iter().map(Col::exact).collect();
+                let same: Vec<String> = r.cols.iter().map(|c| c.exact("")).collect();
                 return format!(
                     "(SELECT min(rowid) AS rowid, {cols} FROM {table} GROUP BY {})",
                     same.join(", ")
@@ -542,25 +786,36 @@ impl Compiler {
     }
 
     fn parts(&mut self, rule: &IrRule, delta: Option<&Delta>) -> Parts {
+        self.uses.extend(uses(rule));
         // Start from new rows, or from the values that `demand` found. The
         // database knows nothing about those, and finds good orders without
         // them.
         let search = |l: &L| matches!(l, L::Is(a) if Search::of(&a.rel).is_some());
         let search = rule.body.iter().position(search);
+        // Otherwise `source` may give a subquery, which has no index.
+        let tables = rule.body.iter().all(|l| match l {
+            L::Is(a) | L::Not(a) => {
+                Search::of(&a.rel).is_none() && self.schema.stored(&a.rel).is_some_and(|r| r.unique)
+            }
+            L::Cmp(..) => true,
+        });
         let first = match (delta, rule.body.first()) {
             (Some(d), _) => Some(d.at),
             // Or from the texts with the right words. The database would look at
             // every text there is.
             (None, _) if search.is_some() => search,
-            (None, Some(L::Is(a))) if ours(&a.rel) && rule.aggs.is_empty() => Some(0),
+            (None, Some(L::Is(a))) if ours(&a.rel) && (rule.aggs.is_empty() || tables) => Some(0),
             _ => None,
         };
         let (order, mut indexes) = match first {
-            None => ((0..rule.body.len()).collect(), Vec::new()),
+            None => {
+                let join = joins(&self.schema, rule);
+                self.joins.extend(join.filter(|j| !self.joins.contains(j)));
+                ((0..rule.body.len()).collect(), Vec::new())
+            }
             Some(at) => join_order(&self.schema, rule, at),
         };
-        if delta.is_none() && !rule.aggs.is_empty() {
-            // `source` may give a subquery, which has no index.
+        if delta.is_none() && !rule.aggs.is_empty() && !tables {
             indexes.clear();
         }
         let mut vars: HashMap<String, String> = HashMap::new();
@@ -578,12 +833,12 @@ impl Compiler {
             let mut index = self.indexed(a, l, &source, &indexes);
             let width = self.schema.stored(&a.rel).map(|r| r.cols.len());
             let window = delta.is_some_and(|d| d.atoms.contains(&l) && !d.merge);
-            let by_rowid = window || width.is_some_and(|w| a.args.len() > w);
             // In a subquery, `rowid` is a column.
             let known = |t: &Option<T>| match t {
                 Some(T::Var(v)) => vars.contains_key(v),
                 t => t.is_some(),
             };
+            let by_rowid = window || width.and_then(|w| a.args.get(w)).is_some_and(known);
             if window && l != delta.map_or(l, |d| d.at) && a.args.first().is_some_and(known) {
                 // Every other atom of a recursion has a window too, but is
                 // better looked up by its key, which starts with this column.
@@ -601,9 +856,10 @@ impl Compiler {
             if let Some(d) = delta.filter(|d| d.atoms.contains(&l)) {
                 cond.extend(self.window(d, l, &a.rel, &alias));
             }
+            cond.extend(self.then(a, &alias));
             for (i, t) in a.args.iter().enumerate() {
                 let Some(t) = t else { continue };
-                let col = format!("{alias}.{}", self.column(a, i));
+                let col = self.column(a, i, &alias);
                 match t {
                     T::Const(Value::Null) => cond.push(format!("{col} IS NULL")),
                     T::Var(v) if !vars.contains_key(v) => {
@@ -630,10 +886,10 @@ impl Compiler {
                 L::Not(a) => {
                     let source = self.source(a, rule, delta);
                     let index = self.indexed(a, n, &source, &indexes);
-                    let mut inner = Vec::new();
+                    let mut inner: Vec<String> = self.then(a, "n").into_iter().collect();
                     for (i, t) in a.args.iter().enumerate() {
                         let Some(t) = t else { continue };
-                        let col = format!("n.{}", self.column(a, i));
+                        let col = self.column(a, i, "n");
                         inner.push(if *t == T::Const(Value::Null) {
                             format!("{col} IS NULL")
                         } else {
@@ -745,6 +1001,37 @@ impl Compiler {
         out
     }
 
+    /// The rules of a relation, if `query` asks for all of it. That saves sorting
+    /// out equal rows a second time.
+    fn whole(&self, query: &IrRule) -> Option<Vec<IrRule>> {
+        let [L::Is(a)] = &query.body[..] else {
+            return None;
+        };
+        let vars = |t: &T| matches!(t, T::Var(_));
+        let same = query.head.len() == a.args.len()
+            && query
+                .head
+                .iter()
+                .zip(&a.args)
+                .all(|(h, t)| Some(h) == t.as_ref() && vars(h));
+        let twice = |(i, h): (usize, &T)| query.head[..i].contains(h);
+        if query.head.is_empty()
+            || !same
+            || query.head.iter().enumerate().any(twice)
+            || self.schema.rels.contains_key(&a.rel)
+            || self.schema.groups.contains_key(&a.rel)
+        {
+            return None;
+        }
+        self.schema.rules.get(&a.rel).cloned()
+    }
+
+    /// All that these rules find.
+    fn union(&mut self, rules: &[IrRule]) -> String {
+        let all = rules.iter().map(|r| self.select(r, false));
+        all.collect::<Vec<_>>().join(" UNION ")
+    }
+
     fn select(&mut self, rule: &IrRule, row: bool) -> String {
         let mut p = self.parts(rule, None);
         if row {
@@ -758,6 +1045,8 @@ impl Compiler {
             .collect();
         let head = if head.is_empty() {
             "1".to_string()
+        } else if once(&self.schema, rule) {
+            head.join(", ")
         } else {
             format!("DISTINCT {}", head.join(", "))
         };
@@ -809,6 +1098,37 @@ impl Compiler {
                 cols.join(", "),
                 c.with(),
                 head.join(", "),
+            )
+        })
+    }
+
+    /// As `insert`, for a rule that starts from the rows wanted. One way to get
+    /// each is enough, so the search ends there.
+    fn put_back(&mut self, rel: &str, table: &str, rule: &IrRule) -> Sql {
+        if self.schema.merge(rel).is_some() {
+            return self.insert(rel, table, rule, None);
+        }
+        self.statement(|c| {
+            // The first atom has the whole head.
+            let width = rule.head.len();
+            let head = Vec::new();
+            let mut p = c.parts(
+                &IrRule {
+                    head,
+                    ..rule.clone()
+                },
+                None,
+            );
+            let cols: Vec<String> = (0..width).map(|i| format!("c{i}")).collect();
+            let head: Vec<String> = cols.iter().map(|c| format!("{}.{c}", p.first)).collect();
+            let start = p.from.remove(0);
+            let cols = cols.join(", ");
+            format!(
+                "INSERT INTO {} ({cols})\nSELECT {} FROM {start} \
+                 WHERE EXISTS (SELECT 1{}) ON CONFLICT ({cols}) DO NOTHING",
+                place(table),
+                head.join(", "),
+                p.rest()
             )
         })
     }
@@ -922,22 +1242,20 @@ impl Compiler {
             return name.clone();
         }
         let schema = Arc::clone(&self.schema);
-        let mut parts = Vec::new();
-        for r in &schema.rules[&call.rel] {
-            if let Some(r) = Self::adapt(r, &given, &guards) {
-                parts.push(self.select(&r, false));
-            }
-        }
+        let rules = schema.rules[&call.rel].iter();
+        let rules: Vec<IrRule> = rules
+            .filter_map(|r| Self::adapt(r, &given, &guards))
+            .collect();
         let width = call.args.len();
-        if parts.is_empty() {
-            parts.push(format!("SELECT {} WHERE 0", vec!["NULL"; width].join(", ")));
-        }
+        let text = match rules.is_empty() {
+            true => format!("SELECT {} WHERE 0", vec!["NULL"; width].join(", ")),
+            false => self.union(&rules),
+        };
         let name = quote(&format!("_dl_{}_{}", call.rel, self.ctes.len()));
         let cols: Vec<String> = (0..width).map(|i| format!("c{i}")).collect();
         self.ctes.push(format!(
-            "{name}({}) AS MATERIALIZED ({})",
-            cols.join(", "),
-            parts.join(" UNION ")
+            "{name}({}) AS MATERIALIZED ({text})",
+            cols.join(", ")
         ));
         self.known.insert(id, name.clone());
         name
@@ -995,20 +1313,33 @@ impl Compiler {
             if let (Some(t), Some(r)) = (tables.get(from), schema.stored(rel)) {
                 self.steps.push(Step::Count {
                     starts: t.clone(),
-                    of: (r.cols[*col].exact(), quote(&r.table)),
+                    of: (r.cols[*col].exact(""), quote(&r.table)),
                 });
             }
         }
         let name = tables[&call.rel].clone();
         if !each.is_empty() {
+            let spread = self.spread(&call.rel, &name);
             self.steps.push(Step::Loop(Loop {
                 tables: tables.into_iter().map(|(rel, t)| (t, rel)).collect(),
                 merge: schema.merge(&call.rel).is_some(),
                 grows,
                 each,
+                spread,
             }));
         }
         name
+    }
+
+    /// Another way to finish the loop for `rel`, if all of its rules allow that.
+    fn spread(&mut self, rel: &str, table: &str) -> Option<Spread> {
+        let schema = Arc::clone(&self.schema);
+        spread(&schema, rel, table, &mut |r| {
+            self.statement(|c| {
+                let p = c.parts(r, None);
+                format!("{}SELECT {}{}", c.with(), p.head.join(", "), p.rest())
+            })
+        })
     }
 
     /// The statements for a recursive rule, one for each recursive atom.

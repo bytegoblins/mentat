@@ -15,6 +15,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::reference::columns;
 use mentat_datalog::Value;
 
 /// A value with an order, so that rows can be kept in sets.
@@ -28,6 +29,60 @@ pub enum V {
     /// Never NaN or -0.0.
     Real(f64),
     Text(String),
+    /// Days, and microseconds, since 1970.
+    Date(i64),
+    Time(i64),
+    Uuid(u8),
+    Bytes(Vec<u8>),
+}
+
+pub const DAY: i64 = 86_400_000_000;
+
+/// The year, month and day, by counting from 1970.
+pub fn day_of(mut n: i64) -> (i64, i64, i64) {
+    let mut y = 1970;
+    let leap = |y: i64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    while n < 0 {
+        y -= 1;
+        n += 365 + i64::from(leap(y));
+    }
+    while n >= 365 + i64::from(leap(y)) {
+        n -= 365 + i64::from(leap(y));
+        y += 1;
+    }
+    let mut m = 0;
+    let feb = 28 + i64::from(leap(y));
+    for days in [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+        m += 1;
+        if n < days {
+            break;
+        }
+        n -= days;
+    }
+    (y, m, n + 1)
+}
+
+pub fn date_text(n: i64) -> String {
+    let (y, m, d) = day_of(n);
+    format!("{y}-{m:02}-{d:02}")
+}
+
+/// With `decimals` for the fraction of a second.
+pub fn time_text(n: i64, sep: char, decimals: usize) -> String {
+    let (day, rest) = (n.div_euclid(DAY), n.rem_euclid(DAY));
+    let (s, part) = (rest / 1_000_000, rest % 1_000_000);
+    let part = &format!(".{part:06}")[..if decimals == 0 { 0 } else { decimals + 1 }];
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    format!("{}{sep}{h:02}:{m:02}:{s:02}{part}", date_text(day))
+}
+
+pub fn uuid_text(n: u8) -> String {
+    let two = format!("{n:02x}");
+    [4, 2, 2, 2, 6].map(|k| two.repeat(k)).join("-")
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl V {
@@ -55,6 +110,10 @@ impl V {
             V::Int(_) | V::Wide(_) => Ty::Int,
             V::Real(_) => Ty::Real,
             V::Text(_) => Ty::Text,
+            V::Date(_) => Ty::Date,
+            V::Time(_) => Ty::Time,
+            V::Uuid(_) => Ty::Uuid,
+            V::Bytes(_) => Ty::Bytes,
         })
     }
 
@@ -65,6 +124,13 @@ impl V {
             Value::Real(r) => V::real(*r),
             Value::Text(s) => V::Text(s.clone()),
             Value::Bool(b) => V::Bool(*b),
+            Value::Date(n) => V::Date(*n),
+            Value::Time(n) => V::Time(*n),
+            Value::Uuid(b) => {
+                assert!(b.iter().all(|x| *x == b[0]), "{v} isn't one of ours");
+                V::Uuid(b[0])
+            }
+            Value::Bytes(b) => V::Bytes(b.clone()),
         }
     }
 
@@ -76,6 +142,10 @@ impl V {
             V::Real(r) => Value::Real(*r),
             V::Text(s) => Value::Text(s.clone()),
             V::Bool(b) => Value::Bool(*b),
+            V::Date(n) => Value::Date(*n),
+            V::Time(n) => Value::Time(*n),
+            V::Uuid(n) => Value::Uuid([*n; 16]),
+            V::Bytes(b) => Value::Bytes(b.clone()),
         }
     }
 
@@ -86,6 +156,10 @@ impl V {
             V::Int(_) | V::Wide(_) => 2,
             V::Real(_) => 3,
             V::Text(_) => 4,
+            V::Date(_) => 5,
+            V::Time(_) => 6,
+            V::Uuid(_) => 7,
+            V::Bytes(_) => 8,
         }
     }
 }
@@ -99,6 +173,9 @@ impl Ord for V {
             (V::Bool(a), V::Bool(b)) => a.cmp(b),
             (V::Real(a), V::Real(b)) => a.total_cmp(b),
             (V::Text(a), V::Text(b)) => a.cmp(b),
+            (V::Date(a), V::Date(b)) | (V::Time(a), V::Time(b)) => a.cmp(b),
+            (V::Uuid(a), V::Uuid(b)) => a.cmp(b),
+            (V::Bytes(a), V::Bytes(b)) => a.cmp(b),
             _ => self.rank().cmp(&o.rank()),
         }
     }
@@ -127,6 +204,10 @@ pub enum Ty {
     Text,
     Real,
     Bool,
+    Date,
+    Time,
+    Uuid,
+    Bytes,
 }
 
 pub struct BaseRel {
@@ -140,8 +221,8 @@ pub struct BaseRel {
 }
 
 /// One relation of each kind: a key of one int that others refer to, sets of
-/// pairs of ints and of texts, a wide one, and a key of two columns.
-pub const BASE: [BaseRel; 5] = [
+/// pairs of ints and of texts, a wide one, a key of two columns, and dates and such.
+pub const BASE: [BaseRel; 6] = [
     BaseRel {
         name: "node",
         cols: &[
@@ -191,6 +272,18 @@ pub const BASE: [BaseRel; 5] = [
         decl: ".rel p(k: text, on: bool, n: int?, r: real) key k, on no history",
         history: false,
     },
+    BaseRel {
+        name: "ev",
+        cols: &[
+            ("id", Ty::Uuid, false),
+            ("on", Ty::Date, false),
+            ("at", Ty::Time, true),
+            ("data", Ty::Bytes, true),
+        ],
+        key: 1,
+        decl: ".rel ev(id: uuid, on: date, at: time?, data: bytes?) key id",
+        history: true,
+    },
 ];
 
 /// Tables that others could have made: the statement, and the declaration.
@@ -233,6 +326,16 @@ pub const OLD: [&[(&str, &str)]; BASE.len()] = [
         "CREATE TABLE pp (r DOUBLE, n INT, \"on\" BOOLEAN, k TEXT, PRIMARY KEY (k, \"on\"))",
         ".rel p(k: text, on: bool, n: int?, r: real) key k, on table \"pp\"",
     )],
+    &[
+        (
+            "CREATE TABLE evs (id UUID PRIMARY KEY, \"on\" DATE, at DATETIME, data)",
+            ".rel ev(id: uuid as text, on: date, at: time? as unix_ms, data: bytes?) key id table \"evs\"",
+        ),
+        (
+            "CREATE TABLE evs (data BLOB, at TEXT, \"on\" TEXT NOT NULL, id BLOB UNIQUE NOT NULL)",
+            ".rel ev(id: uuid, on: date as \"YYYY-MM-DD\", at: time? as \"YYYY-MM-DDTHH:MM:SS.SSSZ\", data: bytes?) key id table \"evs\"",
+        ),
+    ],
 ];
 
 pub const NODE: usize = 0;
@@ -240,19 +343,21 @@ pub const EDGE: usize = 1;
 pub const WIDE: usize = 3;
 
 /// The first variable of each type, in the order of `Ty`.
-pub const FIRST: [usize; 4] = [0, 6, 10, 14];
+pub const FIRST: [usize; 8] = [0, 6, 10, 14, 16, 20, 24, 26];
 
 /// The variables that hold the values being merged, and nothing else.
 pub fn merged_vars(ty: Ty) -> [usize; 2] {
     match ty {
         Ty::Int => [4, 5],
         Ty::Real => [12, 13],
-        // Texts can't be added, so there is never a second one.
+        // The others can't be added, so there is never a second one.
+        Ty::Date => [19, 19],
+        Ty::Time => [23, 23],
         _ => [9, 9],
     }
 }
 
-pub const VARS: [(&str, Ty); 16] = [
+pub const VARS: [(&str, Ty); 28] = [
     ("I", Ty::Int),
     ("J", Ty::Int),
     ("K", Ty::Int),
@@ -269,6 +374,18 @@ pub const VARS: [(&str, Ty); 16] = [
     ("P", Ty::Real),
     ("B", Ty::Bool),
     ("C", Ty::Bool),
+    ("D", Ty::Date),
+    ("E", Ty::Date),
+    ("F", Ty::Date),
+    ("G", Ty::Date),
+    ("At", Ty::Time),
+    ("Bt", Ty::Time),
+    ("Ct", Ty::Time),
+    ("Dt", Ty::Time),
+    ("Id", Ty::Uuid),
+    ("Jd", Ty::Uuid),
+    ("X", Ty::Bytes),
+    ("Y", Ty::Bytes),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -329,6 +446,31 @@ pub enum Expr {
     Calc(Arith, Box<Expr>, Box<Expr>),
     /// Of two texts, none of them calculated.
     Call(Func, Box<Expr>, Box<Expr>),
+    /// Of a date or a time.
+    Part(Part, Box<Expr>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Date,
+    Year,
+    Month,
+    Day,
+    Micros,
+}
+
+impl Part {
+    pub const ALL: [Part; 5] = [Part::Date, Part::Year, Part::Month, Part::Day, Part::Micros];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::Date => "date",
+            Part::Year => "year",
+            Part::Month => "month",
+            Part::Day => "day",
+            Part::Micros => "micros",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -480,6 +622,9 @@ impl AsOf {
 pub struct Query {
     pub body: Vec<Lit>,
     pub as_of: Option<AsOf>,
+    /// Variables, and whether the largest comes first.
+    pub order: Vec<(usize, bool)>,
+    pub limit: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -588,6 +733,7 @@ pub fn each_var(e: &Expr, f: &mut dyn FnMut(usize)) {
             each_var(a, f);
             each_var(b, f);
         }
+        Expr::Part(_, a) => each_var(a, f),
         Expr::Const(_) | Expr::Param(_) => {}
     }
 }
@@ -605,6 +751,7 @@ fn asks(e: &Expr) -> bool {
     match e {
         Expr::Param(_) => true,
         Expr::Calc(_, a, b) | Expr::Call(_, a, b) => asks(a) || asks(b),
+        Expr::Part(_, a) => asks(a),
         Expr::Var(_) | Expr::Const(_) => false,
     }
 }
@@ -627,12 +774,32 @@ pub fn expr_ty(e: &Expr) -> Option<Ty> {
             };
             (text(a) && text(b)).then_some(ty)
         }
+        Expr::Part(p, a) => {
+            let fits = match (p, expr_ty(a)?) {
+                (Part::Date | Part::Micros, t) => t == Ty::Time,
+                (_, t) => matches!(t, Ty::Date | Ty::Time),
+            };
+            let ty = match p {
+                Part::Date => Ty::Date,
+                _ => Ty::Int,
+            };
+            let simple = matches!(**a, Expr::Var(_) | Expr::Const(_));
+            (fits && simple).then_some(ty)
+        }
         Expr::Calc(op, a, b) => {
             if matches!((&**a, &**b), (Expr::Param(_), _) | (_, Expr::Param(_))) {
                 return None;
             }
             let (x, y) = (expr_ty(a)?, expr_ty(b)?);
             let number = |t| matches!(t, Ty::Int | Ty::Real);
+            match (op, x, y) {
+                (Arith::Add | Arith::Sub, Ty::Date | Ty::Time, Ty::Int) => return Some(x),
+                (Arith::Add, Ty::Int, Ty::Date | Ty::Time) => return Some(y),
+                (Arith::Sub, Ty::Date, Ty::Date) | (Arith::Sub, Ty::Time, Ty::Time) => {
+                    return Some(Ty::Int);
+                }
+                _ => {}
+            }
             if !number(x) || !number(y) {
                 return None;
             }
@@ -929,7 +1096,7 @@ impl Case {
                 // `L + 0.5`, for a real from an int.
                 Expr::Calc(Arith::Add, a, b) => ty == Ty::Real && small(a) && small(b),
                 Expr::Calc(..) => false,
-                e => ty == Ty::Text || small(e),
+                e => !matches!(ty, Ty::Int | Ty::Real) || small(e),
             };
         }
         keys.iter()
@@ -994,6 +1161,10 @@ impl Case {
         };
         !q.body.is_empty()
             && self.body_ok(&q.body, &BTreeSet::new(), at).is_some()
+            && (q.limit.is_none() || !columns(&q.body).is_empty())
+            && q.order.iter().enumerate().all(|(i, o)| {
+                columns(&q.body).contains(&o.0) && q.order[..i].iter().all(|p| p.0 != o.0)
+            })
             && q.as_of
                 .is_none_or(|n| !matches!(n, AsOf::Tx(n) if !(0..=20).contains(&n)))
     }
@@ -1192,8 +1363,22 @@ pub struct Text {
     pub times: Vec<String>,
 }
 
+/// Where a column says which type it is.
+pub fn plain_text(v: &V) -> String {
+    match v {
+        V::Date(n) => format!("\"{}\"", date_text(*n)),
+        V::Time(n) => format!("\"{}\"", time_text(*n, ' ', 3)),
+        V::Uuid(n) => format!("\"{}\"", uuid_text(*n)),
+        v => const_text(v),
+    }
+}
+
 pub fn const_text(v: &V) -> String {
     match v {
+        V::Date(n) => format!("date(\"{}\")", date_text(*n)),
+        V::Time(n) => format!("time(\"{}Z\")", time_text(*n, 'T', 6)),
+        V::Uuid(n) => format!("uuid(\"{}\")", uuid_text(*n)),
+        V::Bytes(b) => format!("bytes(\"{}\")", hex(b)),
         V::Null => "null".into(),
         V::Bool(b) => b.to_string(),
         V::Int(i) => i.to_string(),
@@ -1249,6 +1434,10 @@ impl Case {
                 Ty::Text => "text",
                 Ty::Real => "real",
                 Ty::Bool => "bool",
+                Ty::Date => "date",
+                Ty::Time => "time",
+                Ty::Uuid => "uuid",
+                Ty::Bytes => "bytes",
             };
             let cols: Vec<String> = d
                 .cols
@@ -1284,7 +1473,7 @@ impl Text {
             Term::Any => "_".into(),
             Term::Null => "null".into(),
             Term::Var(v) => VARS[*v].0.into(),
-            Term::Const(v) => const_text(v),
+            Term::Const(v) => plain_text(v),
             Term::Param(v) => self.param(v),
         }
     }
@@ -1298,6 +1487,7 @@ impl Text {
                 let (a, b) = (self.expr(a), self.expr(b));
                 format!("{}({a}, {b})", f.name())
             }
+            Expr::Part(p, a) => format!("{}({})", p.name(), self.expr(a)),
             Expr::Calc(op, a, b) => {
                 let mut part = |e: &Expr| match e {
                     Expr::Calc(..) => format!("({})", self.expr(e)),
@@ -1400,7 +1590,7 @@ impl Text {
     fn change(&mut self, c: &Case, ch: &Change) {
         let (word, head, body) = match ch {
             Change::Fact(r, row) => {
-                let row: Vec<String> = row.iter().map(const_text).collect();
+                let row: Vec<String> = row.iter().map(plain_text).collect();
                 self.src += &format!("{}({}).\n", BASE[*r].name, row.join(", "));
                 return;
             }
@@ -1426,6 +1616,29 @@ impl Text {
     pub fn query(&mut self, c: &Case, q: &Query) {
         let body = self.body(c, &q.body);
         self.src += &format!("?- {body}");
+        let limit = |t: &mut Self| {
+            if let Some(n) = q.limit {
+                let n = match n % 2 {
+                    0 => n.to_string(),
+                    _ => t.param(&V::int(n as i128)),
+                };
+                t.src += &format!(" limit {n}");
+            }
+        };
+        // They may come in any order.
+        if q.order.len() == 1 {
+            limit(self);
+        }
+        if !q.order.is_empty() {
+            let one = |(v, down): &(usize, bool)| {
+                format!("{}{}", VARS[*v].0, if *down { " desc" } else { "" })
+            };
+            let all: Vec<String> = q.order.iter().map(one).collect();
+            self.src += &format!(" order by {}", all.join(", "));
+        }
+        if q.order.len() != 1 {
+            limit(self);
+        }
         if let Some(n) = q.as_of {
             self.src += &format!(" as of {}", n.text(&self.times));
         }

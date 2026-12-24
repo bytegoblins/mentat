@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
 use ephyra::{classify, signature, Source, TestResult};
-use mentat_datalog::{Db, Value};
+use mentat_datalog::{find_words, Db, Value};
 use mentat_turso::TursoConn;
 
 use crate::reference::distance;
@@ -25,7 +25,8 @@ pub enum Step {
     Reopen,
     /// Declare the relation again, without `search` and then with it.
     Again,
-    Ask(Vec<Vec<Word>>),
+    /// Also: how many of the best, and the smallest id to look at for those.
+    Ask(Vec<Vec<Word>>, i64, i64),
 }
 
 /// A word, `*` or the number of mistakes.
@@ -68,7 +69,7 @@ fn ask(g: &mut Source) -> Step {
         }
         groups.push(words);
     }
-    Step::Ask(groups)
+    Step::Ask(groups, g.int(0i64..=5), *g.pick(&[0, 0, 3, 6]))
 }
 
 fn step(g: &mut Source, inside: bool) -> Step {
@@ -254,6 +255,50 @@ fn put(rows: &[(i64, Option<String>)], there: &Rows) -> Vec<(String, Value)> {
     rows.iter().map(one).collect()
 }
 
+/// The `most` best of `all`, with an id from `from`.
+fn best(
+    run: &mut dyn FnMut(&str, &[(&str, Value)]) -> mentat_datalog::Result<Vec<Vec<Value>>>,
+    rows: &Rows,
+    all: &BTreeMap<i64, f64>,
+    words: &str,
+    text: bool,
+    most: i64,
+    from: i64,
+) -> Result<(), String> {
+    let q = "?- note(id: I, body: _b), match(_b, $w, S), I >= $from order by S desc limit $most.";
+    let args = [
+        ("w", words.into()),
+        ("from", key(from, text)),
+        ("most", most.into()),
+    ];
+    let got = run(q, &args).map_err(|e| e.to_string())?;
+    let got: Vec<(i64, f64)> = got
+        .iter()
+        .map(|r| match r[1] {
+            Value::Real(s) => (r[0].to_string().parse().unwrap(), s),
+            _ => panic!("{r:?}"),
+        })
+        .collect();
+    let mut left: BTreeMap<i64, f64> = all.range(from..).map(|(i, s)| (*i, *s)).collect();
+    classify(left.len() > got.len(), "leaves out some");
+    let mut ok = got.len() == left.len().min(most as usize);
+    ok &= got
+        .windows(2)
+        .all(|w| w[0].1 > w[1].1 || w[0].1 == w[1].1 && w[0].0 < w[1].0);
+    for (i, s) in &got {
+        ok &= left.remove(i).is_some_and(|want| (want - s).abs() < 1e-9);
+    }
+    if let Some((_, s)) = got.last() {
+        ok &= left.values().all(|o| o - s < 1e-9);
+    }
+    match ok {
+        true => Ok(()),
+        false => Err(format!(
+            "the {most} best for {words} from {from}: {got:?}, of {all:?}, in {rows:?}"
+        )),
+    }
+}
+
 /// Run one step on both. `run` is the database, or a transaction on it.
 fn change(
     run: &mut dyn FnMut(&str, &[(&str, Value)]) -> mentat_datalog::Result<Vec<Vec<Value>>>,
@@ -313,7 +358,7 @@ fn change(
             run(q, &[("w", word.as_str().into())]).map_err(e)?;
             rows.retain(|_, t| !has(t, word));
         }
-        Step::Ask(groups) => {
+        Step::Ask(groups, most, from) => {
             let words = written(groups);
             let q = "?- note(id: I, body: _b), match(_b, $w, S).";
             let got = run(q, &[("w", words.as_str().into())]).map_err(e)?;
@@ -331,6 +376,24 @@ fn change(
                 got.keys().eq(want.keys()) && got.iter().all(|(i, s)| (s - want[i]).abs() < 1e-9);
             if !same {
                 return Err(format!("{words}: {got:?}, not {want:?}, in {rows:?}"));
+            }
+            // Without the key, equal texts are one.
+            let q = "?- note(id: _, body: B), match(B, $w).";
+            let got = run(q, &[("w", words.as_str().into())]).map_err(e)?;
+            let mut got: Vec<String> = got.iter().map(|r| r[0].to_string()).collect();
+            got.sort();
+            let texts: BTreeSet<&String> = want.keys().filter_map(|i| rows[i].as_ref()).collect();
+            if !got.iter().eq(texts) {
+                return Err(format!("texts with {words}: {got:?}, in {rows:?}"));
+            }
+            best(run, rows, &want, &words, text, *most, *from)?;
+            for (i, t) in rows.iter() {
+                let found = find_words(t.as_deref().unwrap_or(""), &words).map_err(e)?;
+                if want.contains_key(i) && found.is_empty()
+                    || groups.len() == 1 && !want.contains_key(i) && !found.is_empty()
+                {
+                    return Err(format!("{words}: marks {found:?} in {t:?}"));
+                }
             }
             let q = "?- note(id: I, body: _b), not match(_b, $w).";
             let got = run(q, &[("w", words.as_str().into())]).map_err(e)?;
@@ -354,6 +417,8 @@ fn follow((text, limits, steps): &Case) -> Result<(), String> {
         let mut db = Db::open(conn).map_err(e)?;
         if let Some((block, memory, texts)) = limits {
             db.set_search_limits(*block, *memory, *texts);
+            db.set_many_best(*texts);
+            db.set_broad_from(texts % 2 * 1000);
         }
         Ok(db)
     };
@@ -402,7 +467,8 @@ fn follow((text, limits, steps): &Case) -> Result<(), String> {
         }
     }
     // The last word of the queries, at every moment there was.
-    let Some(Step::Ask(groups)) = steps.iter().rev().find(|s| matches!(s, Step::Ask(_))) else {
+    let Some(Step::Ask(groups, ..)) = steps.iter().rev().find(|s| matches!(s, Step::Ask(..)))
+    else {
         return Ok(());
     };
     let words = written(groups);

@@ -17,9 +17,10 @@ use ephyra::Source;
 
 use crate::model::{
     each_var, expr_ty, merged_vars, var_of, Agg, Arith, AsOf, Atom, Case, Change, Decl, Def, End,
-    Expr, Func, Kind, Lit, Op, Query, Rel, Row, Rule, Step, Steps, Term, Ty, When, BASE, EDGE,
-    FIRST, OLD, V, VARS, WIDE,
+    Expr, Func, Kind, Lit, Op, Part, Query, Rel, Row, Rule, Step, Steps, Term, Ty, When, BASE, DAY,
+    EDGE, FIRST, OLD, V, VARS, WIDE,
 };
+use crate::reference::columns;
 
 const TEXTS: [&str; 15] = [
     "a",
@@ -69,6 +70,24 @@ fn value(g: &mut Source, big: bool, ty: Ty) -> V {
             let n = if g.bool_with(0.7) { 3 } else { TEXTS.len() };
             V::Text(TEXTS[g.index(n)].into())
         }
+        // Around the end of a year and of a February, and before 1970.
+        Ty::Date => {
+            let near = [20_818, 20_818, 11_015, -1];
+            V::Date(near[g.index(near.len())] + g.int(0i64..=1))
+        }
+        Ty::Time => {
+            let V::Date(day) = value(g, big, Ty::Date) else {
+                unreachable!()
+            };
+            // With half a second, too.
+            let halves = [0, 0, 1, 2 * 3600 * 18, 2 * 86_400 - 1];
+            V::Time(day * DAY + g.pick(&halves) * 500_000)
+        }
+        Ty::Uuid => V::Uuid(g.pick(&[0, 0, 1, 1, 0x3a, 0xff]).to_owned()),
+        Ty::Bytes => {
+            let all: [&[u8]; 5] = [&[], &[0], &[0, 0xff], &[0x61], b"b"];
+            V::Bytes(all[g.index(all.len())].to_vec())
+        }
     }
 }
 
@@ -91,7 +110,7 @@ fn row(g: &mut Source, big: bool, r: usize) -> Row {
 
 /// Facts are mostly edges.
 fn fact(g: &mut Source, big: bool) -> (usize, Row) {
-    let r = [0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 4][g.index(12)];
+    let r = [0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 4, 5, 5][g.index(14)];
     (r, row(g, big, r))
 }
 
@@ -130,7 +149,7 @@ fn readable(g: &mut Source, c: &Case, group: usize) -> (Rel, Option<(Steps, bool
     let rel = if !defs.is_empty() && g.bool_with(0.6) {
         Rel::Def(defs[g.index(defs.len())])
     } else {
-        Rel::Base([0, 1, 1, 1, 2, 3, 3, 4][g.index(8)])
+        Rel::Base([0, 1, 1, 1, 2, 3, 3, 4, 5, 5][g.index(10)])
     };
     let base = matches!(rel, Rel::Base(_));
     let path = (c.ends(rel).is_some() && g.bool_with(0.25)).then(|| {
@@ -209,6 +228,30 @@ fn expr(g: &mut Source, big: bool, vars: &BTreeSet<usize>, ty: Ty, depth: usize)
         Ty::Int => 0.08,
         _ => 0.0,
     };
+    let moment = [Ty::Date, Ty::Time].map(|t| bound(g, vars, t));
+    if depth > 0 && matches!(ty, Ty::Int | Ty::Date) {
+        // The parts of one, and the time between two.
+        if let Some(v) = moment[g.index(2)].filter(|_| g.bool_with(0.4)) {
+            let own = VARS[v].1;
+            let part = *g.pick(&Part::ALL);
+            let a = Box::new(Expr::Var(v));
+            let e = match ty {
+                Ty::Int if g.bool() => Expr::Calc(Arith::Sub, a, Box::new(leaf(g, own))),
+                _ => Expr::Part(part, a),
+            };
+            if expr_ty(&e) == Some(ty) {
+                return e;
+            }
+        }
+    }
+    if depth > 0 && matches!(ty, Ty::Date | Ty::Time) && !big && g.bool() {
+        let (a, n) = (Box::new(leaf(g, ty)), Box::new(leaf(g, Ty::Int)));
+        return match g.index(3) {
+            0 => Expr::Calc(Arith::Add, n, a),
+            1 => Expr::Calc(Arith::Sub, a, n),
+            _ => Expr::Calc(Arith::Add, a, n),
+        };
+    }
     if depth > 0 && often > 0.0 && g.bool_with(often) {
         return call(g, vars, ty, false);
     }
@@ -235,7 +278,20 @@ fn op(g: &mut Source, ty: Ty) -> Op {
 }
 
 fn any_ty(g: &mut Source) -> Ty {
-    *g.pick(&[Ty::Int, Ty::Int, Ty::Int, Ty::Text, Ty::Real, Ty::Bool])
+    let all = [
+        Ty::Int,
+        Ty::Int,
+        Ty::Int,
+        Ty::Int,
+        Ty::Text,
+        Ty::Real,
+        Ty::Bool,
+        Ty::Date,
+        Ty::Time,
+        Ty::Uuid,
+        Ty::Bytes,
+    ];
+    *g.pick(&all)
 }
 
 /// Conditions to go with a body's atoms.
@@ -568,14 +624,26 @@ fn defs(g: &mut Source, c: &mut Case, n: usize) {
             };
             match kind {
                 Kind::Min | Kind::Max => {
-                    cols.push(*g.pick(&[Ty::Int, Ty::Int, Ty::Real, Ty::Text]));
+                    cols.push(*g.pick(&[
+                        Ty::Int,
+                        Ty::Int,
+                        Ty::Int,
+                        Ty::Real,
+                        Ty::Text,
+                        Ty::Date,
+                        Ty::Time,
+                    ]));
                 }
                 Kind::Agg(a) => {
                     let ty = match a {
                         Agg::Count | Agg::Distinct => Ty::Int,
                         Agg::Sum => *g.pick(&[Ty::Int, Ty::Real]),
-                        _ => *g.pick(&[Ty::Int, Ty::Real, Ty::Text]),
+                        _ => *g.pick(&[Ty::Int, Ty::Real, Ty::Text, Ty::Date, Ty::Time, Ty::Bytes]),
                     };
+                    if g.bool_with(0.5) {
+                        // Of everything.
+                        cols.truncate(1);
+                    }
                     *cols.last_mut().unwrap() = ty;
                 }
                 Kind::Plain => {}
@@ -654,7 +722,20 @@ fn query(g: &mut Source, c: &Case, past: bool) -> Query {
     } else {
         body(g, c, usize::MAX, true)
     };
-    Query { body, as_of }
+    let (mut order, mut limit) = (Vec::new(), None);
+    let mut left = columns(&body);
+    if !left.is_empty() && g.bool_with(0.25) {
+        for _ in 0..g.index(left.len().min(2) + 1) {
+            order.push((left.remove(g.index(left.len())), g.bool()));
+        }
+        limit = g.bool_with(0.7).then(|| g.int(0usize..=5));
+    }
+    Query {
+        body,
+        as_of,
+        order,
+        limit,
+    }
 }
 
 fn ends(c: &Case, (rel, path): (Rel, Option<(Steps, bool)>)) -> Vec<(Ty, bool)> {
@@ -892,16 +973,69 @@ pub fn trace(g: &mut Source) -> Case {
     c
 }
 
-/// A few new facts, sometimes in a transaction that is undone.
-fn additions(g: &mut Source, c: &Case) -> Step {
+/// A change to a row that was there at some time, so it often still is.
+fn change_known(g: &mut Source, c: &Case) -> Change {
+    let mut known: Vec<&(usize, Row)> = c.facts.iter().collect();
+    let later: Vec<(usize, Row)> = c
+        .steps
+        .iter()
+        .flat_map(Step::all)
+        .flat_map(|s| match s {
+            Step::Run { changes, .. } => &changes[..],
+            _ => &[],
+        })
+        .filter_map(|c| match c {
+            Change::Fact(r, row) => Some((*r, row.clone())),
+            _ => None,
+        })
+        .collect();
+    known.extend(&later);
+    if known.is_empty() {
+        return change(g, c);
+    }
+    let (r, row) = known[g.index(known.len())];
+    let term = |v: &V| match v {
+        V::Null => Term::Null,
+        v => Term::Const(v.clone()),
+    };
+    if BASE[*r].key == 0 || g.bool_with(0.4) {
+        let args = row.iter().map(|v| match g.bool_with(0.2) {
+            true => Term::Any,
+            false => term(v),
+        });
+        let atom = Atom {
+            rel: Rel::Base(*r),
+            path: None,
+            args: args.collect(),
+            named: false,
+        };
+        return Change::Delete(atom, Vec::new());
+    }
+    let new = self::row(g, c.big, *r);
+    let set = row.iter().zip(&new).enumerate();
+    let set = set.map(|(i, (old, new))| match i < BASE[*r].key {
+        true => term(old),
+        false if g.bool_with(0.2) => Term::Any,
+        false => term(new),
+    });
+    Change::Update(*r, set.collect(), Vec::new())
+}
+
+/// A few new facts and other changes, sometimes in a transaction that is undone.
+fn changes(g: &mut Source, c: &Case) -> Step {
     let some = |g: &mut Source| {
-        let fact = |g: &mut Source| {
+        let one = |g: &mut Source| {
+            match g.index(10) {
+                0..=3 => return change_known(g, c),
+                4 => return change(g, c),
+                _ => {}
+            }
             let (r, row) = fact(g, c.big);
             Change::Fact(r, row)
         };
         Step::Run {
             decl: None,
-            changes: (0..g.int(1usize..=3)).map(|_| fact(g)).collect(),
+            changes: (0..g.int(1usize..=3)).map(|_| one(g)).collect(),
             queries: (0..g.index(2)).map(|_| query(g, c, true)).collect(),
             fail: g.bool_with(0.1),
         }
@@ -913,7 +1047,7 @@ fn additions(g: &mut Source, c: &Case) -> Step {
     Step::Tx((0..g.int(1usize..=3)).map(|_| some(g)).collect(), end)
 }
 
-/// Stored results, and mostly new facts after that.
+/// Stored results, and mostly changes to the facts after that.
 pub fn stored(g: &mut Source) -> Case {
     let n = g.int(4usize..=20);
     let mut c = start(g, n);
@@ -936,7 +1070,7 @@ pub fn stored(g: &mut Source) -> Case {
         sensible(g, &mut c, one, |c, s| c.steps.push(s));
     }
     for _ in 0..g.int(1usize..=8) {
-        let one = if g.bool_with(0.8) { additions } else { step };
+        let one = if g.bool_with(0.8) { changes } else { step };
         sensible(g, &mut c, one, |c, s| c.steps.push(s));
     }
     c
@@ -950,6 +1084,7 @@ fn expr_size(e: &Expr) -> u64 {
         Expr::Var(v) => 3 + *v as u64,
         Expr::Param(v) => 20 + value_size(v),
         Expr::Calc(_, a, b) | Expr::Call(_, a, b) => 20 + expr_size(a) + expr_size(b),
+        Expr::Part(_, a) => 15 + expr_size(a),
     }
 }
 
@@ -968,6 +1103,10 @@ fn value_size(v: &V) -> u64 {
             "b" => 1,
             s => 5 + s.len() as u64,
         },
+        V::Date(n) => n.unsigned_abs().min(9),
+        V::Time(n) => (n / 500_000).unsigned_abs().min(9),
+        V::Uuid(n) => u64::from(*n),
+        V::Bytes(b) => b.iter().map(|b| 1 + u64::from(*b)).sum(),
     }
 }
 
@@ -1017,7 +1156,12 @@ pub fn size(c: &Case) -> u64 {
         Change::Delete(a, b) => 30 + lits_size(&[Lit::Is(a.clone())]) + lits_size(b),
         Change::Update(_, t, b) => 60 + t.iter().map(term_size).sum::<u64>() + lits_size(b),
     };
-    let query = |q: &Query| 20 + lits_size(&q.body) + q.as_of.map_or(0, as_of_size);
+    let query = |q: &Query| {
+        20 + lits_size(&q.body)
+            + q.as_of.map_or(0, as_of_size)
+            + 5 * q.order.len() as u64
+            + u64::from(q.limit.is_some())
+    };
     let step = |s: &Step| match s {
         Step::Tx(_, end) => 40 + 10 * u64::from(*end != End::Commit),
         Step::Run {
@@ -1083,6 +1227,10 @@ fn less_value(v: &V) -> Vec<V> {
         V::Real(r) if *r != 0.0 => vec![V::Real(0.0), V::Real(1.0)],
         V::Text(s) if s != "a" => vec![V::Text("a".into()), V::Text("b".into())],
         V::Bool(true) => vec![V::Bool(false)],
+        V::Date(n) if *n != 0 => vec![V::Date(0)],
+        V::Time(n) if *n != 0 => vec![V::Time(0)],
+        V::Uuid(n) if *n != 0 => vec![V::Uuid(0)],
+        V::Bytes(b) if !b.is_empty() => vec![V::Bytes(vec![])],
         _ => vec![],
     }
 }
@@ -1105,6 +1253,10 @@ fn less_expr(e: &Expr) -> Vec<Expr> {
                 Ty::Real => V::Real(0.0),
                 Ty::Text => V::Text("a".into()),
                 Ty::Bool => V::Bool(false),
+                Ty::Date => V::Date(0),
+                Ty::Time => V::Time(0),
+                Ty::Uuid => V::Uuid(0),
+                Ty::Bytes => V::Bytes(vec![]),
             };
             vec![Expr::Const(zero)]
         }
@@ -1117,6 +1269,18 @@ fn less_expr(e: &Expr) -> Vec<Expr> {
             })];
             out.extend(less_expr(a).iter().map(|a| call(a, b)));
             out.extend(less_expr(b).iter().map(|b| call(a, b)));
+            out
+        }
+        Expr::Part(p, a) => {
+            let mut out = vec![Expr::Const(match p {
+                Part::Date => V::Date(0),
+                _ => V::Int(0),
+            })];
+            out.extend(
+                less_expr(a)
+                    .into_iter()
+                    .map(|a| Expr::Part(*p, Box::new(a))),
+            );
             out
         }
         Expr::Calc(op, a, b) => {
@@ -1222,10 +1386,16 @@ fn less_query(q: &Query) -> Vec<Query> {
             out.push(Query { as_of, ..q.clone() });
         }
     }
-    let with = |body| Query {
-        body,
-        as_of: q.as_of,
-    };
+    if q.limit.is_some() {
+        out.push(Query {
+            limit: None,
+            ..q.clone()
+        });
+    }
+    for order in without(&q.order) {
+        out.push(Query { order, ..q.clone() });
+    }
+    let with = |body| Query { body, ..q.clone() };
     out.extend(less_lits(&q.body).into_iter().map(with));
     out
 }
@@ -1467,6 +1637,24 @@ pub fn calls(b: &[Lit]) -> bool {
     b.iter().any(|l| match l {
         Lit::Let(_, e) => call(e),
         Lit::Cmp(_, a, b) => call(a) || call(b),
+        _ => false,
+    })
+}
+
+/// Whether it calculates with dates or times, for the labels.
+pub fn moments(b: &[Lit]) -> bool {
+    let one = |e: &Expr| {
+        let mut found = matches!(e, Expr::Part(..));
+        if matches!(e, Expr::Calc(..)) {
+            each_var(e, &mut |v| {
+                found |= matches!(VARS[v].1, Ty::Date | Ty::Time);
+            });
+        }
+        found
+    };
+    b.iter().any(|l| match l {
+        Lit::Let(_, e) => one(e),
+        Lit::Cmp(_, a, b) => one(a) || one(b),
         _ => false,
     })
 }

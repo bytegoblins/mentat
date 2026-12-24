@@ -17,6 +17,7 @@ use sql_traits::conn::{SqlConn, SqlValue};
 use crate::check::{Base, Rel, RESERVED};
 use crate::compile::quote;
 use crate::error::{Error, Result};
+use crate::types::{self, Form};
 
 struct TableCol {
     name: String,
@@ -152,12 +153,25 @@ pub(crate) fn describe<C: SqlConn>(conn: &C, rel: &mut Rel) -> Result<()> {
     }
     let mut keyed = rel.key.is_empty();
     for ix in indexes(conn, &rel.table, &cols)? {
-        let own: Vec<usize> = ix.cols.iter().map_while(|c| declared[*c]).collect();
+        let mut own: Vec<usize> = ix.cols.iter().map_while(|c| declared[*c]).collect();
         let all = ix.whole && own.len() == ix.cols.len();
         let same = own.len() == rel.key.len() && own.iter().all(|c| rel.key.contains(c));
         keyed |= ix.unique && all && same;
+        // It has the values as the table writes them, which isn't what we look for.
+        let ours = own.iter().take_while(|c| rel.cols[**c].form == Form::Own);
+        own.truncate(ours.count());
         if !own.is_empty() {
             rel.indexes.push(own);
+        }
+    }
+    // So `Db::create` makes these.
+    let other = |c: &usize| rel.cols[*c].form != Form::Own;
+    if rel.key.iter().any(other) {
+        rel.indexes.push(rel.key.clone());
+    }
+    for c in (0..rel.cols.len()).filter(other) {
+        if rel.cols[c].is_ref && rel.key.first() != Some(&c) {
+            rel.indexes.push(vec![c]);
         }
     }
     if !keyed {
@@ -187,17 +201,14 @@ pub(crate) fn verify<C: SqlConn>(conn: &C, rel: &Rel) -> Result<()> {
     let mut bad = Vec::new();
     for c in &rel.cols {
         let col = quote(&c.sql);
-        let mut test = match c.ty.base {
-            Base::Int => format!("typeof({col}) <> 'integer'"),
-            Base::Real => format!("typeof({col}) NOT IN ('integer', 'real')"),
-            Base::Text => format!("typeof({col}) <> 'text'"),
-            Base::Bool => format!("(typeof({col}) <> 'integer' OR {col} NOT IN (0, 1))"),
-        };
+        let mut test = unfit(&col, c.ty.base, c.form);
         if c.nullable {
             test = format!("({col} IS NOT NULL AND {test})");
         }
         let decl = decls.iter().find(|d| d.name == c.sql);
-        if c.ty.base != Base::Text && decl.is_some_and(|d| affinity(&d.decl) == Affinity::Text) {
+        if c.form.kind(c.ty.base) != "text"
+            && decl.is_some_and(|d| affinity(&d.decl) == Affinity::Text)
+        {
             return Err(Error::new(format!(
                 "{}.{} can't be {}: its table stores everything in that column as text",
                 rel.name,
@@ -234,15 +245,97 @@ pub(crate) fn verify<C: SqlConn>(conn: &C, rel: &Rel) -> Result<()> {
                 Some(SqlValue::Text(s)) => (format!("\"{s}\""), ""),
                 Some(SqlValue::Blob(_)) => ("binary data".into(), ""),
             };
-            return Err(Error::new(format!(
+            let mut m = format!(
                 "{}.{} is declared {}, but its table has a row with {value}{hint}",
                 rel.name,
                 c.name,
                 c.ty.base.name()
-            )));
+            );
+            if hint.is_empty() && !Form::all(c.ty.base).is_empty() {
+                let col = quote(&c.sql);
+                m += &match form(conn, &rel.table, &col, c.ty.base)? {
+                    Some(f) => format!("; write `as {}` after its type", written(f)),
+                    None => format!(", which isn't of the form {}", c.form.name()),
+                };
+            }
+            return Err(Error::new(m));
         }
     }
     Ok(())
+}
+
+/// A condition on `col` for values that aren't of this type and form, or null.
+fn unfit(col: &str, base: Base, form: Form) -> String {
+    let kind = form.kind(base);
+    match base {
+        Base::Real => return format!("typeof({col}) NOT IN ('integer', 'real')"),
+        Base::Bool => return format!("(typeof({col}) <> 'integer' OR {col} NOT IN (0, 1))"),
+        Base::Uuid if form == Form::Own => {
+            return format!("(typeof({col}) <> 'blob' OR length({col}) <> 16)");
+        }
+        _ => {}
+    }
+    let mut test = format!("typeof({col}) <> '{kind}'");
+    let v = form.read(col);
+    if let Some((from, to)) = types::range(base) {
+        test += &format!(" OR {v} IS NULL OR {v} NOT BETWEEN {from} AND {to}");
+    }
+    if form != Form::Own {
+        // This also finds February 30, and other ways to write the same.
+        test += &format!(" OR {} IS NOT {col}", form.write(&v));
+    }
+    format!("({test})")
+}
+
+/// The form in which all values of a column are of this type, if it has any.
+fn form<C: SqlConn>(conn: &C, table: &str, col: &str, base: Base) -> Result<Option<Form>> {
+    let table = quote(table);
+    let sql = format!("SELECT {col} FROM {table} WHERE {col} IS NOT NULL LIMIT 1");
+    let Some(SqlValue::Text(_)) = rows(conn, &sql)?.pop().and_then(|mut r| r.pop()) else {
+        return Ok(None);
+    };
+    for f in Form::all(base) {
+        if f.kind(base) != "text" {
+            continue;
+        }
+        // Most forms are ruled out by the first row.
+        let test = unfit(col, base, f);
+        let sql = format!("SELECT 1 FROM {table} WHERE {col} IS NOT NULL AND {test} LIMIT 1");
+        if rows(conn, &sql)?.is_empty() {
+            return Ok(Some(f));
+        }
+    }
+    Ok(None)
+}
+
+/// A form as in a program.
+fn written(f: Form) -> String {
+    let name = f.name();
+    let word = name.bytes().all(|c| c.is_ascii_lowercase() || c == b'_');
+    if word {
+        name
+    } else {
+        string(&name)
+    }
+}
+
+/// How ints in a column whose type speaks of time count it, going by their size:
+/// seconds up to the year 5138, and then smaller units.
+fn unit<C: SqlConn>(conn: &C, table: &str, col: &str) -> Result<Option<Form>> {
+    let sql = format!("SELECT max({col}), min({col}) FROM {}", quote(table));
+    let row = rows(conn, &sql)?.pop().unwrap_or_default();
+    let far = row.iter().map(|v| int(v).unsigned_abs()).max().unwrap_or(0);
+    let form = match far {
+        0..100_000_000_000 => Form::Seconds,
+        100_000_000_000..100_000_000_000_000 => Form::Millis,
+        _ => Form::Own,
+    };
+    let sql = format!(
+        "SELECT 1 FROM {} WHERE {col} IS NOT NULL AND {} LIMIT 1",
+        quote(table),
+        unfit(col, Base::Time, form)
+    );
+    Ok(rows(conn, &sql)?.is_empty().then_some(form))
 }
 
 #[derive(PartialEq)]
@@ -272,7 +365,7 @@ fn affinity(decl: &str) -> Affinity {
 }
 
 /// `ArtistId` and `Order Details` to `artist_id` and `order_details`.
-fn snake(name: &str, taken: &mut BTreeSet<String>) -> String {
+fn snake(name: &str, relation: bool, taken: &mut BTreeSet<String>) -> String {
     let mut out = String::new();
     let mut lower = false;
     for c in name.chars() {
@@ -287,8 +380,9 @@ fn snake(name: &str, taken: &mut BTreeSet<String>) -> String {
         lower = c.is_ascii_lowercase() || c.is_ascii_digit();
     }
     let mut out = out.trim_matches('_').to_string();
-    let reserved =
-        |name: &str| RESERVED.contains(&name) || ["true", "false", "null"].contains(&name);
+    let reserved = |name: &str| {
+        relation && RESERVED.contains(&name) || ["true", "false", "null"].contains(&name)
+    };
     if !out.starts_with(|c: char| c.is_ascii_lowercase()) || out.starts_with("sqlite_") {
         out.insert_str(0, "t_");
     } else if reserved(&out) {
@@ -303,11 +397,19 @@ fn snake(name: &str, taken: &mut BTreeSet<String>) -> String {
     out
 }
 
+struct NewCol {
+    name: String,
+    /// Its name in the table.
+    sql: String,
+    base: Base,
+    form: Form,
+    optional: bool,
+}
+
 struct Proposal {
     table: String,
     name: String,
-    /// Name, table's name, type and whether it is optional.
-    cols: Vec<(String, String, Base, bool)>,
+    cols: Vec<NewCol>,
     key: Vec<String>,
     skipped: Vec<String>,
 }
@@ -338,14 +440,21 @@ pub(crate) fn propose<C: SqlConn>(conn: &C, used: &[&str]) -> Result<String> {
             .cols
             .iter()
             .zip(refs)
-            .map(|((name, sql, base, optional), of)| {
-                let alias = if name == sql {
+            .map(|(c, of)| {
+                let alias = if c.name == c.sql {
                     String::new()
                 } else {
-                    format!(" {}", string(sql))
+                    format!(" {}", string(&c.sql))
                 };
-                let ty = of.unwrap_or_else(|| base.name().to_string());
-                format!("{name}{alias}: {ty}{}", if *optional { "?" } else { "" })
+                let ty = of.unwrap_or_else(|| c.base.name().to_string());
+                let mut s = format!("{}{alias}: {ty}", c.name);
+                if c.optional {
+                    s.push('?');
+                }
+                if c.form != Form::Own || c.base == Base::Time {
+                    s += &format!(" as {}", written(c.form));
+                }
+                s
             })
             .collect();
         let mut end = String::new();
@@ -375,7 +484,7 @@ fn propose_table<C: SqlConn>(
 ) -> Result<Proposal> {
     let cols = columns(conn, &table)?;
     let mut p = Proposal {
-        name: snake(&table, taken),
+        name: snake(&table, true, taken),
         cols: Vec::new(),
         key: Vec::new(),
         skipped: Vec::new(),
@@ -409,6 +518,34 @@ fn propose_table<C: SqlConn>(
             ([], Affinity::Bool) => Some(Base::Bool),
             _ => None,
         };
+        let col = quote(&c.name);
+        let dated = ["DATE", "TIME"].iter().any(|w| c.decl.contains(w));
+        let (mut base, mut own) = (base, Form::Own);
+        match kinds.as_slice() {
+            ["text"] => {
+                for b in [Base::Date, Base::Time, Base::Uuid] {
+                    if let Some(f) = form(conn, &p.table, &col, b)? {
+                        (base, own) = (Some(b), f);
+                        break;
+                    }
+                }
+            }
+            ["integer"] if dated => {
+                if let Some(f) = unit(conn, &p.table, &col)? {
+                    (base, own) = (Some(Base::Time), f);
+                }
+            }
+            ["blob"] => {
+                let id = ["UUID", "GUID"].iter().any(|w| c.decl.contains(w));
+                let sql = format!(
+                    "SELECT 1 FROM {} WHERE {col} IS NOT NULL AND length({col}) <> 16 LIMIT 1",
+                    quote(&p.table)
+                );
+                let id = id && rows(conn, &sql)?.is_empty();
+                base = Some(if id { Base::Uuid } else { Base::Bytes });
+            }
+            _ => {}
+        }
         let Some(base) = base else {
             let kinds = if kinds.is_empty() {
                 "nothing in it, and has no type".to_string()
@@ -421,14 +558,19 @@ fn propose_table<C: SqlConn>(
         };
         place.push(Some(p.cols.len()));
         let optional = nulls || (empty && !c.not_null && c.pk == 0);
-        p.cols
-            .push((snake(&c.name, &mut names), c.name.clone(), base, optional));
+        p.cols.push(NewCol {
+            name: snake(&c.name, false, &mut names),
+            sql: c.name.clone(),
+            base,
+            form: own,
+            optional,
+        });
     }
     for ix in indexes(conn, &p.table, &cols)? {
         let key: Option<Vec<usize>> = ix.cols.iter().map(|c| place[*c]).collect();
         let Some(key) = key else { continue };
-        if ix.unique && ix.whole && !key.is_empty() && !key.iter().any(|k| p.cols[*k].3) {
-            p.key = key.iter().map(|k| p.cols[*k].0.clone()).collect();
+        if ix.unique && ix.whole && !key.is_empty() && !key.iter().any(|k| p.cols[*k].optional) {
+            p.key = key.iter().map(|k| p.cols[*k].name.clone()).collect();
             break;
         }
     }
@@ -444,16 +586,22 @@ fn references<C: SqlConn>(conn: &C, p: &Proposal, all: &[Proposal]) -> Result<Ve
             continue;
         }
         let (table, from, to) = (text(k[2].clone()), text(k[3].clone()), text(k[4].clone()));
-        let from = p.cols.iter().position(|c| c.1.eq_ignore_ascii_case(&from));
+        let from = p
+            .cols
+            .iter()
+            .position(|c| c.sql.eq_ignore_ascii_case(&from));
         let target = all.iter().find(|t| t.table.eq_ignore_ascii_case(&table));
         let (Some(from), Some(t)) = (from, target) else {
             continue;
         };
         let [key] = t.key.as_slice() else { continue };
-        let Some(col) = t.cols.iter().find(|c| c.0 == *key) else {
+        let Some(col) = t.cols.iter().find(|c| c.name == *key) else {
             continue;
         };
-        if (to.is_empty() || to.eq_ignore_ascii_case(&col.1)) && col.2 == p.cols[from].2 {
+        let own = &p.cols[from];
+        // There is no way to write that a reference has our own form.
+        let fits = col.base == own.base && (own.form == col.form || own.form != Form::Own);
+        if fits && (to.is_empty() || to.eq_ignore_ascii_case(&col.sql)) {
             out[from] = Some(t.name.clone());
         }
     }

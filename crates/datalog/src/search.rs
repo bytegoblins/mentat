@@ -10,17 +10,20 @@
 
 //! `match`: finding texts by their words.
 //!
-//! A column marked `search` gets three tables, filled when a query first needs
+//! A column marked `search` gets four tables, filled when a query first needs
 //! them and kept up to date from then on:
 //!
 //! - `_dl_words_…`: a number for each word, in sorted blocks of about 1 KB. Each
 //!   word leaves out what it has in common with the one before;
-//! - `_dl_docs_…`: a number for each row, and how many words its text has. A row
-//!   gets a new, higher number each time its text changes;
+//! - `_dl_docs_…`: a number for each row. A row gets a new, higher number each time its
+//!   text changes. Where rowids and numbers both go up by one, a single entry has the
+//!   first ones and how many there are (see [`Runs`]). Only a text that changes or goes
+//!   is looked up here;
 //! - `_dl_hits_…`: blocks of up to about 1 KB. Each is for one word and lists
 //!   the texts that have it, with where it stands there. The key is the word's
 //!   number and then the first text's, so the blocks of a word are next to each
-//!   other. See [`Pack`] for what is in them.
+//!   other. See [`Pack`] for what is in them;
+//! - `_dl_sums_…`: the last numbers in use, and totals for the scores.
 //!
 //! A query looks its words up there, works out the scores here, and leaves rowids
 //! and scores in a temporary table, which the rest of the query joins. For
@@ -31,8 +34,9 @@
 use std::collections::hash_map::Entry as Place;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 
-use sql_traits::conn::{SqlConn, SqlValue};
+use sql_traits::conn::{SqlConn, SqlError, SqlRow, SqlValue};
 
 use crate::ast::Value;
 use crate::check::{Rel, T};
@@ -43,7 +47,7 @@ use crate::error::{Error, Result};
 /// Change this when texts are split differently, or the tables hold something
 /// else. Indexes of another version are made again. If other rows would match,
 /// change `store::VERSION` too.
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 /// `data`: a hash of an existing table's texts, which others may have changed.
 pub(crate) const CATALOG: &str = "CREATE TABLE IF NOT EXISTS _dl_search (
@@ -73,14 +77,42 @@ pub(crate) const LIMITS: Limits = Limits {
 /// What a word takes in memory, besides its blocks.
 const WORD: usize = 200;
 
-/// Three rows of `_dl_docs_…` hold totals: the last number of a word, the number
-/// of texts that have one, and the number of words in all of them.
-const LAST: i64 = -2;
-const TEXTS: i64 = -1;
-const WORDS: i64 = 0;
+/// The rows of `_dl_sums_…`: the last number of a word and of a text, the number of
+/// texts that have a word, and the number of words in all of them.
+const LAST: i64 = 1;
+const LAST_DOC: i64 = 2;
+const TEXTS: i64 = 3;
+const WORDS: i64 = 4;
 
 /// How the atom that stands for a `match` is called.
 const ATOM: &str = "match#";
+
+/// What a search found: rowids and scores, and how many texts there are.
+#[derive(Default)]
+pub(crate) struct Hits {
+    pub rows: Vec<(i64, f64)>,
+    pub texts: f64,
+}
+
+/// A row that begins with the rowid, as one without it but with the score.
+pub(crate) struct Scored<'a> {
+    pub row: &'a dyn SqlRow,
+    pub scores: &'a [bool],
+    pub score: f64,
+}
+
+impl SqlRow for Scored<'_> {
+    fn get_value(&self, i: usize) -> std::result::Result<SqlValue, SqlError> {
+        match self.scores.get(i) {
+            Some(true) => Ok(SqlValue::Real(self.score)),
+            _ => self.row.get_value(i + 1),
+        }
+    }
+
+    fn column_count(&self) -> usize {
+        self.scores.len()
+    }
+}
 
 /// Which column to search, and for what.
 #[derive(Clone, Debug, PartialEq)]
@@ -216,6 +248,54 @@ fn phrase(s: &str) -> Result<Vec<Pattern>> {
             }
             _ => Pattern::Exact(w),
         });
+    }
+    Ok(out)
+}
+
+/// Where a `match` for `words` finds something in `text`, to mark it: ranges of
+/// bytes, from first to last. Phrases are one range each. Ranges that overlap are
+/// joined.
+///
+/// ```
+/// let text = "Fire below, and a purple volcano.";
+/// let mut out = String::new();
+/// let mut last = 0;
+/// for at in mentat_datalog::find_words(text, "fire volc*")? {
+///     out += &format!("{}[{}]", &text[last..at.start], &text[at.clone()]);
+///     last = at.end;
+/// }
+/// out += &text[last..];
+/// assert_eq!(out, "[Fire] below, and a purple [volcano].");
+/// # Ok::<(), mentat_datalog::Error>(())
+/// ```
+///
+/// Use it on the texts that you show. It doesn't ask whether the text has all of
+/// the words, as `match` does.
+pub fn find_words(text: &str, words: &str) -> Result<Vec<Range<usize>>> {
+    let wanted = patterns(words)?;
+    let (mut found, mut near) = (Vec::new(), Near::default());
+    let mut all: Vec<(String, Range<usize>)> = Vec::new();
+    let (mut split, mut word, mut from) = (splitter(text), String::new(), 0);
+    while split.next_into(&mut word) {
+        let start = text[from..].find(|c| in_word(c) && c != SOFT_HYPHEN);
+        all.push((word.clone(), from + start.unwrap_or(0)..split.at));
+        from = split.at;
+    }
+    for phrase in &wanted {
+        for some in all.windows(phrase.len()) {
+            let mut pairs = phrase.iter().zip(some);
+            if pairs.all(|(p, (w, _))| p.typos(w, &mut near).is_some()) {
+                found.push(some[0].1.start..some[some.len() - 1].1.end);
+            }
+        }
+    }
+    found.sort_unstable_by_key(|r| (r.start, r.end));
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for r in found {
+        match out.last_mut() {
+            Some(last) if r.start < last.end => last.end = last.end.max(r.end),
+            _ => out.push(r),
+        }
     }
     Ok(out)
 }
@@ -426,6 +506,63 @@ impl Pack {
             .iter()
             .zip(ends)
             .map(|((k, from), to)| (*k, &self.bytes[*from..to]))
+    }
+}
+
+/// Rowids and numbers of texts: from where to where both go up by one.
+#[derive(Default)]
+struct Runs(Vec<Run>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Run {
+    row: i64,
+    doc: i64,
+    /// How many texts it has.
+    n: i64,
+}
+
+impl Run {
+    /// How far into the run `row` is.
+    fn at(&self, row: i64) -> Option<i64> {
+        let at = row.checked_sub(self.row)?;
+        (0..self.n).contains(&at).then_some(at)
+    }
+
+    /// Whether `row` with `doc` would be the next one.
+    fn ends_at(&self, row: i64, doc: i64) -> bool {
+        self.row.checked_add(self.n) == Some(row) && self.doc + self.n == doc
+    }
+
+    /// Without the texts at `gone`, which are in order.
+    fn without(&self, gone: &[i64]) -> Runs {
+        let mut out = Vec::new();
+        let mut from = 0;
+        for to in gone.iter().copied().chain([self.n]) {
+            if to > from {
+                out.push(Run {
+                    row: self.row + from,
+                    doc: self.doc + from,
+                    n: to - from,
+                });
+            }
+            from = to + 1;
+        }
+        Runs(out)
+    }
+}
+
+impl Runs {
+    fn push(&mut self, row: i64, doc: i64) {
+        match self.0.last_mut() {
+            Some(r) if r.ends_at(row, doc) => r.n += 1,
+            _ => self.0.push(Run { row, doc, n: 1 }),
+        }
+    }
+
+    fn values(&self) -> Vec<SqlValue> {
+        let all = self.0.iter();
+        all.flat_map(|r| [r.row.into(), r.doc.into(), r.n.into()])
+            .collect()
     }
 }
 
@@ -720,6 +857,7 @@ struct Tables {
     words: String,
     docs: String,
     hits: String,
+    sums: String,
 }
 
 fn tables(rel: &str, col: &str) -> Tables {
@@ -729,6 +867,7 @@ fn tables(rel: &str, col: &str) -> Tables {
         words: table("words"),
         docs: table("docs"),
         hits: table("hits"),
+        sums: table("sums"),
         name,
     }
 }
@@ -789,7 +928,12 @@ impl<C: SqlConn> Db<C> {
             let Some((version, data)) = made else {
                 return Ok(false);
             };
-            if version != VERSION || data != self.search_data(rel, col)? {
+            let right = self.is_sealed(rel)? || {
+                // Of our own tables we don't keep a hash of the texts.
+                self.tx.scanned.borrow_mut().insert(t.name.clone());
+                rel.adopted && data == self.search_data(rel, col)?
+            };
+            if version != VERSION || !right {
                 self.drop_search(&t.name)?;
                 return Ok(false);
             }
@@ -799,14 +943,14 @@ impl<C: SqlConn> Db<C> {
         // still the same, all are.
         let last = |of: &str, from: &str| -> Result<Option<i64>> {
             let mut last = None;
-            let sql = format!("SELECT {of} FROM {from} ORDER BY {of} DESC LIMIT 1");
+            let sql = format!("SELECT {of} FROM {from} ORDER BY rowid DESC LIMIT 1");
             self.conn.query_cached(&sql, &[], &mut |r| {
                 last = r.get_opt_i64(0)?;
                 Ok(())
             })?;
             Ok(last)
         };
-        if last("rowid", &quote(&rel.table))? != last("row", &t.docs)? {
+        if last("rowid", &quote(&rel.table))? != last("row + (n - 1)", &t.docs)? {
             self.drop_search(&t.name)?;
             return Ok(false);
         }
@@ -838,11 +982,12 @@ impl<C: SqlConn> Db<C> {
 
     pub(crate) fn drop_search(&self, name: &str) -> Result<()> {
         self.known.fresh.borrow_mut().remove(name);
-        for what in ["words", "docs", "hits"] {
+        for what in ["words", "docs", "hits", "sums"] {
             let table = quote(&format!("_dl_{what}_{name}"));
             self.conn
                 .execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
         }
+        self.wrote();
         let sql = "DELETE FROM _dl_search WHERE name = ?";
         self.conn.execute(sql, &[name.into()])?;
         Ok(())
@@ -855,19 +1000,21 @@ impl<C: SqlConn> Db<C> {
         self.conn.execute_batch(&format!(
             "CREATE TABLE {words} (id INTEGER PRIMARY KEY, first TEXT NOT NULL UNIQUE,
                  words BLOB NOT NULL);
-             CREATE TABLE {docs} (doc INTEGER PRIMARY KEY, row INTEGER UNIQUE, len INTEGER NOT NULL);
+             CREATE TABLE {} (row INTEGER PRIMARY KEY, doc INTEGER NOT NULL, n INTEGER NOT NULL);
              CREATE TABLE {} (id INTEGER PRIMARY KEY, at BLOB NOT NULL);
-             INSERT INTO {docs} VALUES ({LAST}, NULL, 0), ({TEXTS}, NULL, 0), ({WORDS}, NULL, 0);
+             CREATE TABLE {sums} (id INTEGER PRIMARY KEY, n INTEGER NOT NULL);
+             INSERT INTO {sums} VALUES ({LAST}, 0), ({LAST_DOC}, 0), ({TEXTS}, 0), ({WORDS}, 0);
              INSERT INTO {words} VALUES (1, '', x'')",
+            t.docs,
             t.hits,
             words = t.words,
-            docs = t.docs
+            sums = t.sums
         ))?;
         let (mut words, mut packs) = (Words::default(), Vec::<Pack>::new());
         // The numbers of the words that are written, by their order in `words`.
         let mut ids: Vec<i64> = Vec::new();
         let (mut doc, mut size, mut texts, mut total) = (0, 0, 0, 0);
-        let mut docs: Vec<SqlValue> = Vec::new();
+        let mut runs = Runs::default();
         let mut last = None;
         while self.next_texts(rel, col, &mut last, &mut |row, text| {
             doc += 1;
@@ -875,7 +1022,7 @@ impl<C: SqlConn> Db<C> {
             let len = words.split(text);
             texts += i64::from(len > 0);
             total += i64::from(len);
-            docs.extend([doc.into(), row.into(), i64::from(len).into()]);
+            runs.push(row, doc);
             packs.resize_with(words.index.len(), Pack::default);
             words.hits(0, words.tokens.len(), |w, times, at| {
                 let p = &mut packs[w as usize];
@@ -892,25 +1039,31 @@ impl<C: SqlConn> Db<C> {
                 size += p.bytes.len() - before;
             });
         })? {
-            self.insert_rows(&t.docs, 3, &docs)?;
-            docs.clear();
+            // The last one may get longer.
+            if let Some(open) = runs.0.pop() {
+                self.insert_rows(&t.docs, 3, &runs.values())?;
+                runs = Runs(vec![open]);
+            }
             if size > self.limits.memory {
                 self.write_words(&t, &words.index, &mut ids)?;
                 self.write_blocks(&t, &mut packs, &ids)?;
                 size = 0;
             }
         }
+        self.insert_rows(&t.docs, 3, &runs.values())?;
         self.write_words(&t, &words.index, &mut ids)?;
         self.write_blocks(&t, &mut packs, &ids)?;
         if doc > DOCS {
             return Err(too_many(&t));
         }
-        self.count(&t, texts, total)?;
+        self.add_sums(&t, &[(LAST_DOC, doc), (TEXTS, texts), (WORDS, total)])?;
         let data = self.search_data(rel, col)?;
+        self.wrote();
         let sql = "INSERT INTO _dl_search VALUES (?, ?, ?)";
         let data = data.map_or(SqlValue::Null, SqlValue::Integer);
         self.conn
             .execute(sql, &[t.name.as_str().into(), VERSION.into(), data])?;
+        self.tx.scanned.borrow_mut().insert(t.name.clone());
         self.known.fresh.borrow_mut().insert(t.name);
         Ok(())
     }
@@ -974,8 +1127,7 @@ impl<C: SqlConn> Db<C> {
     /// The numbers of words, which have to be in order. Those that have none
     /// get one with `add`, and are 0 without.
     fn numbers(&self, t: &Tables, words: &[&str], add: bool) -> Result<Vec<i64>> {
-        let total = format!("SELECT len FROM {} WHERE doc = {LAST}", t.docs);
-        let before = self.number(&total, &[])?.unwrap_or(0);
+        let before = self.sum(t, LAST)?;
         let mut last = before;
         let mut out: Vec<i64> = Vec::with_capacity(words.len());
         while let Some(word) = words.get(out.len()) {
@@ -1037,8 +1189,7 @@ impl<C: SqlConn> Db<C> {
             self.insert_rows(&t.words, 3, &new)?;
         }
         if last > before {
-            let sql = format!("UPDATE {} SET len = ? WHERE doc = {LAST}", t.docs);
-            self.conn.execute_cached(&sql, &[last.into()])?;
+            self.add_sums(t, &[(LAST, last - before)])?;
         }
         Ok(out)
     }
@@ -1100,26 +1251,42 @@ impl<C: SqlConn> Db<C> {
         if rows.is_empty() {
             return Ok(());
         }
-        let sql = format!("SELECT doc FROM {} ORDER BY doc DESC LIMIT 1", t.docs);
-        let first = self.number(&sql, &[])?.unwrap_or(0) + 1;
+        let first = self.sum(t, LAST_DOC)? + 1;
         if first + rows.len() as i64 > DOCS {
             return Err(too_many(t));
         }
         // Words with higher numbers have no blocks yet.
-        let sql = format!("SELECT len FROM {} WHERE doc = {LAST}", t.docs);
-        let known = self.number(&sql, &[])?.unwrap_or(0);
+        let known = self.sum(t, LAST)?;
         let mut words = Words::default();
-        let mut docs: Vec<SqlValue> = Vec::with_capacity(rows.len() * 3);
+        let mut runs = Runs::default();
         // The number of words, and where the tokens end.
         let mut ends: Vec<(u32, usize)> = Vec::with_capacity(rows.len());
         for (doc, (row, vals)) in (first..).zip(rows) {
             let len = words.split(text(&vals[col]));
             ends.push((len, words.tokens.len()));
-            docs.extend([doc.into(), (*row).into(), i64::from(len).into()]);
+            runs.push(*row, doc);
         }
-        self.insert_rows(&t.docs, 3, &docs)?;
+        // The first may go on where the ones before it end.
+        if let Some(r) = runs.0.first().copied() {
+            if let Some(b) = self
+                .run_before(t, r.row)?
+                .filter(|b| b.ends_at(r.row, r.doc))
+            {
+                let sql = format!("UPDATE {} SET n = ? WHERE row = ?", t.docs);
+                self.conn
+                    .execute_cached(&sql, &[(b.n + r.n).into(), b.row.into()])?;
+                runs.0.remove(0);
+            }
+        }
+        self.insert_rows(&t.docs, 3, &runs.values())?;
         let texts = ends.iter().filter(|e| e.0 > 0).count() as i64;
-        self.count(t, texts, words.tokens.len() as i64)?;
+        let total = words.tokens.len() as i64;
+        let sums = [
+            (LAST_DOC, rows.len() as i64),
+            (TEXTS, texts),
+            (WORDS, total),
+        ];
+        self.add_sums(t, &sums)?;
 
         let mut ids = Vec::new();
         self.write_words(t, &words.index, &mut ids)?;
@@ -1183,13 +1350,36 @@ impl<C: SqlConn> Db<C> {
         Ok(())
     }
 
-    /// Add to the totals.
-    fn count(&self, t: &Tables, texts: i64, words: i64) -> Result<()> {
-        for (doc, n) in [(TEXTS, texts), (WORDS, words)] {
-            let sql = format!("UPDATE {} SET len = len + ? WHERE doc = ?", t.docs);
-            self.conn.execute_cached(&sql, &[n.into(), doc.into()])?;
+    fn sum(&self, t: &Tables, which: i64) -> Result<i64> {
+        let sql = format!("SELECT n FROM {} WHERE id = ?", t.sums);
+        Ok(self.number(&sql, &[which.into()])?.unwrap_or(0))
+    }
+
+    fn add_sums(&self, t: &Tables, sums: &[(i64, i64)]) -> Result<()> {
+        let sql = format!("UPDATE {} SET n = n + ? WHERE id = ?", t.sums);
+        for (which, n) in sums {
+            self.conn
+                .execute_cached(&sql, &[(*n).into(), (*which).into()])?;
         }
         Ok(())
+    }
+
+    /// The last run that starts at `row` or before it.
+    fn run_before(&self, t: &Tables, row: i64) -> Result<Option<Run>> {
+        let sql = format!(
+            "SELECT row, doc, n FROM {} WHERE row <= ? ORDER BY row DESC LIMIT 1",
+            t.docs
+        );
+        let mut out = None;
+        self.conn.query_cached(&sql, &[row.into()], &mut |r| {
+            out = Some(Run {
+                row: r.get_i64(0)?,
+                doc: r.get_i64(1)?,
+                n: r.get_i64(2)?,
+            });
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// Take rows out of the indexes of `cols`, given as they were.
@@ -1204,18 +1394,24 @@ impl<C: SqlConn> Db<C> {
     }
 
     fn remove_texts(&self, t: &Tables, col: usize, rows: &[Row]) -> Result<()> {
+        let mut ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
         let mut docs: HashMap<i64, i64> = HashMap::new();
-        let args: Vec<SqlValue> = rows.iter().map(|r| r.0.into()).collect();
-        for part in lists(&args) {
-            let sql = format!(
-                "SELECT row, doc FROM {} WHERE row IN ({})",
-                t.docs,
-                marks("?", part.len())
-            );
-            self.conn.query_cached(&sql, &part, &mut |r| {
-                docs.insert(r.get_i64(0)?, r.get_i64(1)?);
-                Ok(())
-            })?;
+        let mut rest = &ids[..];
+        while let Some(row) = rest.first() {
+            let run = self.run_before(t, *row)?;
+            let Some(run) = run.filter(|r| r.at(*row).is_some()) else {
+                rest = &rest[1..];
+                continue;
+            };
+            // All that are in this run, which then falls into parts.
+            let gone: Vec<i64> = rest.iter().map_while(|r| run.at(*r)).collect();
+            docs.extend(gone.iter().map(|at| (run.row + at, run.doc + at)));
+            rest = &rest[gone.len()..];
+            let sql = format!("DELETE FROM {} WHERE row = ?", t.docs);
+            self.conn.execute_cached(&sql, &[run.row.into()])?;
+            self.insert_rows(&t.docs, 3, &run.without(&gone).values())?;
         }
         let mut found: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
         let (mut texts, mut total) = (0, 0);
@@ -1256,51 +1452,63 @@ impl<C: SqlConn> Db<C> {
                 }
             }
         }
-        let docs: Vec<SqlValue> = docs.into_values().map(SqlValue::Integer).collect();
-        for part in lists(&docs) {
-            let ids = marks("?", part.len());
-            let sql = format!("DELETE FROM {} WHERE doc IN ({ids})", t.docs);
-            self.conn.execute_cached(&sql, &part)?;
-        }
-        self.count(t, -texts, -total)
+        self.add_sums(t, &[(TEXTS, -texts), (WORDS, -total)])
     }
 
-    /// Fill the temporary table `to` with the rows that match `query`, and their
-    /// scores. `temp`: a temporary table stands in front of the relation.
-    pub(crate) fn search(&self, s: &Search, query: &str, to: &str, temp: bool) -> Result<()> {
+    /// The rowids of rows that match `query`, in order, with their scores, and of how
+    /// many texts. `temp`: a temporary table stands in front of the relation.
+    pub(crate) fn search(&self, s: &Search, query: &str, temp: bool) -> Result<Hits> {
+        let nothing = Hits::default();
         let Some(rel) = self.state.schema.rels.get(&s.rel) else {
-            return Ok(());
+            return Ok(nothing);
         };
         let Some(col) = rel.cols.iter().position(|c| c.name == s.col) else {
-            return Ok(());
+            return Ok(nothing);
         };
         let t = tables(&s.rel, &s.col);
         let wanted = patterns(query)?;
         if wanted.is_empty() {
-            return Ok(());
+            return Ok(nothing);
         }
-        let rows = if temp {
+        let (mut rows, texts) = if temp {
             let all: Vec<&Pattern> = wanted.iter().flatten().collect();
             let (lists, totals) = self.scan(rel, col, &all)?;
             let mut lists = lists.into_iter();
             match find(&wanted, |_, _| Ok(lists.next().unwrap_or_default()))? {
-                None => return Ok(()),
-                Some(parts) => score(&parts, totals[0], totals[1]),
+                None => return Ok(nothing),
+                Some(parts) => (score(&parts, totals[0], totals[1]), totals[0]),
             }
         } else {
             if !self.is_live(rel, col, &t)? {
                 self.build(rel, col)?;
             }
             let Some(parts) = find(&wanted, |p, places| self.having(&t, p, places))? else {
-                return Ok(());
+                return Ok(nothing);
             };
             let mut totals = [0.0; 2];
-            for (n, doc) in totals.iter_mut().zip([TEXTS, WORDS]) {
-                let sql = format!("SELECT len FROM {} WHERE doc = ?", t.docs);
-                *n = self.number(&sql, &[doc.into()])?.unwrap_or(0) as f64;
+            for (n, which) in totals.iter_mut().zip([TEXTS, WORDS]) {
+                *n = self.sum(&t, which)? as f64;
             }
-            score(&parts, totals[0], totals[1])
+            (score(&parts, totals[0], totals[1]), totals[0])
         };
+        let best = self.best.get();
+        if best == 0 {
+            rows.clear();
+        } else if rows.len() > best {
+            // With all that are as good as the last one.
+            let mut scores: Vec<f64> = rows.iter().map(|r| r.1).collect();
+            let last = *scores
+                .select_nth_unstable_by(best - 1, |a, b| b.total_cmp(a))
+                .1;
+            let before = rows.len();
+            rows.retain(|r| r.1 >= last);
+            self.cut.set(rows.len() < before);
+        }
+        Ok(Hits { rows, texts })
+    }
+
+    /// Put rowids and scores in the temporary table `to`.
+    pub(crate) fn put_hits(&self, rows: &[(i64, f64)], to: &str) -> Result<()> {
         let to = format!("temp.{}", quote(to));
         let mut values: Vec<SqlValue> = Vec::with_capacity(2 * SIZES[0]);
         for part in rows.chunks(SIZES[0]) {
@@ -1444,18 +1652,6 @@ fn find(
     Ok(Some(parts))
 }
 
-/// Values for `IN`, in lists of one of the `SIZES`. The last one is made longer
-/// by repeating a value.
-fn lists(values: &[SqlValue]) -> impl Iterator<Item = Vec<SqlValue>> + '_ {
-    values.chunks(SIZES[0]).map(|part| {
-        let mut part = part.to_vec();
-        let size = SIZES.iter().rev().find(|n| **n >= part.len());
-        let last = part[part.len() - 1].clone();
-        part.resize(size.copied().unwrap_or(SIZES[0]), last);
-        part
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1539,6 +1735,29 @@ mod tests {
             )
             .count();
         }
+    }
+
+    #[test]
+    fn runs_of_texts() {
+        let mut runs = Runs::default();
+        for (row, doc) in [(i64::MIN, 1), (5, 2), (6, 3), (7, 4), (9, 5), (i64::MAX, 6)] {
+            runs.push(row, doc);
+        }
+        let run = |row, doc, n| Run { row, doc, n };
+        let all = [
+            run(i64::MIN, 1, 1),
+            run(5, 2, 3),
+            run(9, 5, 1),
+            run(i64::MAX, 6, 1),
+        ];
+        assert_eq!(runs.0, all);
+        assert_eq!(all[3].at(i64::MAX), Some(0));
+        assert_eq!((all[1].at(8), all[1].at(i64::MIN)), (None, None));
+        assert!(!all[3].ends_at(i64::MIN, 7));
+        let long = run(10, 100, 5);
+        assert_eq!(long.without(&[0, 1, 2, 3, 4]).0, []);
+        assert_eq!(long.without(&[0, 4]).0, [run(11, 101, 3)]);
+        assert_eq!(long.without(&[2]).0, [run(10, 100, 2), run(13, 103, 2)]);
     }
 
     #[test]

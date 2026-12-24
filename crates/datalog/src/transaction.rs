@@ -22,6 +22,7 @@ use crate::ast::Value;
 use crate::db::{Answer, Db, State, Tx};
 use crate::error::{Error, Result};
 use crate::prepare::Prepared;
+use crate::pull::{Key, Row};
 use crate::store::Known;
 
 /// What to go back to if a level fails. The database undoes the rows, and this
@@ -85,13 +86,36 @@ impl<C: SqlConn> Db<C> {
         if depth == 0 {
             self.follow()?;
             id = self.finish_tx()?;
-            self.conn.execute_batch("COMMIT")?;
+            let reads =
+                !self.tx.wrote.get() && !self.tx.raw.get() && self.tx.ours.borrow().is_empty();
+            if !reads {
+                self.settle()?;
+                self.commit_all()?;
+            } else if self.wants_seal()? {
+                // If somebody else is writing, that has to wait. Nothing is lost.
+                self.wrote();
+                if self.settle().and_then(|_| self.commit_all()).is_err() {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    self.forget_rows();
+                }
+            } else {
+                self.conn.execute_batch("COMMIT")?;
+            }
             self.tx.restore(&Tx::default());
         } else {
             self.conn.execute_batch(&format!("RELEASE _dl_{depth}"))?;
         }
         self.depth.set(depth);
         Ok(id)
+    }
+
+    fn commit_all(&self) -> Result<()> {
+        let version = self.count_version()?;
+        self.conn.execute_batch("COMMIT")?;
+        if let Some(n) = version {
+            self.set_version(n);
+        }
+        Ok(())
     }
 
     /// Undo what was done since `enter`, except in `state`, which only the
@@ -110,6 +134,8 @@ impl<C: SqlConn> Db<C> {
                 self.broken.set(true);
             }
         }
+        // What the caller wrote before `enter` is still there, but no longer noticed.
+        self.lent.set(depth > 0 && saved.tx.raw.get());
         self.tx.restore(&saved.tx);
         self.changed.set(saved.changed);
         *self.indexed.borrow_mut() = Arc::clone(&saved.indexed);
@@ -118,8 +144,24 @@ impl<C: SqlConn> Db<C> {
     }
 
     fn open_tx(&mut self, begin: &str) -> Result<Transaction<'_, C>> {
-        let saved = Some(self.enter(begin)?);
-        Ok(Transaction { db: self, saved })
+        let mut saved = self.enter(begin)?;
+        while saved.depth == 0 && self.behind()? {
+            // By itself, so that undoing this transaction doesn't undo it.
+            self.back(&saved);
+            self.catch_up()?;
+            saved = self.enter(begin)?;
+        }
+        let first = saved.depth == 0;
+        let tx = Transaction {
+            db: self,
+            saved: Some(saved),
+        };
+        if first {
+            tx.db.lent.set(false);
+            tx.db.notice()?;
+        }
+        tx.db.notice_raw();
+        Ok(tx)
     }
 
     /// Do all of `f` or nothing.
@@ -146,6 +188,7 @@ impl<C: SqlConn> Db<C> {
     /// No other connection can write until it ends. It counts as one
     /// transaction in [`Db::log`], and `as of` sees it only once committed.
     pub fn begin(&mut self) -> Result<Transaction<'_, C>> {
+        self.refresh();
         // At once, so that nobody writes between our first read and write.
         self.open_tx("BEGIN IMMEDIATE")
     }
@@ -179,6 +222,16 @@ impl<C: SqlConn> Transaction<'_, C> {
         self.db.run_with(src, params)
     }
 
+    /// As [`Db::prepare`].
+    pub fn prepare(&mut self, src: &str) -> Result<Prepared> {
+        self.db.prepare(src)
+    }
+
+    /// As [`Db::explain`].
+    pub fn explain(&mut self, src: &str) -> Result<String> {
+        self.db.explain(src)
+    }
+
     /// As [`Db::run_prepared`].
     pub fn run_prepared(
         &mut self,
@@ -186,6 +239,11 @@ impl<C: SqlConn> Transaction<'_, C> {
         params: &[(&str, Value)],
     ) -> Result<Vec<Answer>> {
         self.db.run_prepared(program, params)
+    }
+
+    /// As [`Db::pull`].
+    pub fn pull<K: Key>(&mut self, pattern: &str, keys: &[K]) -> Result<Vec<Option<Row>>> {
+        self.db.pull(pattern, keys)
     }
 
     /// As [`Db::insert`].

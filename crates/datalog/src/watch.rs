@@ -19,7 +19,7 @@ use sql_traits::conn::{SqlConn, SqlError, SqlRow, SqlValue};
 
 use crate::ast::Value;
 use crate::check::{Col, Rel};
-use crate::db::{names, value, Db};
+use crate::db::{reads, value, Db};
 use crate::error::{Error, Result};
 use crate::search::Row;
 
@@ -66,6 +66,9 @@ enum Key {
     Real(u64),
     Text(String),
     Bool(bool),
+    Date(i64),
+    Time(i64),
+    Bytes(Vec<u8>),
 }
 
 fn key(row: &[Value]) -> Vec<Key> {
@@ -76,6 +79,10 @@ fn key(row: &[Value]) -> Vec<Key> {
         Value::Real(r) => Key::Real((*r + 0.0).to_bits()),
         Value::Text(s) => Key::Text(s.clone()),
         Value::Bool(b) => Key::Bool(*b),
+        Value::Date(n) => Key::Date(*n),
+        Value::Time(n) => Key::Time(*n),
+        Value::Uuid(b) => Key::Bytes(b.to_vec()),
+        Value::Bytes(b) => Key::Bytes(b.clone()),
     };
     row.iter().map(one).collect()
 }
@@ -144,17 +151,21 @@ impl<C: SqlConn> Db<C> {
         if relations.is_empty() {
             return Err(Error::new("name at least one relation to watch"));
         }
-        let schema = &self.state.schema;
-        for r in relations {
-            if schema.stored(r).is_none() {
-                let computed = schema.rules.contains_key(*r) || schema.rels.contains_key(*r);
-                return Err(Error::new(if computed {
-                    format!("`{r}` comes from rules: watch the relations they read")
-                } else {
-                    format!("unknown relation `{r}`")
-                }));
+        // In a transaction, so that we know what other connections declared.
+        self.atomic(|db| {
+            let schema = &db.state.schema;
+            for r in relations {
+                if schema.stored(r).is_none() {
+                    let computed = schema.rules.contains_key(*r) || schema.rels.contains_key(*r);
+                    return Err(Error::new(if computed {
+                        format!("`{r}` comes from rules: watch the relations they read")
+                    } else {
+                        format!("unknown relation `{r}`")
+                    }));
+                }
             }
-        }
+            Ok(())
+        })?;
         self.watched += 1;
         let id = WatchId(self.watched);
         self.watchers.push(Watcher {
@@ -176,6 +187,11 @@ impl<C: SqlConn> Db<C> {
         self.watchers
             .iter()
             .any(|w| w.relations.contains(&rel.name))
+    }
+
+    /// Whether the open transaction has done something that a watcher will hear of.
+    pub(crate) fn has_news(&self, rel: &str) -> bool {
+        self.events.borrow().iter().any(|e| e.relation == rel)
     }
 
     /// Note rows that one statement added or removed. A table without a key can
@@ -217,7 +233,7 @@ impl<C: SqlConn> Db<C> {
         if !self.is_followed(rel, search) {
             return self.execute_sql(keep, sql, args);
         }
-        let sql = format!("{sql} RETURNING rowid, {}", names(rel).join(", "));
+        let sql = format!("{sql} RETURNING rowid, {}", reads(rel, ""));
         let rows = self.rows_of(rel, keep, &sql, args)?;
         let n = rows.len();
         self.add_rows(rel, search, &rows)?;
@@ -265,7 +281,7 @@ impl<C: SqlConn> Db<C> {
             self.note_new(rel, ids.into_iter());
             return Ok(n);
         }
-        let sql = format!("{sql} RETURNING rowid, {}", names(rel).join(", "));
+        let sql = format!("{sql} RETURNING rowid, {}", reads(rel, ""));
         let rows = self.rows_of(rel, keep, &sql, args)?;
         let n = rows.len();
         if read {

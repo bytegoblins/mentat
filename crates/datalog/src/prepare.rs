@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use sql_traits::conn::SqlConn;
 
-use crate::ast::{Atom, Literal, Rule, Statement, Term, Value};
+use crate::ast::{Ask, Atom, Literal, Rule, Statement, Term, Value};
 use crate::check::{Change, IrRule, Query, Schema};
 use crate::compile::Plan;
 use crate::db::{fact_row, Answer, Db};
@@ -46,7 +46,7 @@ pub(crate) enum Item {
     },
     Query {
         body: Vec<Literal>,
-        at: Option<Term>,
+        ask: Ask,
         ready: Option<Ready<Query>>,
     },
 }
@@ -89,9 +89,9 @@ impl Item {
                     *ready = Some(Ready::new(schema.change(atom, body, *update)?));
                 }
             }
-            Item::Query { body, ready, .. } => {
+            Item::Query { body, ask, ready } => {
                 if ready.is_none() {
-                    *ready = Some(Ready::new(schema.query(body)?));
+                    *ready = Some(Ready::new(schema.query(body, ask)?));
                 }
             }
         }
@@ -112,11 +112,19 @@ impl<C: SqlConn> Db<C> {
     /// }
     /// # Ok(()) }
     /// ```
-    pub fn prepare(&self, src: &str) -> Result<Prepared> {
+    pub fn prepare(&mut self, src: &str) -> Result<Prepared> {
+        // In a transaction, so that we know what other connections declared.
+        self.atomic(|db| db.checked(src))
+    }
+
+    fn checked(&self, src: &str) -> Result<Prepared> {
         let (mut changes, mut queries) = (Vec::new(), Vec::new());
         for (s, _) in parse(src)? {
             match s {
-                Statement::Relation(_) | Statement::Rule(_) | Statement::Store(..) => {
+                Statement::Relation(_)
+                | Statement::Reshape(..)
+                | Statement::Rule(_)
+                | Statement::Store(..) => {
                     return Err(Error::new(
                         "a prepared program can't hold declarations or rules: run those first",
                     ));
@@ -153,10 +161,13 @@ impl<C: SqlConn> Db<C> {
         program: &mut Prepared,
         params: &[(&str, Value)],
     ) -> Result<Vec<Answer>> {
+        if !program.items.iter().all(|i| matches!(i, Item::Fact(_))) {
+            self.refresh();
+        }
         self.retry(|db| {
             db.atomic(|db| {
                 if program.state != db.state.id {
-                    *program = db.prepare(&program.src)?;
+                    *program = db.checked(&program.src)?;
                 }
                 db.execute(&mut program.items, &program.schema, params)
             })
@@ -193,11 +204,11 @@ impl<C: SqlConn> Db<C> {
                         ready: None,
                     }
                 }
-                Statement::Query(mut body, at, _) => {
+                Statement::Query(mut body, ask, _) => {
                     expand(rels, &mut body, paths)?;
                     Item::Query {
                         body,
-                        at,
+                        ask,
                         ready: None,
                     }
                 }
@@ -229,8 +240,10 @@ impl<C: SqlConn> Db<C> {
                     self.change(r, schema, params, &mut used)?;
                 }
                 Item::Query {
-                    at, ready: Some(r), ..
-                } => answers.push(self.query(r, at.as_ref(), schema, params, &mut used)?),
+                    ask,
+                    ready: Some(r),
+                    ..
+                } => answers.push(self.query(r, ask.at.as_ref(), schema, params, &mut used)?),
                 _ => {}
             }
         }

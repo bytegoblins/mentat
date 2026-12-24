@@ -189,7 +189,7 @@ fn constants_start_the_recursion_where_that_is_safe() {
     let mut db = db();
     let rules = "down(A, B) :- parent(A, B). down(A, C) :- down(A, B), parent(B, C).";
     db.run(&format!("{FAMILY} {rules}")).unwrap();
-    let fill = |q: &str| {
+    let mut fill = |q: &str| {
         let plan = db.explain(q).unwrap();
         plan.split("Until").next().unwrap().to_string()
     };
@@ -279,7 +279,7 @@ fn paths() {
 }
 
 /// How many rows a query's plan reads from tables of stored results.
-fn uses_store(db: &Db<TursoConn>, q: &str) -> bool {
+fn uses_store(db: &mut Db<TursoConn>, q: &str) -> bool {
     db.explain(q).unwrap().contains("_dl_store_")
 }
 
@@ -341,7 +341,7 @@ fn stored_results() {
     assert!(all(&mut db, "?- to(X, Y).").is_empty());
     db.run("link(1, 2). link(2, 3). link(1, 3).").unwrap();
     assert_eq!(all(&mut db, "?- to(X, 3)."), ["1", "2"]);
-    assert!(uses_store(&db, "?- to(X, 3)."));
+    assert!(uses_store(&mut db, "?- to(X, 3)."));
     assert_eq!(all(&mut db, "?- far(1, X, N)."), ["2|1", "3|2"]);
     assert_eq!(all(&mut db, "?- link+(1, X), not to(X, 3)."), ["3"]);
     assert_eq!(all(&mut db, "?- ends(N)."), ["3"]);
@@ -395,7 +395,7 @@ fn stored_results() {
     // Thawed, they stay. `as of` looks behind them.
     db.run(".rel link(a: int, b: int) delete link(1, 3).")
         .unwrap();
-    assert!(uses_store(&db, "?- to(X, 3)."));
+    assert!(uses_store(&mut db, "?- to(X, 3)."));
     assert_eq!(all(&mut db, "?- to(1, X)."), ["1", "2", "4"]);
     assert_eq!(all(&mut db, "?- to(1, X) as of 1."), ["1", "2", "3", "4"]);
     assert_eq!(all(&mut db, "?- to(1, X)."), ["1", "2", "4"]);
@@ -691,16 +691,15 @@ fn existing_tables() {
     assert_eq!(
         text,
         ".rel artist(artist_id \"ArtistId\": int, name \"Name\": text?) key artist_id table \"Artist\"\n\
-         % Order Details: left out `Pic`, which has binary data\n\
          .rel order_details(\n    order_id \"OrderId\": int,\n    artist \"Artist\": artist,\n    \
-         price \"Price\": real\n) key order_id, artist table \"Order Details\"\n\
+         price \"Price\": real,\n    pic \"Pic\": bytes?\n) key order_id, artist table \"Order Details\"\n\
          .rel visit(who: text, at: text, note: text?) table \"visit\"\n"
     );
     db.run(&text).unwrap();
     assert_eq!(db.propose().unwrap(), "");
     let mut ask = |q: &str| show(&db.run(q).unwrap().pop().unwrap().rows);
     // 5 is stored as a whole number, yet half of it is 2.5.
-    let half = "?- order_details(1, A, P), artist(A, N), H = P / 2.";
+    let half = "?- order_details(1, A, P, _), artist(A, N), H = P / 2.";
     assert_eq!(ask(half), ["1|5.0|Ann|2.5"]);
     // Repeated rows are one fact.
     assert_eq!(
@@ -712,13 +711,13 @@ fn existing_tables() {
         ["x", "y", "z"]
     );
     assert_eq!(ask("delete visit(who: x). ?- visit(who: W)."), ["y", "z"]);
-    let q = "artist(3, \"Cy\"). order_details(2, 3, 9). update artist(2, bo).
+    let q = "artist(3, \"Cy\"). order_details(2, 3, 9, null). update artist(2, bo).
              ?- order_details(artist: A, price: P), artist(A, N).";
     assert_eq!(ask(q), ["1|1.0|Ann", "1|5.0|Ann", "2|2.5|bo", "3|9.0|Cy"]);
     // 1 / 2 isn't zero here, though the table holds whole numbers.
-    let q = "update order_details(2, 1, 2). ?- order_details(2, 1, B), A = 1.0, C = 3 / (A / B).";
+    let q = "update order_details(order_id: 2, artist: 1, price: 2). ?- order_details(2, 1, B, _), A = 1.0, C = 3 / (A / B).";
     assert_eq!(ask(q), ["2.0|1.0|6.0"]);
-    let q = "?- order_details(2, 1, B), order_details(2, 3, A), C = 3 / (B / A), C > 13.";
+    let q = "?- order_details(2, 1, B, _), order_details(2, 3, A, _), C = 3 / (B / A), C > 13.";
     assert_eq!(ask(q), ["2.0|9.0|13.5"]);
     let e = db.run("?- artist(A, N) as of 1.").unwrap_err().to_string();
     assert!(e.contains("uses an existing table"), "{e}");
@@ -808,7 +807,9 @@ fn too_large_in_conditions() {
     ] {
         let e = db().run(&format!("{facts} {q}")).unwrap_err();
         assert_eq!(
-            e.message, "a calculation gave a number too large for an int",
+            e.message,
+            "a calculation gave a number too large for an int, or a date or time outside the \
+             years 1 to 9999",
             "{q}"
         );
     }
@@ -1241,7 +1242,7 @@ fn errors_say_where_and_why() {
         // Syntax.
         (
             "?- parent(X, Y)",
-            "expected `,` or `.`, found the end of the text",
+            "expected `,`, `order by`, `limit`, `as of` or `.`, found the end of the text",
         ),
         ("parent(ann, bob)", "expected `.` to end the fact"),
         ("p(X) :- parent(X, _); parent(_, X).", "write two rules"),
@@ -1385,7 +1386,7 @@ fn errors_about_functions() {
         ),
         (
             "?- species(name: N), contains(N, _).",
-            "a function takes texts and variables",
+            "a function takes values and variables",
         ),
         ("?- species(name: N), contains(N).", "expected `,`"),
         (
@@ -1503,6 +1504,90 @@ fn many_starts() {
     assert_eq!(then[0].rows.len(), 820);
 }
 
+#[test]
+fn order_and_limit() {
+    let mut db = db();
+    db.run(
+        ".rel item(id: int, name: text, price: real, old: bool?) key id
+         item(1, b, 2.5, true). item(2, a, 10.0, false). item(3, \"B\", 2.5, null).
+         item(4, \"é\", 0.5, true). item(5, a, 2.5, null).
+         cheap(I, P) :- item(id: I, price: P), P < 5.0.
+         .rel edge(a: int, b: int) edge(1, 2). edge(2, 3). edge(3, 4).",
+    )
+    .unwrap();
+    let mut ask = |q: &str, params: &[(&str, Value)]| -> Result<Vec<String>, String> {
+        let found = db.run_with(q, params).map_err(|e| e.message)?;
+        let row = |r: &Vec<Value>| {
+            let all: Vec<String> = r.iter().map(Value::to_string).collect();
+            all.join("|")
+        };
+        Ok(found[0].rows.iter().map(row).collect())
+    };
+    let mut check = |q: &str, want: &[&str]| assert_eq!(ask(q, &[]).unwrap(), want, "{q}");
+    // Capitals come first, as everywhere in SQL.
+    check("?- item(name: N) order by N.", &["B", "a", "b", "é"]);
+    check(
+        "?- item(id: I, price: P) order by P desc, I desc limit 3.",
+        &["2|10.0", "5|2.5", "3|2.5"],
+    );
+    // The other columns decide between equals.
+    check(
+        "?- item(id: I, price: P) limit 3 order by P.",
+        &["4|0.5", "1|2.5", "3|2.5"],
+    );
+    check(
+        "?- item(id: I, old: O) order by O asc, I desc.",
+        &["2|false", "4|true", "1|true"],
+    );
+    check(
+        "?- cheap(I, _), I != 1 order by I desc limit 2.",
+        &["5", "4"],
+    );
+    check("?- edge+(1, X) order by X desc limit 2.", &["4", "3"]);
+    check(
+        "?- edge(X, Y), Z = X * Y order by Z desc limit 1.",
+        &["3|4|12"],
+    );
+    check(
+        "?- item(name: N), contains(N, a) order by N limit 1.",
+        &["a"],
+    );
+    check("?- item(id: I) order by I limit 0.", &[]);
+    check("?- item(id: I) order by I limit 2 as of 1.", &["1", "2"]);
+    assert_eq!(ask("?- item(id: I) limit 2.", &[]).unwrap().len(), 2);
+    let n = |n: i64| [("n", Value::Int(n))];
+    let q = "?- item(id: I) order by I desc limit $n.";
+    assert_eq!(ask(q, &n(1)).unwrap(), ["5"]);
+    assert_eq!(ask(q, &n(9)).unwrap().len(), 5);
+    let mut fails = |q: &str, p: &[(&str, Value)], want: &str| {
+        let e = ask(q, p).unwrap_err();
+        assert!(e.contains(want), "{q}: {e}");
+    };
+    fails(q, &n(-1), "`limit` needs a number that isn't negative");
+    fails(q, &[("n", "a".into())], "`$n` must be int");
+    fails("?- item(id: I) limit -1.", &[], "isn't negative");
+    fails("?- item(id: I) limit 1.5.", &[], "isn't negative");
+    fails(
+        "?- item(id: I) order by J.",
+        &[],
+        "`J` isn't a column of the answer",
+    );
+    fails("?- item(id: I) order by I, I.", &[], "`I` is there twice");
+    fails(
+        "?- item(id: I) order by id.",
+        &[],
+        "expected a variable to order by",
+    );
+    fails(
+        "?- item(id: I) limit 1 limit 2.",
+        &[],
+        "`limit` is given twice",
+    );
+    fails("?- item(id: 1) limit 1.", &[], "nothing to limit");
+    let q = "?- item(id: I, name: $n) limit $n.";
+    fails(q, &n(1), "`$n` is text elsewhere");
+}
+
 /// Two databases with the same rules, one of which stores results.
 struct Pair {
     with: Db<TursoConn>,
@@ -1560,8 +1645,11 @@ fn stored_results_follow() {
     // Queries between changes, in one program.
     p.run("edge(8, 9). ?- left(1, 9). edge(9, 10). ?- left(1, 10).", q);
     // Rows that go or change.
-    assert_eq!(p.run("delete edge(8, 1).", q), (0, 4));
-    assert_eq!(p.run("edge(8, 1). delete edge(7, 8). edge(7, 8).", q).0, 0);
+    assert_eq!(p.run("delete edge(8, 1).", q), (4, 0));
+    assert_eq!(
+        p.run("edge(8, 1). delete edge(7, 8). edge(7, 8).", q),
+        (4, 0)
+    );
     assert_eq!(p.run("edge(20, 21).", q), (4, 0));
     // What is undone leaves nothing.
     p.run("edge(30, 31). ?- nope(X).", q);
@@ -1619,7 +1707,141 @@ fn stored_results_undone_in_part() {
     assert_eq!(p.with.store_counts().1, 1);
 }
 
-/// Rules where new facts can take rows away, and those that calculate.
+/// Rows that go or get new values.
+#[test]
+fn stored_results_lose_rows() {
+    let mut p = Pair::new(
+        ".rel edge(a: int, b: int) .rel road(id: int, a: int, b: int?, n: int) key id
+         left(A, B) :- edge(A, B). left(A, C) :- left(A, B), edge(B, C).
+         both(A, B) :- edge(A, B). both(A, C) :- both(A, B), both(B, C).
+         two(A, C) :- edge(A, B), edge(B, C).
+         odd(A, B) :- edge(A, B). odd(A, D) :- odd(A, B), odd(B, C), odd(C, D).
+         mix(A, C) :- edge(A, B), road(a: B, b: C).
+         .rel dist(a: int, b: int, n: int) key a, b merge min(n)
+         dist(A, A, 0) :- road(a: A).
+         dist(A, C, N) :- dist(A, B, M), road(a: B, b: C, n: K), N = M + K.
+         .rel most(a: int, n: int) key a merge max(n)
+         most(A, N) :- road(a: A, n: N).
+         ends(A) :- edge(_, A), not edge(A, _).
+         far(A, B) :- left(A, B), not two(A, B).",
+        ".store left .store both .store two .store odd .store mix .store dist .store most .store ends
+         .store far",
+    );
+    let q = "?- left(X, Y).;?- both(X, Y).;?- two(X, Y).;?- odd(X, Y).;?- mix(X, Y).;?- dist(X, Y, N).;\
+             ?- most(X, N).;?- ends(X).;?- far(X, Y).";
+    p.run(
+        "edge(1, 2). edge(2, 3). edge(3, 4). edge(1, 3). edge(4, 5). edge(5, 3). edge(9, 9).
+         road(1, 1, 2, 1). road(2, 2, 3, 1). road(3, 1, 3, 5). road(4, 3, 1, 0). road(5, 3, 4, 2).
+         road(6, 7, null, 1). road(7, 2, 3, 4).",
+        q,
+    );
+    // There is another way to some, and a cycle that only leads to itself.
+    assert_eq!(p.run("delete edge(1, 3).", q), (7, 0));
+    assert_eq!(p.run("delete edge(3, 4).", q), (7, 0));
+    // Both facts that a row came from, and one of them with a new one.
+    assert_eq!(p.run("delete edge(4, 5). delete edge(5, 3).", q), (7, 0));
+    p.run("edge(4, 5). edge(5, 3). edge(3, 4).", q);
+    p.run("delete edge(4, 5). edge(4, 6). edge(6, 5).", q);
+    p.run("delete edge(2, 3). delete road(a: 3).", q);
+    assert_eq!(p.run("delete edge(9, 9).", q), (7, 0));
+    // The best way, one as good, and one that isn't the best.
+    p.run("edge(2, 3). road(4, 3, 1, 0). road(5, 3, 4, 2).", q);
+    assert_eq!(p.run("update road(id: 2, n: 3).", q), (3, 0));
+    p.run("update road(id: 7, n: 3).", q);
+    p.run("delete road(id: 2).", q);
+    p.run("update road(id: 3, n: 9).", q);
+    p.run(
+        "update road(id: I, n: M) :- road(id: I, n: N), M = N * 2.",
+        q,
+    );
+    p.run("update road(id: 7, b: null). update road(id: 6, b: 1).", q);
+    // Changed twice, and back again.
+    p.run("update road(id: 7, b: 4). update road(id: 7, b: 5).", q);
+    p.run("update road(id: 7, n: 1). update road(id: 7, n: 6).", q);
+    // Rows that came and went in one transaction, or got new values. Others may
+    // take over their rowids.
+    p.run("edge(50, 51). delete edge(50, 51). edge(52, 53).", q);
+    p.run("road(50, 1, 7, 1). update road(id: 50, n: 2).", q);
+    p.run(
+        "road(51, 7, 8, 1). update road(id: 51, n: 2). delete road(id: 51).",
+        q,
+    );
+    p.run("delete edge(52, _). edge(54, 55).", q);
+    p.run("delete edge(54, _). ?- left(54, X). edge(56, 57).", q);
+    // What is undone.
+    for db in [&mut p.with, &mut p.without] {
+        let mut tx = db.begin().unwrap();
+        tx.run("delete edge(1, 2). update road(id: 7, n: 1).")
+            .unwrap();
+        tx.run("delete edge(2, 3). ?- left(1, X). ?- nope(X).")
+            .unwrap_err();
+        tx.what_if(|tx| tx.run("delete edge(3, 4). ?- left(1, X)."))
+            .unwrap();
+        tx.commit().unwrap();
+    }
+    p.run("edge(1, 2).", q);
+    p.run("delete edge(_, _).", q);
+    p.run("edge(1, 2). edge(2, 1). edge(2, 5).", q);
+    p.run(
+        "delete edge(1, _). delete edge(2, _). delete road(a: 1).",
+        q,
+    );
+    assert_eq!(p.with.store_counts().1, 9);
+}
+
+/// Steps down and up that rounding makes into nothing hold each other up.
+#[test]
+fn stored_results_and_rounding() {
+    let mut p = Pair::new(
+        ".rel road(a: int, b: int, n: real)
+         .rel dist(b: int, n: real) key b merge min(n)
+         dist(0, 0.0) :- road(a: 0).
+         dist(C, N) :- dist(B, M), road(B, C, K), N = M + K.",
+        ".store dist",
+    );
+    let q = "?- dist(X, N).";
+    p.run(
+        "road(0, 1, 0.1). road(1, 2, 0.1). road(0, 3, 0.7). road(2, 3, 0.7).",
+        q,
+    );
+    assert_eq!(p.run("delete road(0, 3, _).", q), (1, 0));
+    assert_eq!(p.run("delete road(1, 2, _).", q), (1, 0));
+    // 8, down to -1e16 with the 8 lost, and up to 0, which is less than 8.
+    p.run("road(0, 4, 1.0). road(4, 5, -1e17). road(5, 4, 1e17).", q);
+    assert_eq!(p.run("delete road(0, 4, _).", q), (0, 1));
+    // The step comes from a table that has no index for it yet.
+    let mut p = Pair::new(
+        ".rel e(a: int, b: int) .rel g(a: int, b: int, n: real)
+         .rel d(a: int, n: real) key a merge min(n)
+         d(0, 0.0) :- g(0, _, _). d(0, N) :- g(X, B, K), d(X, M), e(0, B), N = M + K.",
+        ".store d",
+    );
+    p.run(
+        "e(0, 0). e(0, 1). g(0, 0, 1.0). g(2, 1, 0.5).",
+        "?- d(X, N).",
+    );
+    assert_eq!(p.run("delete e(0, 0).", "?- d(X, N)."), (1, 0));
+}
+
+/// Taking out nearly everything would take longer than to begin again.
+#[test]
+fn stored_results_that_lose_too_much() {
+    let mut p = Pair::new(
+        ".rel edge(a: int, b: int)
+         to(A, B) :- edge(A, B). to(A, C) :- to(A, B), edge(B, C).",
+        ".store to",
+    );
+    let ring = || (0..60).map(|i| vec![Value::Int(i), Value::Int((i + 1) % 60)]);
+    p.with.insert("edge", ring()).unwrap();
+    p.without.insert("edge", ring()).unwrap();
+    let q = "?- to(X, Y).";
+    p.run("edge(100, 101).", q);
+    assert_eq!(p.run("delete edge(100, 101).", q), (1, 0));
+    assert_eq!(p.run("delete edge(5, 6).", q), (0, 1));
+    assert_eq!(p.run("delete edge(57, 58).", q), (1, 0));
+}
+
+/// Rules that need another result, and those that calculate.
 #[test]
 fn stored_results_that_cannot_follow() {
     let mut p = Pair::new(
@@ -1636,11 +1858,12 @@ fn stored_results_that_cannot_follow() {
     let q =
         "?- open(X, Y).;?- n(X, N).;?- dist(X, Y, N).;?- some(X).;?- less(X, Y).;?- close(X, Y).";
     p.run("edge(1, 2). edge(2, 3). edge(3, 4). edge(4, 5). off(9).", q);
-    // `open`, `dist` and `some`. `close` reads one whose rows change.
-    assert_eq!(p.run("edge(5, 6).", q), (3, 2));
+    // All but `close`, which reads one whose rows change.
+    assert_eq!(p.run("edge(5, 6).", q), (4, 1));
     // A shorter way changes rows.
-    assert_eq!(p.run("edge(1, 4).", q), (3, 2));
-    assert_eq!(p.run("off(4).", q), (0, 1));
+    assert_eq!(p.run("edge(1, 4).", q), (4, 1));
+    assert_eq!(p.run("off(4).", q), (1, 0));
+    assert_eq!(p.run("delete off(4).", q), (1, 0));
     assert_eq!(p.run("big(3).", q), (2, 0));
     assert_eq!(p.run("big(4).", q), (2, 0));
     // More rounds than a rule that calculates may take: the fact stays, and
@@ -1649,6 +1872,7 @@ fn stored_results_that_cannot_follow() {
     p.without.set_max_rounds(20);
     p.run("big(50).", "?- big(X).;?- less(X, Y).");
     p.run("delete big(50).", q);
+    assert_eq!(p.run("delete big(4).", q), (2, 0));
 }
 
 /// Tables that were there before, with rowids of their own.
@@ -1728,5 +1952,738 @@ fn joins_by_rowid_on_small_tables() {
         assert_eq!(rows(db, "?- d(X, Y)."), ["0|0"]);
         let q = "?- doc(X, N, B), match(B, \"red\").";
         assert_eq!(rows(db, q), ["1|3|a red cat", "2|1|red"]);
+    }
+}
+
+/// Only the groups that a change touches are worked out again.
+#[test]
+fn stored_sums_follow() {
+    let mut p = Pair::new(
+        ".rel sale(id: int, shop: text, day: int, n: int, price: real?) key id
+         .rel shop(name: text, city: text) key name
+         .rel closed(shop: text, day: int)
+         total(S, sum(N), count(), count(D), min(N), max(N)) :- sale(shop: S, day: D, n: N).
+         paid(sum(P), S) :- sale(shop: S, price: P).
+         city(C, sum(N)) :- sale(shop: S, n: N), shop(S, C).
+         open(S, count()) :- sale(shop: S, day: D), not closed(S, D).
+         big(S) :- total(S, N, _, _, _, _), N > 10.
+         pair(A, count()) :- sale(shop: A, day: D), sale(shop: B, day: D), A != B.
+         all(count()) :- sale(id: _).",
+        ".store total .store paid .store city .store open .store big .store pair",
+    );
+    let q = "?- total(A, B, C, D, E, F).;?- paid(X, Y).;?- city(X, Y).;?- open(X, Y).;\
+             ?- big(X).;?- pair(X, Y).;?- all(X).;?- total(a, N, _, _, _, _).";
+    let first = "sale(1, a, 1, 5, 0.5). sale(2, a, 1, 5, 1.5). sale(3, b, 1, 2, null).
+                 sale(4, b, 2, 9, 2.0). shop(a, york). shop(b, york). shop(c, bath). closed(b, 2).";
+    assert_eq!(p.run(first, q), (0, 6));
+    for (change, n) in [
+        // A new row in a group, a new group, and both.
+        ("sale(5, a, 2, 1, 1.0).", 6),
+        ("sale(6, c, 2, 20, null).", 6),
+        ("sale(7, a, 3, 7, 0.0). sale(8, d, 3, 7, 0.5).", 6),
+        // The smallest and the largest go, and one that isn't either.
+        ("delete sale(5, _, _, _, _).", 6),
+        ("delete sale(4, _, _, _, _).", 6),
+        // The last of a group.
+        ("delete sale(6, _, _, _, _).", 6),
+        // Into another group, and only another value.
+        ("update sale(id: 1, shop: b).", 6),
+        ("update sale(id: 1, n: 50).", 6),
+        (
+            "update sale(id: 3, price: 4.5). update sale(id: 2, price: null).",
+            6,
+        ),
+        // One that comes and goes at once, and one that changes nothing.
+        ("sale(9, a, 1, 1, 1.0). delete sale(9, _, _, _, _).", 0),
+        // Under `not`, and only one of two relations.
+        ("closed(a, 1).", 1),
+        ("delete closed(b, 2). closed(b, 1).", 1),
+        ("update shop(b, bath).", 1),
+        ("delete shop(a, _). sale(10, b, 9, 3, 1.0).", 6),
+        ("delete sale(shop: b).", 6),
+    ] {
+        assert_eq!(p.run(change, q), (n, 0), "{change}");
+    }
+    p.run("delete sale(_, _, _, _, _).", q);
+    p.run("sale(1, a, 1, 9223372036854775807, 1.0).", q);
+    // Too large: the query says so, and it works again afterwards.
+    p.run("sale(2, a, 1, 1, 1.0).", q);
+    p.run("delete sale(1, _, _, _, _).", q);
+    // What is undone.
+    for db in [&mut p.with, &mut p.without] {
+        db.what_if(|tx| tx.run("sale(3, a, 1, 1, 1.0). ?- total(a, N, _, _, _, _)."))
+            .unwrap();
+    }
+    assert_eq!(p.run("sale(4, a, 1, 1, 1.0).", q), (6, 0));
+}
+
+/// Those that would read a large part of everything are left to the next query.
+#[test]
+fn stored_sums_over_much() {
+    let mut p = Pair::new(
+        ".rel n(id: int, k: int, v: int) key id
+         every(K, sum(V)) :- n(k: K, v: V).
+         all(count(), sum(V)) :- n(v: V).
+         tens(X, count()) :- n(k: K), X = K / 10.
+         few(X, count()) :- n(id: I), X = I / 5000.",
+        ".store every .store all .store tens .store few",
+    );
+    let rows = || (0..9000).map(|i| vec![Value::Int(i), Value::Int(i % 900), Value::Int(i)]);
+    p.with.insert("n", rows()).unwrap();
+    p.without.insert("n", rows()).unwrap();
+    let q = "?- every(3, X).;?- all(X, Y).;?- tens(3, X).;?- few(1, X).";
+    assert_eq!(p.run("n(9000, 1, 1).", q), (0, 4));
+    // The groups of `tens` are calculated, so no index leads to their rows.
+    assert_eq!(p.run("n(9001, 1, 1).", q), (2, 2));
+    assert_eq!(p.run("update n(id: 5, v: 7).", q), (2, 2));
+    // Rows of 400 of 900 groups.
+    assert_eq!(
+        p.run("update n(id: I, v: 0) :- n(id: I), I < 400.", q),
+        (1, 3)
+    );
+}
+
+/// The rows that `ANALYZE` counted in each table.
+fn counted(db: &Db<TursoConn>) -> Vec<(String, i64)> {
+    let mut out = std::collections::BTreeMap::new();
+    let sql = "SELECT tbl, stat FROM sqlite_stat1 WHERE tbl NOT LIKE '\\_dl%' ESCAPE '\\'";
+    let _ = db.conn().query(sql, &[], &mut |r| {
+        let stat = r.get_text(1)?;
+        let n = stat.split(' ').next().unwrap().parse().unwrap();
+        out.insert(r.get_text(0)?, n);
+        Ok(())
+    });
+    out.into_iter().collect()
+}
+
+fn index_names(db: &Db<TursoConn>) -> Vec<String> {
+    let mut out = Vec::new();
+    let sql = "SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE '\\_dl\\_%' \
+               ESCAPE '\\' AND name LIKE '%.%' ORDER BY name";
+    db.conn()
+        .query(sql, &[], &mut |r| {
+            out.push(r.get_text(0)?);
+            Ok(())
+        })
+        .unwrap();
+    out
+}
+
+#[test]
+fn tables_are_counted_when_they_change_much() {
+    let mut db = db();
+    let own = |v: &[(&str, i64)]| -> Vec<(String, i64)> {
+        v.iter().map(|(t, n)| (t.to_string(), *n)).collect()
+    };
+    db.run(".rel big(id: int, k: int) key id .rel small(k: int, t: text) key k small(1, a).")
+        .unwrap();
+    let rows = |a: i64, b: i64| (a..b).map(|i| vec![Value::Int(i), Value::Int(i % 50)]);
+    db.insert("big", rows(0, 400)).unwrap();
+    let q = "?- small(K, a), big(I, K).";
+    db.run(q).unwrap();
+    assert_eq!(counted(&db), []);
+    db.insert("big", rows(400, 1000)).unwrap();
+    // Facts alone don't need it, and in a transaction it can't be.
+    db.run("small(2, b).").unwrap();
+    assert_eq!(counted(&db), []);
+    db.run(q).unwrap();
+    // The small one too.
+    assert_eq!(counted(&db), own(&[("big", 1000), ("small", 2)]));
+    db.insert("big", rows(1000, 1900)).unwrap();
+    db.run(q).unwrap();
+    assert_eq!(counted(&db), own(&[("big", 1000), ("small", 2)]));
+    db.insert("big", rows(1900, 2000)).unwrap();
+    let mut tx = db.begin().unwrap();
+    assert_eq!(tx.run(q).unwrap()[0].rows.len(), 40);
+    tx.commit().unwrap();
+    assert_eq!(counted(&db), own(&[("big", 2000), ("small", 2)]));
+    // One that is new later, however small.
+    db.run(".rel late(k: int) late(1).").unwrap();
+    db.run("?- late(K), big(I, K).").unwrap();
+    assert_eq!(
+        counted(&db),
+        own(&[("big", 2000), ("late", 1), ("small", 2)])
+    );
+}
+
+#[test]
+fn joins_get_indexes() {
+    let mut db = db();
+    db.run(
+        ".rel big(id: int, k: int, t: text) key id .rel other(id: big, k: int) key id
+         .rel tiny(k: int, t: text) key k tiny(1, a). tiny(2, b).",
+    )
+    .unwrap();
+    let row = |i: i64| vec![Value::Int(i), Value::Int(i % 100)];
+    let long = (0..2000).map(|i| [row(i), vec!["x".into()]].concat());
+    db.insert("big", long).unwrap();
+    db.insert("other", (0..1500).map(row)).unwrap();
+    // Nothing to join, or the key leads there.
+    for _ in 0..3 {
+        db.run("?- big(k: 5, id: I). ?- other(I, _), big(I, _, _). ?- tiny(K, T), other(X, _), X = K + 0.")
+            .unwrap();
+    }
+    assert!(index_names(&db).is_empty());
+    let q = "?- tiny(K, a), big(I, K, x).";
+    let first = show(&db.run(q).unwrap()[0].rows);
+    db.run("?- tiny(K, _).").unwrap();
+    assert!(index_names(&db).is_empty());
+    db.run(q).unwrap();
+    assert_eq!(show(&db.run(q).unwrap()[0].rows), first);
+    assert_eq!(index_names(&db), ["_dl_big.k"]);
+    assert_eq!(first.len(), 20);
+    assert!(db.explain(q).unwrap().contains("_dl_big.k"));
+    // Another query that it is good for, one with `not`, and one in a rule.
+    db.run("lone(K) :- tiny(K, _), not other(k: K).").unwrap();
+    for _ in 0..3 {
+        db.run("?- tiny(K, b), big(I, K, T). ?- lone(K).").unwrap();
+    }
+    assert_eq!(index_names(&db), ["_dl_big.k", "_dl_other.k"]);
+}
+
+/// `as of` reads the present and the past together, or copies both. Both ways
+/// find the same.
+#[test]
+fn as_of_in_parts() {
+    let mut db = db();
+    db.run(
+        ".rel stock(id: int, shop: text, n: int?) key id .rel road(a: text, b: text)
+         .rel shop(name: text, city: text) key name
+         stock(1, a, 5). stock(2, a, null). stock(3, b, 7). stock(4, c, 9).
+         road(a, b). road(b, c). shop(a, york). shop(b, york). shop(c, bath).",
+    )
+    .unwrap();
+    db.run(
+        "to(A, B) :- road(A, B). to(A, C) :- to(A, B), road(B, C).
+         .rel near(b: text, n: int) key b merge min(n)
+         near(a, 0) :- road(a, _). near(C, N) :- near(B, M), road(B, C), N = M + 1.
+         total(S, sum(N), count()) :- stock(_, S, N).
+         bare(S) :- shop(S, _), not stock(shop: S).
+         each(S, count()) :- stock(_, S, _). every(count()) :- road(_, _).
+         out(A, count(), min(B)) :- road(A, B). two(S, count(), sum(N)) :- stock(_, S, N), stock(_, S, _).
+         none(C, count()) :- shop(S, C), not stock(shop: S, n: null).
+         most(max(N), S) :- total(S, N, _), shop(S, _). dear(sum(N * 2)) :- stock(_, S, N), S != b.
+         pair(I, J) :- stock(I, S, _), stock(J, S, _), I < J.
+         far(I, C) :- stock(I, S, _), to(S, T), shop(T, C), not road(T, S).",
+    )
+    .unwrap();
+    for change in [
+        "update stock(id: 1, n: 6). delete stock(id: 4).",
+        "road(c, a). delete road(a, b). road(a, d).",
+        "update stock(id: 1, shop: c). stock(5, a, 1). update shop(b, bath).",
+        "delete stock(id: 5). road(a, b).",
+        "stock(4, c, 9). stock(5, b, 2). update stock(id: 1, n: null).",
+        "delete stock(shop: a). delete road(_, _). shop(d, hull).",
+    ] {
+        db.run(change).unwrap();
+    }
+    let queries = [
+        "stock(I, S, N)",
+        "stock(I, S, null)",
+        "stock(id: 1, shop: S)",
+        "stock(id: 1)",
+        "stock(I, S, _), shop(S, C)",
+        "shop(S, C), not stock(shop: S)",
+        "to(a, X)",
+        "to(X, Y)",
+        "near(X, N)",
+        "total(S, N, C)",
+        "bare(S)",
+        "pair(I, J)",
+        "far(I, C)",
+        "stock(A, S, _), stock(B, S, _), stock(C, S, _), stock(D, S, _), A < B",
+        "stock(I, S, N) order by N desc, I limit 2",
+        "total(S, N, _), stock(I, S, _)",
+        "each(S, C)",
+        "each(a, C)",
+        "every(C)",
+        "out(A, C, B)",
+        "two(S, C, N)",
+        "none(C, N)",
+        "most(N, S)",
+        "dear(N)",
+        "total(S, N, C), not each(S, C)",
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for at in 1..=7 {
+        for q in queries {
+            let q = format!("?- {q} as of $at.");
+            let mut ask = |copies: bool| {
+                db.set_copies(copies);
+                let found = db.run_with(&q, &[("at", Value::Int(at))]);
+                let rows = found
+                    .unwrap_or_else(|e| panic!("{q} {at}: {e}"))
+                    .remove(0)
+                    .rows;
+                match q.contains("order by") {
+                    true => rows.iter().map(|r| format!("{r:?}")).collect(),
+                    false => show(&rows),
+                }
+            };
+            let copied = ask(true);
+            assert_eq!(ask(false), copied, "{q} {at}");
+            seen.insert((q.clone(), copied));
+        }
+    }
+    // Most of them differ over time.
+    assert!(seen.len() > 90, "{}", seen.len());
+}
+
+#[test]
+fn rules_cannot_add_to_optional_columns() {
+    let conn = TursoConn::open(":memory:").unwrap();
+    conn.execute_batch("CREATE TABLE t (a INTEGER)").unwrap();
+    let mut db = Db::open(conn).unwrap();
+    let e = db
+        .run(".rel t(a: int?) table \"t\" t(1) :- t(2).")
+        .unwrap_err();
+    assert!(e.message.contains("a column that can be null, `a`"), "{e}");
+}
+
+/// Rules for a relation that has facts too.
+#[test]
+fn rules_add_to_facts() {
+    let mut db = db();
+    let all = |db: &mut Db<TursoConn>, q: &str| {
+        show(&db.run(q).unwrap_or_else(|e| panic!("{q}: {e}"))[0].rows)
+    };
+    db.run(
+        ".rel friend(a: text, b: text) .rel person(name: text, boss: person?) key name
+         .rel road(a: int, b: int) .rel knows(who: person, whom: person)
+         friend(ann, bob). friend(cat, dan). friend(A, B) :- friend(B, A).
+         person(ann, null). person(bob, ann). knows(ann, ann). knows(A, B) :- person(A, B).
+         road(1, 2). road(2, 3). road(A, C) :- road(A, B), road(B, C).
+         alone(P) :- person(P, _), not friend(a: P).
+         n(A, count()) :- friend(A, _).",
+    )
+    .unwrap();
+    let both = ["ann|bob", "bob|ann", "cat|dan", "dan|cat"];
+    assert_eq!(all(&mut db, "?- friend(X, Y)."), both);
+    assert_eq!(all(&mut db, "?- friend(b: ann, a: X)."), ["bob"]);
+    assert_eq!(all(&mut db, "?- road(1, X)."), ["2", "3"]);
+    assert_eq!(all(&mut db, "?- friend+(ann, X)."), ["ann", "bob"]);
+    assert!(all(&mut db, "?- alone(X).").is_empty());
+    assert_eq!(all(&mut db, "?- n(X, 1).").len(), 4);
+    // A reference stays one.
+    assert_eq!(
+        all(&mut db, "?- knows(A, B), person(B, null)."),
+        ["ann|ann", "bob|ann"]
+    );
+    // A fact that a rule gives too, and what is left when it goes.
+    db.run("friend(bob, ann).").unwrap();
+    assert_eq!(all(&mut db, "?- friend(X, Y)."), both);
+    let log = db.log().unwrap().len();
+    db.run("delete friend(ann, bob).").unwrap();
+    assert_eq!(all(&mut db, "?- friend(X, Y)."), both);
+    db.run("delete friend(X, Y) :- friend(Y, X), Y = ann.")
+        .unwrap();
+    assert_eq!(all(&mut db, "?- friend(X, Y)."), ["cat|dan", "dan|cat"]);
+    assert_eq!(all(&mut db, "?- alone(X)."), ["ann", "bob"]);
+    assert_eq!(all(&mut db, &format!("?- friend(X, Y) as of {log}.")), both);
+    // Stored, also after it is opened again.
+    let file = std::env::temp_dir().join(format!("dl-both-{}.db", std::process::id()));
+    let open = || Db::open(TursoConn::open(file.to_str().unwrap()).unwrap()).unwrap();
+    let mut db = open();
+    db.run(".rel e(a: int, b: int) e(1, 2). e(A, B) :- e(B, A). .store e .store e")
+        .unwrap();
+    assert_eq!(all(&mut db, "?- e(X, Y)."), ["1|2", "2|1"]);
+    db.run("e(5, 2).").unwrap();
+    assert_eq!(all(&mut db, "?- e+(1, X)."), ["1", "2", "5"]);
+    assert_eq!(db.store_counts(), (1, 1));
+    drop(db);
+    let mut db = open();
+    assert_eq!(all(&mut db, "?- e(X, 2)."), ["1", "5"]);
+    // Another shape needs its rule again.
+    let e = db.run(".change e(b: int, a: int)").unwrap_err().to_string();
+    assert!(e.contains("give those rules again"), "{e}");
+    db.run(".change e(b: int, a: int) e(X, Y) :- e(b: Y, a: X), X > 1.")
+        .unwrap();
+    assert_eq!(all(&mut db, "?- e(a: X, b: Y)."), ["1|2", "2|5", "5|2"]);
+    assert_eq!(db.drop_rules("e").unwrap(), 1);
+    assert_eq!(all(&mut db, "?- e(a: X, b: Y)."), ["1|2", "5|2"]);
+    drop(db);
+    assert_eq!(all(&mut open(), "?- e(a: X, b: Y)."), ["1|2", "5|2"]);
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", file.display()));
+    }
+}
+
+#[test]
+fn rules_that_cannot_add_to_facts() {
+    for (src, want) in [
+        (".rel t(a: int) key a t(1) :- t(2).", "it has a key"),
+        (
+            ".rel t(a: int) t(sum(X)) :- t(X).",
+            "`t` must be a relation of its own",
+        ),
+        (
+            ".rel t(a: int) t(X) :- s(X). s(X) :- t(X), not t(3).",
+            "depends on `not t`",
+        ),
+        (
+            ".rel t(a: int) t(1). t(b) :- t(1).",
+            "doesn't fit t.a, which is int",
+        ),
+        (".rel t(a: int) t(1, 2) :- t(1).", "`t` has 1 columns"),
+        (".rel t(a: int) t(X) :- t(1).", "`X`"),
+        (".rel t(a: int) .rel u(b: text) t(X) :- u(X).", "t.a is int"),
+    ] {
+        let e = db().run(src).unwrap_err().to_string();
+        assert!(e.contains(want) && !e.contains(" all`"), "{src}: {e}");
+    }
+}
+
+/// A value that is only passed on, against a plain search from every start.
+#[test]
+fn the_smallest_value_spreads() {
+    let mut x = 88_172_645_463_325_252u64;
+    let mut die = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n) as i64
+    };
+    for round in 0..60 {
+        let n = 2 + die(14) as u64;
+        let links: Vec<(i64, i64)> = (0..die(24)).map(|_| (die(n), die(n))).collect();
+        let starts: Vec<(i64, i64)> = (0..n as i64)
+            .map(|k| (k, die(9)))
+            .filter(|s| s.1 < 6)
+            .collect();
+        let (both, max) = (round % 2 == 0, round % 3 == 0);
+        let how = if max { "max" } else { "min" };
+        let mut src = format!(
+            ".rel link(a: text, b: text) .rel start(k: text, v: int) key k .rel stop(k: text)
+             .rel got(v: int, k: text) key k merge {how}(v)
+             got(V, K) :- start(K, V). got(V, B) :- got(V, A), link(A, B), not stop(B).
+             total(count()) :- got(_, _)."
+        );
+        if both {
+            src += "got(V, A) :- link(A, B), got(V, B), A != B, not stop(A).";
+        }
+        let stop = die(n);
+        src += &format!("stop(k{stop}).");
+        links
+            .iter()
+            .for_each(|(a, b)| src += &format!("link(k{a}, k{b})."));
+        starts
+            .iter()
+            .for_each(|(k, v)| src += &format!("start(k{k}, {v})."));
+        let mut want: std::collections::BTreeMap<i64, i64> = starts.iter().copied().collect();
+        loop {
+            let old = want.clone();
+            for (a, b) in &links {
+                let ways = [(*a, *b), (*b, *a)];
+                for (a, b) in &ways[..if both { 2 } else { 1 }] {
+                    if let (Some(v), true) = (want.get(a).copied(), *b != stop) {
+                        let w = want.entry(*b).or_insert(v);
+                        *w = if max { v.max(*w) } else { v.min(*w) };
+                    }
+                }
+            }
+            if old == want {
+                break;
+            }
+        }
+        let mut want: Vec<String> = want.iter().map(|(k, v)| format!("{v}|k{k}")).collect();
+        want.sort();
+        let mut db = db();
+        db.set_spread_from(round % 3);
+        if round % 5 == 0 {
+            src += ".store got";
+        }
+        db.run(&src).unwrap();
+        assert_eq!(
+            show(&db.run("?- got(V, K).").unwrap()[0].rows),
+            want,
+            "{src}"
+        );
+        let one = show(&db.run("?- got(V, k1).").unwrap()[0].rows);
+        let of: Vec<&str> = want.iter().filter_map(|w| w.strip_suffix("|k1")).collect();
+        assert_eq!(one, of, "{src}");
+        // A stored one goes on from there.
+        db.run("start(k99, 3). link(k99, k0).").unwrap();
+        let more = db.run("?- got(V, k99).").unwrap();
+        if !both {
+            assert_eq!(show(&more[0].rows), ["3"]);
+        }
+    }
+}
+
+/// The same for keys from tables that compare texts in their own way, or keep
+/// whole numbers as reals.
+#[test]
+fn the_smallest_value_spreads_through_existing_tables() {
+    let mut db = db();
+    db.set_spread_from(0);
+    db.conn()
+        .execute_batch(
+            "CREATE TABLE t (a TEXT COLLATE NOCASE NOT NULL, b TEXT COLLATE NOCASE NOT NULL);
+             INSERT INTO t VALUES ('x', 'Y'), ('y', 'z'), ('Y', 'w');
+             CREATE TABLE n (a REAL NOT NULL, b NUMERIC NOT NULL);
+             INSERT INTO n VALUES (1, 2), (2, 3), (5, 6);",
+        )
+        .unwrap();
+    // The same with a second recursive atom, which goes through the loop.
+    for (table, ty) in [("t", "text"), ("n", "int")] {
+        let src = format!(
+            ".rel {table}(a: {ty}, b: {ty}) table \"{table}\"
+             .rel p{table}(k: {ty}, c: {ty}) key k merge min(c)
+             .rel q{table}(k: {ty}, c: {ty}) key k merge min(c)
+             p{table}(A, A) :- {table}(A, _). p{table}(B, C) :- p{table}(A, C), {table}(A, B).
+             q{table}(A, A) :- {table}(A, _). q{table}(B, C) :- q{table}(A, C), {table}(A, B).
+             q{table}(B, C) :- q{table}(B, C), q{table}(B, _)."
+        );
+        if table == "n" {
+            let e = db.run(&src).unwrap_err().to_string();
+            assert!(e.contains("n.a is declared int"), "{e}");
+            continue;
+        }
+        db.run(&src).unwrap();
+        for of in ["p", "q"] {
+            let found = db.run(&format!("?- {of}{table}(K, C).")).unwrap();
+            let want = ["Y|Y", "w|Y", "x|x", "y|y", "z|y"];
+            assert_eq!(show(&found[0].rows), want);
+        }
+    }
+}
+
+/// Keys that may be missing, keys and values of each type, and rules with more in
+/// them, against the loop, which one more rule asks for.
+#[test]
+fn the_smallest_value_spreads_for_all_types() {
+    let types: [(&str, [&str; 4]); 6] = [
+        ("int", ["1", "2", "3", "4"]),
+        ("text", ["\"a\"", "\"B\"", "\"b\"", "\"\""]),
+        (
+            "date",
+            [
+                "date(\"2024-01-01\")",
+                "date(\"2024-01-02\")",
+                "date(\"1969-12-31\")",
+                "date(\"2030-05-05\")",
+            ],
+        ),
+        (
+            "time",
+            [
+                "time(\"2024-01-01T00:00:00Z\")",
+                "time(\"2024-01-01T00:00:01Z\")",
+                "time(\"1969-12-31T23:00:00Z\")",
+                "time(\"2030-05-05T10:00:00Z\")",
+            ],
+        ),
+        (
+            "uuid",
+            [
+                "uuid(\"00000000-0000-0000-0000-000000000001\")",
+                "uuid(\"00000000-0000-0000-0000-000000000002\")",
+                "uuid(\"a0000000-0000-0000-0000-000000000003\")",
+                "uuid(\"f0000000-0000-0000-0000-000000000004\")",
+            ],
+        ),
+        ("real", ["0.1", "2.0", "-1.5", "1e300"]),
+    ];
+    let mut refused = Vec::new();
+    for (kt, k) in &types {
+        for (vt, v) in &types {
+            for how in ["min", "max"] {
+                let mut db = db();
+                db.set_spread_from(0);
+                let mut src = format!(
+                    ".rel link(a: {kt}?, b: {kt}?, id: int) key id .rel start(k: {kt}, v: {vt}) .rel stop(k: {kt})\n"
+                );
+                for r in ["quick", "loop"] {
+                    src += &format!(
+                        ".rel {r}(k: {kt}, v: {vt}) key k merge {how}(v)
+                         {r}(K, V) :- start(K, V).
+                         {r}(B, V) :- {r}(A, V), link(A, B, _), not stop(B).
+                         {r}({}, V) :- {r}(A, V), link(A, _, _), A != {}.\n",
+                        k[3], k[1]
+                    );
+                }
+                src += "loop(K, V) :- loop(K, V), loop(K, _).\n";
+                for (a, b) in [
+                    (k[0], k[1]),
+                    (k[1], k[2]),
+                    (k[2], k[0]),
+                    ("null", k[1]),
+                    (k[2], "null"),
+                ] {
+                    let id = src.len();
+                    src += &format!("link({a}, {b}, {id}).\n");
+                }
+                src += &format!(
+                    "start({}, {}). start({}, {}). stop({}).",
+                    k[0], v[0], k[2], v[2], k[1]
+                );
+                if let Err(e) = db.run(&src) {
+                    refused.push(format!("{kt} {vt}: {e}"));
+                    continue;
+                }
+                let mut ask = |r: &str| show(&db.run(&format!("?- {r}(K, V).")).unwrap()[0].rows);
+                let quick = ask("quick");
+                assert_eq!(quick, ask("loop"), "{src}");
+                assert!(quick.len() > 1, "{src}");
+            }
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "{} refused: {}",
+        refused.len(),
+        refused[0]
+    );
+}
+
+/// An index that a query got goes when no query has used it for many changes, and
+/// comes back.
+#[test]
+fn unused_indexes_go() {
+    let mut db = db();
+    db.run(
+        ".rel big(id: int, k: int, t: text) key id .rel tiny(k: int, t: text) key k
+         tiny(1, a).",
+    )
+    .unwrap();
+    let row = |i: i64| vec![Value::Int(i), Value::Int(i % 100), "x".into()];
+    db.insert("big", (0..2000).map(row)).unwrap();
+    let join = "?- tiny(K, a), big(I, K, x).";
+    let ask = |db: &mut Db<TursoConn>, q: &str| {
+        for _ in 0..3 {
+            assert_eq!(db.run(q).unwrap()[0].rows.len(), 20);
+        }
+    };
+    ask(&mut db, join);
+    let both = ["_dl_big.k"];
+    db.conn()
+        .execute_batch("CREATE INDEX \"_dl_big.mine\" ON big (t)")
+        .unwrap();
+    let both = [both[0], "_dl_big.mine"];
+    assert_eq!(index_names(&db), both);
+    let update = |db: &mut Db<TursoConn>| {
+        db.run("update big(id: I, t: y) :- big(id: I), I < 600. update big(id: I, t: x) :- big(id: I), I < 600.")
+            .unwrap();
+        assert_eq!(db.changed(), 1200);
+    };
+    // Used between the changes, also by a query that would not ask for it.
+    for q in [join, "?- big(I, 5, _)."] {
+        db.run("update big(id: I, t: x) :- big(id: I), I < 900.")
+            .unwrap();
+        ask(&mut db, q);
+    }
+    let mut other = Db::open(db.conn().reconnect().unwrap()).unwrap();
+    ask(&mut other, join);
+    assert_eq!(index_names(&db), both);
+    // Undone changes count for nothing.
+    let mut tx = db.begin().unwrap();
+    tx.run("update big(id: I, t: y) :- big(id: I), I >= 0.")
+        .unwrap();
+    tx.rollback();
+    assert_eq!(index_names(&db), both);
+    update(&mut db);
+    assert_eq!(
+        index_names(&db),
+        ["_dl_big.mine"],
+        "one that isn't ours stays"
+    );
+    // A connection that knew it notices.
+    ask(&mut other, join);
+    ask(&mut other, join);
+    assert_eq!(index_names(&db), both);
+    // How long it was idle is known after opening again.
+    let first = "update big(id: I, t: y) :- big(id: I), I < 600.";
+    other.run(first).unwrap();
+    let mut again = Db::open(db.conn().reconnect().unwrap()).unwrap();
+    assert_eq!(index_names(&db), both);
+    again
+        .run("update big(id: I, t: x) :- big(id: I), I < 600.")
+        .unwrap();
+    assert_eq!(index_names(&db), ["_dl_big.mine"]);
+}
+
+/// Of everything, from the old total and the changes.
+#[test]
+fn stored_totals_follow() {
+    let mut p = Pair::new(
+        ".rel n(id: int, k: int, v: int?) key id .rel ok(k: int) key k
+         .rel t(k: int, on: date, x: real)
+         all(count(), sum(V)) :- n(v: V). rows(count()) :- n(id: _).
+         only(sum(V)) :- n(v: V), V != 3. ends(min(V), max(V)) :- n(v: V).
+         join(count(), sum(V * 2), max(K)) :- n(_, K, V), ok(K).
+         bad(count()) :- n(_, K, _), not ok(K). self(count()) :- n(_, K, _), n(_, K, _).
+         kinds(count(V)) :- n(v: V). reals(sum(X)) :- t(_, _, X).
+         days(min(D), max(D), max(X)) :- t(_, D, X).
+         read(C) :- rows(C). some(X) :- ends(X, _).",
+        ".store all .store rows .store only .store ends .store join .store bad
+         .store self .store kinds .store reals .store days .store read .store some",
+    );
+    let q = "?- all(A, B).;?- rows(A).;?- only(A).;?- ends(A, B).;?- join(A, B, C).;\
+             ?- bad(A).;?- self(A).;?- kinds(A).;?- reals(A).;?- days(A, B, C).;?- read(A).;?- some(A).";
+    p.run("n(0, 0, 0). ok(0). t(1, date(\"2020-01-01\"), 0.1).", q);
+    // All but `self`, `kinds`, and what is not in a single atom.
+    let (followed, made) = p.run("n(1, 0, 5).", q);
+    assert!(followed >= 8 && made <= 2, "{followed} {made}");
+    let mut x = 88_172_645_463_325_252u64;
+    let mut die = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n) as i64
+    };
+    let mut all = 0;
+    for _ in 0..40 {
+        let mut change = String::new();
+        for _ in 0..=die(3) {
+            let (id, k) = (die(6), die(3));
+            let v = match die(6) {
+                0 => "null".to_string(),
+                v => (v - 3).to_string(),
+            };
+            change += &match die(8) {
+                0..=2 => format!("delete n({id}, _, _). n({id}, {k}, {v}). "),
+                3 => format!("delete n({id}, _, _). "),
+                4 => format!("delete n(_, {k}, _). "),
+                5 => format!("ok({k}). "),
+                6 => format!("delete ok({k}). "),
+                _ => format!(
+                    "delete t({k}, _, _). t({k}, date(\"2020-01-0{}\"), {}.1). ",
+                    id + 1,
+                    k
+                ),
+            };
+        }
+        all += p.run(&change, q).0;
+    }
+    assert!(all > 160, "{all}");
+    // Too large, and back again.
+    p.run("n(7, 0, 9223372036854775807). n(8, 0, 9). n(9, 0, 9).", q);
+    p.run("delete n(7, _, _).", q);
+    p.run("delete n(_, _, _). delete t(_, _, _).", q);
+    p.run("n(1, 1, 1).", q);
+}
+
+/// A count of nothing gives no row, also if something changed that it reads.
+#[test]
+fn stored_totals_of_nothing() {
+    let mut p = Pair::new(
+        ".rel n(id: int, k: int) key id .rel ok(k: int) key k
+         c(count()) :- n(_, K), ok(K). s(sum(K)) :- n(_, K), ok(K).
+         b(count()) :- n(_, K), K > 5. m(max(K), count()) :- n(_, K), ok(K).",
+        ".store c .store s .store b .store m",
+    );
+    let q = "?- c(X).;?- s(X).;?- b(X).;?- m(X, Y).";
+    p.run("ok(1).", q);
+    for change in [
+        "n(1, 0).",
+        "n(2, 1).",
+        "n(3, 9).",
+        "delete n(2, _).",
+        "update n(1, 1).",
+        "delete ok(1).",
+        "ok(0). ok(9).",
+        "delete n(_, _).",
+    ] {
+        p.run(change, q);
     }
 }

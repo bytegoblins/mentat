@@ -16,8 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{
-    each_var, Agg, Arith, AsOf, Atom, Case, Change, Decl, End, Expr, Func, Kind, Lit, Op, Query,
-    Rel, Row, Rows, Rule, Step, Steps, Term, When, BASE, EDGE, NODE, V, VARS,
+    day_of, each_var, Agg, Arith, AsOf, Atom, Case, Change, Decl, End, Expr, Func, Kind, Lit, Op,
+    Part, Query, Rel, Row, Rows, Rule, Step, Steps, Term, When, BASE, DAY, EDGE, NODE, V, VARS,
 };
 
 /// Why a program is refused.
@@ -83,6 +83,18 @@ fn whole(i: Option<i128>) -> V {
     v
 }
 
+/// The same for a day or a time, outside the years 1 to 9999.
+fn dated(v: V) -> V {
+    let day = match &v {
+        V::Date(n) => *n,
+        V::Time(n) => n.div_euclid(DAY),
+        _ => 0,
+    };
+    let (wide, lost) = WIDE.get();
+    WIDE.set((wide || !(-719_162..=2_932_896).contains(&day), lost));
+    v
+}
+
 /// The whole table, one cell for each two beginnings.
 pub fn distance(a: &str, b: &str) -> i64 {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
@@ -120,7 +132,36 @@ fn calc(e: &Expr, env: &Env) -> Option<V> {
                 Func::Distance => V::Int(distance(&a, &b)),
             }
         }
+        Expr::Part(p, a) => {
+            let v = calc(a, env)?;
+            let day = match &v {
+                V::Date(n) => *n,
+                V::Time(n) => n.div_euclid(DAY),
+                v => panic!("{p:?} of {v:?}"),
+            };
+            match (p, v) {
+                (Part::Date, _) => V::Date(day),
+                (Part::Micros, V::Time(n)) => V::Int(n),
+                (Part::Year, _) => V::Int(day_of(day).0),
+                (Part::Month, _) => V::Int(day_of(day).1),
+                (Part::Day, _) => V::Int(day_of(day).2),
+                (p, v) => panic!("{p:?} of {v:?}"),
+            }
+        }
         Expr::Calc(op, a, b) => match (calc(a, env)?, calc(b, env)?) {
+            (V::Date(d), V::Date(e)) => V::Int(d - e),
+            // Whole seconds, without the fraction.
+            (V::Time(d), V::Time(e)) => V::Int((d - e) / 1_000_000),
+            (V::Date(d), V::Int(n)) if *op == Arith::Sub => dated(V::Date(d.saturating_sub(n))),
+            (V::Date(d), V::Int(n)) | (V::Int(n), V::Date(d)) => {
+                dated(V::Date(d.saturating_add(n)))
+            }
+            (V::Time(d), V::Int(n)) if *op == Arith::Sub => {
+                dated(V::Time(d.saturating_sub(n.saturating_mul(1_000_000))))
+            }
+            (V::Time(d), V::Int(n)) | (V::Int(n), V::Time(d)) => {
+                dated(V::Time(d.saturating_add(n.saturating_mul(1_000_000))))
+            }
             (a, b) if a.whole().is_some() && b.whole().is_some() => {
                 let (a, b) = (a.whole()?, b.whole()?);
                 whole(match op {
@@ -411,7 +452,7 @@ fn blank() -> Env {
     std::array::from_fn(|_| None)
 }
 
-fn columns(body: &[Lit]) -> Vec<usize> {
+pub fn columns(body: &[Lit]) -> Vec<usize> {
     let mut vars: Vec<usize> = Vec::new();
     let mut add = |v: usize| {
         if !vars.contains(&v) {

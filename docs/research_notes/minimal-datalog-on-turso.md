@@ -108,7 +108,12 @@ tables, against 0.03 ms on `datoms`.
   producing longer ones for ever. This is the concrete reason to own the loop.
 - Keeping the round costs little and gives provenance: one path to a node was
   read back in 18 ms by stepping down through the rounds.
-- Components should use a union-find in Rust instead (Soufflé's `eqrel`).
+- Components and shortest paths leave the loop after 5,000 rows: `spread.rs` settles
+  the smallest value first, in memory (Dijkstra). Distances from one node take 0.57 s
+  instead of 2.59, and between two nodes 1.30 instead of 5.39.
+- For components that is quicker still: `spread.rs` only passes the smallest value on, in
+  memory. All 100k nodes take 1.7 s instead of 10.0, and a chain of 2,000 nodes 24 ms
+  instead of 12.2 s, since the loop needs a round for each step.
 - The `OR` form is slow when there are many rounds, because each one rescans the
   whole relation. With few rounds the two forms tie.
 - Rowid deltas are valid only inside one fixpoint run, on an insert-only
@@ -386,9 +391,33 @@ Stored: looking up `left` or `comp` takes 0.2 to 3 ms; filling them takes 5 and 
 once, and took the file from 11 to 39 MB. On the Pokédex the obvious Q1b takes 1.4 ms
 instead of 89, but the first query after opening takes 134 ms, to check 624,000 rows.
 
+### Less waiting (2026-12-24)
+
+| | Before | Now |
+|---|---|---|
+| Shortest paths from one node to all, 100,000 nodes and 300,000 edges | 2.6 s | 0.6 s |
+| Connected components, same size | 10.0 s | 1.7 s |
+| `as of` for the sum of one group, 200,000 rows | 128 ms | 14 ms |
+| First query after opening, 624,000 rows | 102 to 128 ms | 10 to 15 ms, up to 40 after many small writes |
+| `match` that finds 71,000 of 100,000 texts | 90 ms | 19 ms |
+| Making the index for `match`, 100,000 texts | 0.79 s | 0.55 s |
+| Its size | 11.9 MB | 9.3 MB |
+
+- **Nothing in the file tells that another program wrote to it.** Turso doesn't keep
+  SQLite's change counter, and SQLite doesn't raise it in WAL mode. A checksum doesn't
+  help, since reading the rows is most of the time: hashing takes about a third.
+- **So triggers write it down** (`seal.rs`), for each table that a stored result or an
+  index for `match` reads. Left to do their work they cost 1.8 µs a row, so our own
+  transactions switch them off with a flag, and take them away after 1,000 rows. One
+  row then takes 0.28 ms instead of 0.24, 900 rows 5.0 instead of 3.1, and 5,000 rows
+  19.6 instead of 15.3. Small tables have them too: without them, SQL
+  from another connection went unnoticed.
+- **Turso's `INSERT` takes some 440 ns a row**, also from another table. So a `match`
+  that finds much reads the relation and adds the scores in Rust.
+- **`SELECT DISTINCT` goes away** where the answer has a key of every atom.
+- **The numbers of texts** are kept as runs. After a first load that is one row.
+
 ## Next steps
 
-1. Fulltext columns, and results that follow insertions instead of `frozen`.
-2. Any time: importing a database with history, rules that add to a stored relation,
-   a union-find for components, counting the starts before recursing from them,
+See `TODO.md`. Any time: importing a database with history, counting the starts before recursing from them,
    paths with alternatives and inverses.

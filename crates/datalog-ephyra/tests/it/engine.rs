@@ -11,20 +11,21 @@
 //! Doing the same to a real database, and comparing after every step.
 
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use ephyra::{assume, classify, signature, Report, TestResult};
-use mentat_datalog::{Answer, Changes, Db, Error, Prepared, Transaction, Value};
+use mentat_datalog::{Answer, Changes, Db, Error, Prepared, Row as Pulled, Transaction, Value};
 use mentat_turso::TursoConn;
 use sql_traits::conn::SqlConn;
 
 use crate::gen::{calculates, calls};
 use crate::model::{
-    AsOf, Atom, Case, Change, Decl, Def, End, Lit, Query, Rel, Row, Rows, Rule, Step, Term, Text,
-    Ty, When, BASE, FIRST, OLD, V,
+    date_text, hex, time_text, uuid_text, AsOf, Atom, Case, Change, Decl, Def, End, Kind, Lit,
+    Query, Rel, Row, Rows, Rule, Step, Term, Text, Ty, When, BASE, FIRST, OLD, V,
 };
-use crate::reference::{too_large, No, TooMuch, World};
+use crate::reference::{columns, too_large, No, TooMuch, World};
 
 /// A new file for each case that opens its database again.
 pub struct Files {
@@ -40,7 +41,7 @@ impl Files {
         }
     }
 
-    fn next(&self) -> String {
+    pub fn next(&self) -> String {
         self.n.set(self.n.get() + 1);
         let path = self.dir.path().join(format!("{}.db", self.n.get()));
         path.to_str().unwrap().to_string()
@@ -63,6 +64,18 @@ fn open(conn: TursoConn, c: &Case) -> Db<TursoConn> {
     if c.facts.len().is_multiple_of(2) {
         db.set_few_starts(1);
     }
+    // And few rows many enough to finish a loop in memory.
+    if !c.facts.len().is_multiple_of(4) {
+        db.set_spread_from(1);
+    }
+    // And these small tables are worth counting, and joins an index.
+    if !c.facts.len().is_multiple_of(3) {
+        db.set_count_from(0);
+    }
+    // Whatever a `match` finds is much.
+    if !c.facts.len().is_multiple_of(3) {
+        db.set_broad_from(0);
+    }
     db
 }
 
@@ -78,6 +91,39 @@ fn rows(found: &[Vec<Value>], what: &str) -> Rows {
         panic!("a row comes twice in {all:?}");
     }
     set
+}
+
+/// The first rows, in the order that `q` wants, of those that there are.
+fn in_order(q: &Query, all: &Rows, found: &[Vec<Value>], src: &str) {
+    let found: Vec<Vec<V>> = found
+        .iter()
+        .map(|r| r.iter().map(V::from).collect())
+        .collect();
+    let limit = q.limit.unwrap_or(usize::MAX);
+    classify(limit < all.len(), "leaves rows out");
+    let mut want: Vec<Vec<V>> = all.iter().cloned().collect();
+    let same = if q.order.is_empty() {
+        found.len() == limit.min(want.len()) && found.iter().all(|r| all.contains(r))
+    } else {
+        classify(all.len() > 1, "orders rows");
+        let columns = columns(&q.body);
+        let at = |v: usize| columns.iter().position(|c| *c == v).unwrap();
+        let by: Vec<(usize, bool)> = q.order.iter().map(|o| (at(o.0), o.1)).collect();
+        // They are in the order of all columns already.
+        want.sort_by(|a, b| {
+            let one = |(i, down): &(usize, bool)| match down {
+                false => a[*i].cmp(&b[*i]),
+                true => b[*i].cmp(&a[*i]),
+            };
+            by.iter().map(one).fold(Ordering::Equal, Ordering::then)
+        });
+        want.truncate(limit);
+        found == want
+    };
+    if !same {
+        signature("other order, or other first rows");
+        panic!("found {found:?}, not {want:?}\n{src}");
+    }
 }
 
 fn refused(what: &str, want: No, e: &Error, src: &str) {
@@ -121,6 +167,8 @@ fn everything(c: &Case, w: &World) -> Vec<Query> {
             out.push(Query {
                 body: vec![Lit::Is(a)],
                 as_of: None,
+                order: Vec::new(),
+                limit: None,
             });
         }
     }
@@ -138,6 +186,7 @@ trait Side {
     fn insert(&mut self, relation: &str, rows: Vec<Vec<Value>>) -> Result<usize, Error>;
     fn drop_rules(&mut self, name: &str) -> Result<usize, Error>;
     fn what_if(&mut self, f: &mut dyn FnMut(&mut dyn Side));
+    fn prepare(&mut self, src: &str) -> Result<Prepared, Error>;
     /// For what changes nothing.
     fn db(&self) -> &Db<TursoConn>;
 }
@@ -155,6 +204,10 @@ macro_rules! side {
                 params: &[(&str, Value)],
             ) -> Result<Vec<Answer>, Error> {
                 self.run_prepared(p, params)
+            }
+
+            fn prepare(&mut self, src: &str) -> Result<Prepared, Error> {
+                self.prepare(src)
             }
 
             fn insert(&mut self, relation: &str, rows: Vec<Vec<Value>>) -> Result<usize, Error> {
@@ -235,13 +288,13 @@ impl Run<'_> {
             let old = self.prepared.contains_key(&t.src);
             classify(old, "runs a program prepared earlier");
             if !old {
-                if let Ok(p) = db.db().prepare(&t.src) {
+                if let Ok(p) = db.prepare(&t.src) {
                     self.prepared.insert(t.src.clone(), p);
                 }
             }
             match self.prepared.get_mut(&t.src) {
                 Some(p) => db.run_prepared(p, &params),
-                None => Err(db.db().prepare(&t.src).err().unwrap()),
+                None => Err(db.prepare(&t.src).err().unwrap()),
             }
         } else {
             db.run_with(&t.src, &params)
@@ -266,6 +319,11 @@ impl Run<'_> {
                     if matches!(what, "step" | "not pushed") {
                         classify(!found.is_empty(), format!("{what}: finds rows"));
                         classify(found.is_empty(), format!("{what}: finds none"));
+                    }
+                    let q = &queries[i];
+                    if !q.order.is_empty() || q.limit.is_some() {
+                        in_order(q, &w.1, &a.rows, &src);
+                        continue;
                     }
                     if w.1 != found {
                         signature(format!("{what}: wrong rows"));
@@ -456,17 +514,87 @@ impl Run<'_> {
     }
 
     /// Everything is as it should be, now and at each transaction.
+    /// Rows by their keys, with what they refer to and what refers to them.
+    /// `then`: with the state that they are of.
+    fn pull(&self, db: &mut Db<TursoConn>, then: Option<i64>) {
+        let ids = [3, 0, 9, 1, 3, 2, 4];
+        let keys = ids.map(Value::Int);
+        let pattern = "node(*, e.a(b(tag, e.b(a)), a), e.b(*))".to_string();
+        let (pattern, base) = match then {
+            None => (pattern, &self.world.base),
+            Some(n) => (
+                format!("{pattern} as of {n}"),
+                &self.world.past[n as usize - 1],
+            ),
+        };
+        let found = match db.pull(&pattern, &keys) {
+            Ok(found) => found,
+            // As for queries, which look at the reasons.
+            Err(e) if then.is_some() && e.message.contains("history") => {
+                let same = db.run(&format!("?- node(id: _), e(a: _) as of {}.", then.unwrap()));
+                assert!(same.is_err(), "pull: {e}");
+                return;
+            }
+            Err(e) if then.is_some() && e.message.contains("earlier state") => return,
+            Err(e) => panic!("pull: {e}"),
+        };
+        classify(then.is_some(), "pulls an earlier state");
+        let (nodes, edges) = (&base[0], &base[1]);
+        let node = |id: &V| nodes.iter().find(|n| n[0] == *id);
+        let value = |r: &Pulled, name: &str| V::from(r.value(name).expect("a value"));
+        for (id, found) in ids.iter().zip(found) {
+            let id = V::Int(*id);
+            let Some(want) = node(&id) else {
+                assert!(found.is_none(), "pull: {id:?} isn't there: {found:?}");
+                continue;
+            };
+            let found = found.unwrap_or_else(|| panic!("pull: {id:?} is missing"));
+            let own: Row = ["id", "tag", "w"].map(|c| value(&found, c)).to_vec();
+            assert_eq!(own, *want, "pull: {id:?}");
+            let to: Vec<&Row> = edges.iter().filter(|e| e[0] == id).collect();
+            let rows = found.rows("e.a");
+            assert_eq!(rows.len(), to.len(), "pull: e.a of {id:?}: {rows:?}");
+            for e in to {
+                let same = |r: &&Pulled| match (r.row("b"), node(&e[1])) {
+                    (None, None) => value(r, "b") == e[1],
+                    (Some(b), Some(n)) => {
+                        let back: Rows =
+                            b.rows("e.b").iter().map(|r| vec![value(r, "a")]).collect();
+                        let of = edges.iter().filter(|o| o[1] == e[1]);
+                        value(b, "tag") == n[1] && back == of.map(|o| vec![o[0].clone()]).collect()
+                    }
+                    _ => false,
+                };
+                assert!(rows.iter().any(|r| same(&r)), "pull: {e:?} not in {rows:?}");
+            }
+            let from: Rows = edges.iter().filter(|e| e[1] == id).cloned().collect();
+            let rows = found.rows("e.b").iter();
+            let rows: Vec<Row> = rows.map(|r| vec![value(r, "a"), value(r, "b")]).collect();
+            assert_eq!(
+                rows,
+                from.into_iter().collect::<Vec<_>>(),
+                "pull: e.b of {id:?}"
+            );
+        }
+    }
+
     fn look_back(&mut self, db: &mut Db<TursoConn>, past: bool) -> Result<(), TooMuch> {
+        self.pull(db, None);
         let ask = everything(self.case, &self.world);
         for push in [false, true] {
             db.set_pushdown(push);
             self.all(db, "all, at the end", &ask)?;
         }
+        // Mostly by asking for both the rows of then and those of now.
+        db.set_copies(self.case.facts.len().is_multiple_of(5));
         if !past {
             return Ok(());
         }
         let last = self.world.past.len() as i64;
         for n in (0..=last + 1).rev() {
+            if (1..=last).contains(&n) {
+                self.pull(db, Some(n));
+            }
             // One at a time, since each may be refused.
             for q in &ask {
                 let time = (1..=last).contains(&n);
@@ -474,6 +602,8 @@ impl Run<'_> {
                 for as_of in [Some(AsOf::Tx(n)), times].into_iter().flatten() {
                     let q = Query {
                         as_of: Some(as_of),
+                        order: Vec::new(),
+                        limit: None,
                         ..q.clone()
                     };
                     self.both(db, "as of", None, &[], &[q], false)?;
@@ -516,11 +646,14 @@ fn tables(c: &Case, w: &mut World) -> String {
             .map(|c| c.trim_matches('"'))
             .collect();
         let cols = cols.join("\", \"");
+        let how: Vec<&str> = decl[decl.find('(').unwrap() + 1..decl.find(')').unwrap()]
+            .split(", ")
+            .collect();
         let rows: Vec<&Row> = c.facts.iter().filter(|f| f.0 == r).map(|f| &f.1).collect();
         for (i, row) in rows.iter().enumerate() {
             let new = w.base[r].insert((*row).clone());
             let twice = i % 2 == 0 && !create.contains("KEY") && !create.contains("UNIQUE");
-            let values: Vec<String> = row.iter().map(sql).collect();
+            let values: Vec<String> = row.iter().zip(&how).map(|(v, c)| sql(v, c)).collect();
             let one = format!(
                 "INSERT INTO {table} (\"{cols}\") VALUES ({});\n",
                 values.join(", ")
@@ -532,13 +665,20 @@ fn tables(c: &Case, w: &mut World) -> String {
     out
 }
 
-fn sql(v: &V) -> String {
+/// `v` in the column that `decl` declares.
+fn sql(v: &V, decl: &str) -> String {
     match v {
         V::Null => "NULL".into(),
         V::Bool(b) => i64::from(*b).to_string(),
         V::Int(i) => i.to_string(),
         V::Real(r) => format!("{r:?}"),
         V::Text(s) => format!("'{}'", s.replace('\'', "''")),
+        V::Date(n) => format!("'{}'", date_text(*n)),
+        V::Time(n) if decl.contains("unix_ms") => (n / 1000).to_string(),
+        V::Time(n) => format!("'{}Z'", time_text(*n, 'T', 3)),
+        V::Uuid(n) if decl.contains("as text") => format!("'{}'", uuid_text(*n)),
+        V::Uuid(n) => format!("x'{}'", hex(&[*n; 16])),
+        V::Bytes(b) => format!("x'{}'", hex(b)),
         V::Wide(_) => unreachable!(),
     }
 }
@@ -604,8 +744,20 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
     let before = r.world.clone();
     r.both(&mut db, "facts", None, &facts, &[], false)?;
     r.news(&before, "facts");
+    // Another connection takes turns with this one. Watchers only hear of changes
+    // through their own.
+    let two = !c.watch && c.facts.len() % 7 < 3;
+    let second = |db: &Db<TursoConn>| open(db.conn().reconnect().unwrap(), c);
+    let mut other = two.then(|| second(&db));
+    classify(two, "two connections");
     for s in &c.steps {
         classify(true, World::label(s));
+        if let Some(o) = &mut other {
+            std::mem::swap(&mut db, o);
+        }
+        if *s == Step::Reopen {
+            other = None;
+        }
         // The questions of a step without changes, first without starting from
         // what the caller knows, then with it.
         if let Step::Run {
@@ -635,8 +787,24 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
         let before = r.world.clone();
         let (followed, made) = db.store_counts();
         r.outer_step(&mut db, s, &path)?;
+        if two && other.is_none() {
+            other = Some(second(&db));
+        }
         let after = db.store_counts();
-        classify(after.0 > followed, "stored results follow new facts");
+        let total = |s: &(Rel, _)| matches!(s.0, Rel::Def(d) if matches!(c.defs[d].kind, Kind::Agg(_)) && c.defs[d].cols.len() == 1);
+        let all_totals = !before.stores.is_empty() && before.stores.iter().all(total);
+        classify(after.0 > followed && all_totals, "stored totals follow");
+        classify(after.0 > followed, "stored results follow");
+        let sum =
+            |s: &(Rel, _)| matches!(s.0, Rel::Def(d) if matches!(c.defs[d].kind, Kind::Agg(_)));
+        let only_sums = !before.stores.is_empty() && before.stores.iter().all(sum);
+        classify(after.0 > followed && only_sums, "stored sums follow");
+        let mut bases = before.base.iter().zip(&r.world.base);
+        let fewer = bases.any(|(old, new)| !old.is_subset(new));
+        classify(
+            after.0 > followed && fewer,
+            "stored results lose what they read",
+        );
         r.news(&before, World::label(s));
         let ask = everything(c, &r.world);
         r.all(&mut db, "all", &ask)?;
@@ -645,7 +813,11 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
             "makes stored results again",
         );
     }
+    if let Some(o) = &mut other {
+        std::mem::swap(&mut db, o);
+    }
     r.look_back(&mut db, past)?;
+    drop(other);
     classify(!r.world.stores.is_empty(), "ends with stored results");
     drop(db);
     for end in ["", "-wal", "-shm"] {
@@ -694,4 +866,6 @@ fn labels(c: &Case) {
     );
     classify(bodies.iter().any(|b| calculates(b)), "calculates");
     classify(bodies.iter().any(|b| calls(b)), "looks into texts");
+    let timed = |b: &&[Lit]| crate::gen::moments(b);
+    classify(bodies.iter().any(timed), "calculates with dates or times");
 }
