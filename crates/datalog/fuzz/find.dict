@@ -1,0 +1,12 @@
+# What splits, joins or changes words, for the target `find`.
+"*"
+"~1"
+"~2"
+"\""
+" "
+# A soft hyphen, an accent of its own, and letters that change length in lower case.
+"\xc2\xad"
+"\xcc\x81"
+"\xc4\xb0"
+"\xe1\xba\x9e"
+"\xce\xa3"

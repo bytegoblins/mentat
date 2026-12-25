@@ -1,0 +1,7 @@
+# Leave most of the machine to others, also after a plain `cargo test`. To change the limits
+# of the tests see tools/limit.sh, and for building use `cargo test -j 16`.
+[build]
+jobs = 6
+
+[target.'cfg(unix)']
+runner = ["../../tools/limit.sh"]

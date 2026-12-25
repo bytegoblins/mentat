@@ -1,0 +1,2 @@
+fire "purple volc*" entie~2 x-ray
+Fire below, and a purple volcano: an Entei, an X-Ray.

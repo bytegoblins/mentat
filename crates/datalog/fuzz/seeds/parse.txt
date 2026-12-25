@@ -1,0 +1,52 @@
+.change edge(a: int, b: int) no history drop history
+.change far(a: int, n: real) key a merge min(n)
+.change person(id: int, full_name was name: text, email: text = "", x: int? = 7, b: bool = true) key id drop phone, age
+.rel big(id: int, k: int) table "Big one" frozen
+.rel dist(from: text, to: text, km: real) key from, to merge min(km)
+.rel edge(a: int, b: int)
+.rel friend(a: text, b: text)
+.rel parent(parent: text, child: text)
+.rel part(n: text, first: text) key n merge min(first)
+.rel person(id: int, name: text, phone: text?, on: time as unix, team: person) key id search name no history
+.rel seen(url: text) frozen
+.store all
+.store person
+:- edge+(N, N).
+:- person(years: A), A < 0.
+?- employee*(id: X, boss: Y), not friend(X, Y).
+?- grandparent(ann, X).
+?- item(id: I, price: P) order by P desc, I limit 10.
+?- item(id: I) order by I limit $n offset 20.
+?- note(id: I, body: B), match(B, "purple volcano*").
+?- note(id: I, body: B), match(B, $words, S) order by S desc limit 10.
+?- note(id: I, body: B), match(B, $words, Score), Score > 0.
+?- p(D, T), D < date("2026-12-31"), T = time("2026-12-31 18:00Z"), D != uuid("00112233-4455-6677-8899-aabbccddeeff"), T != bytes("00ff").
+?- p(X) limit 3.
+?- parent(ann, X) as of "2026-12-23 18:00".
+?- parent(ann, X) as of 3.
+?- parent+(ann, X).
+?- species(name: N), D = distance(N, "enteii"), D <= 2.
+?- species(name: N), ends_with(N, "eon").
+?- species(name: N), not contains(N, "a"), starts_with(N, $start).
+?- visit(on: D, at: T), D >= "2026-12-01", D < $day + 7, year(T) = 2026.
+ancestor(A, B) :- parent(A, B).
+ancestor(A, C) :- ancestor(A, B), parent(B, C).
+delete :- person(age: A), A < 0.
+delete parent(bob, _).
+dist(A, A, 0) :- road(a: A).
+dist(A, C, D) :- dist(A, B, E), road(B, C, F), D = E + F.
+edge(1, 2).
+friend(A, B) :- friend(B, A).
+friend(ann, bob).
+grandparent(A, C) :- parent(A, B), parent(B, C).
+parent(ann, bob).
+parent(bob, cat).
+part(A, A) :- road(a: A).
+part(A, F) :- part(B, F), road(A, B, _).
+part(B, B) :- road(b: B).
+part(B, F) :- part(A, F), road(A, B, _).
+person(*, boss(name, *), pet.owner(name, age), next+(name), next.up+(*)) as of "2026-12-23"
+total(S, sum(N), count()) :- sale(shop: S, n: N).
+mean(S, avg(N)) :- sale(shop: S, n: N).
+update item(id: 7, price: 3).
+update item(id: I, price: Q) :- item(id: I, price: P), Q = P * 1.1.
