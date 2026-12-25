@@ -16,10 +16,14 @@ It ships as:
   it does not yet cover everything the SQLite store does.
 - **A browser build** (`crates/wasm`): the Turso store compiled to
   `wasm32-unknown-unknown`, with a playground page in [`web/`](web/).
+- **`dl`** (`crates/datalog-cli`): the command line and terminal interface of
+  the new typed Datalog engine in `crates/datalog`. `dl DB` opens the
+  interface, `dl DB FILE...` runs files. See
+  `cargo run -p mentat_datalog_cli -- --help`.
 
-Every one of these parses queries, transactions and schema with the same
-`edn`, `core-traits` and `core` crates and compiles Datalog with the same
-algebrizer, so a query means the same thing everywhere.
+The first three parse queries, transactions and schema with the same `edn`,
+`core-traits` and `core` crates and compile Datalog with the same algebrizer,
+so a query means the same thing in each. `dl` has a language of its own.
 
 Datomic is a trademark of its owner; this project is an independent
 reimplementation of the model, not affiliated with or endorsed by Datomic.

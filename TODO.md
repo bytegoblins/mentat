@@ -34,16 +34,12 @@ Features, in the suggested order:
 - [ ] Temporary ids for new rows that refer to each other, only if missed.
 - [ ] Later: notice when SQL changed a relation with history, and refuse `as of` for the
       time before. Now it's only documented as unsupported.
-- [ ] A variable without a value while making SQL becomes `NULL` (`compile.rs`). It should
-      be an internal error.
 
 Constraints (`:- body.`). Design: `docs/reviews/datalog-constraints.md`:
 - [ ] Later: notice when SQL from outside may have broken one, and when somebody dropped an
       index that we made.
 
 Speed:
-- [ ] Fold relations that don't use themselves into the others of a recursive group: 1.5
-      to 1.8 times as fast for one program (`docs/research_notes/snaql.md`).
 - [ ] A stored sum over everything is made again if it is of reals, counts different
       values, or if several atoms of its rule read what changed.
 - [ ] Taking a text out of the index for `match` rewrites a block for each of its
@@ -58,14 +54,16 @@ Speed:
       with one, and all groups 2 to 3 times. `UNION ALL` in place of `UNION` could make
       up for that, but only for a relation that was never changed: `.change` can make a
       row of today and earlier ones equal, or two earlier ones.
-- [ ] A rule that others use several times in one query is worked out each time. Layers
-      that each use the one below twice take twice as long with each layer: 1.2 s with 12
-      of them and two rows (without optimization).
-- [ ] The number of rows is guessed from the largest `rowid` when choosing or dropping an
-      index, which is far off for negative or very large keys. And `sqlite_stat1` has a
-      line for each index, of which a partial one counts fewer rows: take the largest.
 - [ ] Limits for memory: `spread.rs` may hold 50 million links (about 1 GB) and reads on
       after giving up, and a deletion holds the numbers of all its rows.
+
+Limits:
+- [ ] A chain of about 1,000 rules, each on top of the one before, overflows the stack
+      (without optimization; 400 are fine). It should be an error, or work.
+
+Checks:
+- [ ] Later, if needed: a CI job that runs `crates/datalog/fuzz` on nightly Rust, with the
+      address sanitizer.
 
 Turso:
 - [ ] **Report a wrong result** (0.9.0-pre.9). In `n CROSS JOIN t WHERE t.rowid =

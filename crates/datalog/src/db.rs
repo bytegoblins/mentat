@@ -502,6 +502,18 @@ impl<C: SqlConn> Db<C> {
         Ok(out)
     }
 
+    /// The declarations, rules and constraints that this database holds, each as it was
+    /// written, oldest first. [`parse`] reads them.
+    pub fn source(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let sql = "SELECT source FROM _dl_source ORDER BY id";
+        self.conn.query(sql, &[], &mut |r| {
+            out.push(r.get_text(0)?);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
     /// Declarations for the tables in this database that no relation uses yet.
     /// Edit them if needed, then run them.
     pub fn propose(&mut self) -> Result<String> {
@@ -1806,20 +1818,30 @@ impl<C: SqlConn> Db<C> {
         }
         plan.each(&|p| {
             p.query.text += &end;
-            let mut limit = |n: String| match q.order.is_empty() {
-                true => p.query = std::mem::take(&mut p.query).limit(&n),
-                // The order has to be in the same query.
-                false => p.query.text += &format!(" LIMIT {n}"),
-            };
-            match &q.limit {
-                Some(T::Const(n)) => limit(n.to_string()),
+            let mut number = |t: &Option<T>| match t {
+                Some(T::Const(n)) => Some(n.to_string()),
                 Some(T::Param(name)) => {
-                    limit(format!("$p_{name}"));
                     if !p.query.params.contains(name) {
                         p.query.params.push(name.clone());
                     }
+                    Some(format!("$p_{name}"))
                 }
-                _ => {}
+                _ => None,
+            };
+            let (limit, offset) = (number(&q.limit), number(&q.offset));
+            match (limit, offset) {
+                (None, None) => {}
+                (Some(n), None) if q.order.is_empty() => {
+                    p.query = std::mem::take(&mut p.query).limit(&n);
+                }
+                // The order has to be in the same query.
+                (limit, offset) => {
+                    // In SQL, `OFFSET` can't be without `LIMIT`, and -1 is no limit.
+                    p.query.text += &format!(" LIMIT {}", limit.as_deref().unwrap_or("-1"));
+                    if let Some(n) = offset {
+                        p.query.text += &format!(" OFFSET {n}");
+                    }
+                }
             }
         });
         plan
@@ -1885,10 +1907,19 @@ impl<C: SqlConn> Db<C> {
         used: &mut BTreeSet<String>,
     ) -> Result<Answer> {
         let given = given(&ready.it.params, params, used)?;
-        if let Some(T::Param(p)) = &ready.it.limit {
-            // SQL takes that for no limit.
-            if matches!(given.get(p), Some(SqlValue::Integer(n)) if *n < 0) {
-                return Err(Error::new(check::LIMIT));
+        let number = |t: &Option<T>| match t {
+            Some(T::Const(Value::Int(n))) => Some(*n),
+            Some(T::Param(p)) => match given.get(p) {
+                Some(SqlValue::Integer(n)) => Some(*n),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (limit, offset) = (number(&ready.it.limit), number(&ready.it.offset));
+        for (word, n) in [("limit", limit), ("offset", offset)] {
+            // SQL takes that for no limit, and for no offset.
+            if n.is_some_and(|n| n < 0) {
+                return Err(check::no_number(word));
             }
         }
         let then = match at {
@@ -1919,17 +1950,11 @@ impl<C: SqlConn> Db<C> {
         };
         // Those with the best scores may be enough. If a condition leaves too few
         // of them, take all.
-        let limit = match &q.limit {
-            Some(T::Const(Value::Int(n))) => Some(*n),
-            Some(T::Param(p)) => match given.get(p) {
-                Some(SqlValue::Integer(n)) => Some(*n),
-                _ => None,
-            },
-            _ => None,
-        };
         let limit = limit.filter(|_| best_first(schema, q));
         let limit = limit.and_then(|n| usize::try_from(n).ok());
         if let Some(n) = limit {
+            let skip = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
+            let n = n.saturating_add(skip);
             self.best.set(n.saturating_mul(4).max(self.many));
         }
         self.cut.set(false);
@@ -2107,19 +2132,25 @@ impl<C: SqlConn> Db<C> {
         keep: bool,
         f: &mut dyn FnMut(&dyn SqlRow) -> std::result::Result<(), SqlError>,
     ) -> Result<()> {
+        let lost = |what: &str, name: &str| {
+            Error::new(format!("internal error: the {what} `{name}` has no value"))
+        };
+        if let Some(name) = &sql.unbound {
+            return Err(lost("variable", name));
+        }
         let mut args: Vec<(String, SqlValue)> = Vec::new();
         for (name, v) in &sql.consts {
             args.push((name.clone(), v.to_sql()));
         }
         for name in &sql.params {
-            if let Some(v) = params.get(name.as_str()) {
-                args.push((format!("$p_{name}"), v.clone()));
-            }
+            let v = params
+                .get(name.as_str())
+                .ok_or_else(|| lost("parameter", name))?;
+            args.push((format!("$p_{name}"), v.clone()));
         }
         for name in &sql.marks {
-            if let Some(v) = marks.get(name) {
-                args.push((name.clone(), SqlValue::Integer(*v)));
-            }
+            let v = marks.get(name).ok_or_else(|| lost("mark", name))?;
+            args.push((name.clone(), SqlValue::Integer(*v)));
         }
         let args: Vec<(&str, SqlValue)> =
             args.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();

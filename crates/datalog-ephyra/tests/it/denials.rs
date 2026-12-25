@@ -86,7 +86,7 @@ const RULES: &str = ".rel e(a: int, b: int)
     any(X) :- ln(X, _).          any(X) :- u(X), ln(_, _).\n";
 
 /// Each with whether it has a match.
-const DENIALS: [(&str, fn(&Facts) -> bool); 53] = [
+const DENIALS: [(&str, fn(&Facts) -> bool); 54] = [
     ("e(X, X)", |f| f.e.iter().any(|(a, b)| a == b)),
     ("e+(X, X)", |f| paths(&f.e).iter().any(|(a, b)| a == b)),
     ("back(X, X)", |f| paths(&f.e).iter().any(|(a, b)| a == b)),
@@ -223,6 +223,10 @@ const DENIALS: [(&str, fn(&Facts) -> bool); 53] = [
                 .any(|y| !all.contains(&(x, *y)) && !(x == *y && f.at(x)))
         };
         f.on.iter().any(|x| to(*x))
+    }),
+    // Neither a cycle, nor is it said twice where the path starts.
+    ("e+(X, Y), on(Y)", |f| {
+        paths(&f.e).iter().any(|(_, y)| f.on.contains(y))
     }),
     ("on(X), not e*(X, X)", |f| f.on.iter().any(|x| !f.at(*x))),
     ("on(X), not hop(X, _)", |f| {

@@ -31,6 +31,9 @@
 //!
 //! Words that no text has any more stay in the first table. They have no hits.
 
+#[cfg(any(test, fuzzing))]
+pub mod fuzz;
+
 use std::collections::hash_map::Entry as Place;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};

@@ -272,6 +272,20 @@ fn best(
         ("most", most.into()),
     ];
     let got = run(q, &args).map_err(|e| e.to_string())?;
+    // In two parts.
+    let first = most / 2;
+    let q = "?- note(id: I, body: _b), match(_b, $w, S), I >= $from \
+             order by S desc limit $most offset $skip.";
+    let mut parts = Vec::new();
+    for (most, skip) in [(first, 0), (most - first, first)] {
+        let args = [&args[..2], &[("most", most.into()), ("skip", skip.into())]].concat();
+        parts.extend(run(q, &args).map_err(|e| e.to_string())?);
+    }
+    if parts != got {
+        return Err(format!(
+            "the {most} best for {words}: {got:?}, but in parts {parts:?}"
+        ));
+    }
     let got: Vec<(i64, f64)> = got
         .iter()
         .map(|r| match r[1] {

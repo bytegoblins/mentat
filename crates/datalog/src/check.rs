@@ -24,6 +24,7 @@ use crate::ast::{
 use crate::compile::quote;
 use crate::demand::one_step;
 use crate::error::{Error, Pos, Result};
+use crate::parse::{DEEP, TOO_DEEP};
 use crate::past::Then;
 use crate::path::expand;
 use crate::search::{self, Search};
@@ -228,6 +229,9 @@ pub(crate) enum T {
     Fits(Base, Box<T>),
 }
 
+/// Values and variables in a calculation, after others are put in place of its variables.
+const MOST_PARTS: usize = 5_000;
+
 impl T {
     fn fits(&mut self, base: Option<Base>) {
         if let (T::Calc(..) | T::As(..), Some(base)) = (&*self, base) {
@@ -273,6 +277,21 @@ impl T {
             T::Call(_, args) => args.iter().for_each(|t| t.divisors(out)),
             T::As(_, t) | T::Fits(_, t) => t.divisors(out),
             T::Var(_) | T::Const(_) | T::Param(_) => {}
+        }
+    }
+
+    /// How many levels and parts it has.
+    fn size(&self) -> (usize, usize) {
+        let all = |parts: &mut dyn Iterator<Item = &T>| {
+            parts
+                .map(T::size)
+                .fold((1, 1), |(levels, n), (l, m)| (levels.max(l + 1), n + m))
+        };
+        match self {
+            T::Calc(_, a, b) => all(&mut [&**a, &**b].into_iter()),
+            T::Call(_, args) => all(&mut args.iter()),
+            T::As(_, t) | T::Fits(_, t) => t.size(),
+            T::Var(_) | T::Const(_) | T::Param(_) => (0, 1),
         }
     }
 
@@ -364,10 +383,16 @@ pub(crate) struct Query {
     pub order: Vec<(usize, bool)>,
     /// An int, or a parameter.
     pub limit: Option<T>,
+    /// The same, and only with an order.
+    pub offset: Option<T>,
     pub params: BTreeMap<String, Base>,
 }
 
-pub(crate) const LIMIT: &str = "`limit` needs a number that isn't negative, or a `$parameter`";
+/// For `limit` and `offset`.
+pub(crate) fn no_number(word: &str) -> Error {
+    let m = format!("`{word}` needs a number that isn't negative, or a `$parameter`");
+    Error::new(m)
+}
 
 /// Not for relations.
 pub(crate) const RESERVED: [&str; 20] = [
@@ -1358,15 +1383,17 @@ impl Schema {
                 None | Some(Agg::Min | Agg::Max) => ty,
                 Some(Agg::Count | Agg::Distinct) => Type::plain(Base::Int),
                 Some(Agg::Sum) if ty.base.numeric() => Type::plain(ty.base),
-                Some(Agg::Sum) => {
-                    let m = format!("`sum` needs numbers, not {}", ty.base.name());
+                Some(Agg::Avg) if ty.base.numeric() => Type::plain(Base::Real),
+                Some(agg @ (Agg::Sum | Agg::Avg)) => {
+                    let word = if agg == Agg::Sum { "sum" } else { "avg" };
+                    let m = format!("`{word}` needs numbers, not {}", ty.base.name());
                     return Err(Error::at(a.pos, m));
                 }
             });
         }
         for (t, a) in rule.head.iter_mut().zip(&r.head.args) {
-            // Its type is that of the count.
-            if a.agg == Some(Agg::Distinct) {
+            // The type of the column is that of the count or average.
+            if matches!(a.agg, Some(Agg::Distinct | Agg::Avg)) {
                 t.fits(env.base(t));
             }
         }
@@ -1422,27 +1449,33 @@ impl Schema {
             order.push((at, s.down));
         }
         let (rule, mut env) = self.body(head, body)?;
-        let limit = match &ask.limit {
-            None => None,
-            Some(_) if columns.is_empty() => {
-                return Err(Error::new(
-                    "without a named variable the answer is yes or no, so there is nothing to limit",
-                ));
-            }
-            Some(Term::Const(Value::Int(n))) if *n >= 0 => Some(T::Const(Value::Int(*n))),
+        if ask.offset.is_some() && !columns.is_empty() && order.is_empty() {
+            return Err(Error::new(
+                "`offset` needs `order by`: without an order, it could leave out other rows \
+                 each time",
+            ));
+        }
+        let mut number = |word: &str, t: &Option<Term>| match t {
+            None => Ok(None),
+            Some(_) if columns.is_empty() => Err(Error::new(
+                "without a named variable the answer is yes or no, so there is nothing to limit",
+            )),
+            Some(Term::Const(Value::Int(n))) if *n >= 0 => Ok(Some(T::Const(Value::Int(*n)))),
             Some(Term::Param(p)) => {
                 let base = env.params.entry(p.clone()).or_insert(Base::Int);
                 if *base != Base::Int {
                     let m = format!(
-                        "`${p}` is {} elsewhere, but `limit` needs an int",
+                        "`${p}` is {} elsewhere, but `{word}` needs an int",
                         base.name()
                     );
                     return Err(Error::new(m));
                 }
-                Some(T::Param(p.clone()))
+                Ok(Some(T::Param(p.clone())))
             }
-            Some(_) => return Err(Error::new(LIMIT)),
+            Some(_) => Err(no_number(word)),
         };
+        let limit = number("limit", &ask.limit)?;
+        let offset = number("offset", &ask.offset)?;
         let types = rule
             .head
             .iter()
@@ -1459,6 +1492,7 @@ impl Schema {
             types,
             order,
             limit,
+            offset,
             params: env.params,
         })
     }
@@ -1553,6 +1587,18 @@ impl Schema {
         {
             let (_, pos) = lits.remove(i);
             replace(&mut head, &mut lits, &x, &to);
+            // `Y = X + X, Z = Y + Y` and so on would soon fill the memory.
+            let long = |t: &T| {
+                let (levels, parts) = t.size();
+                levels > DEEP || parts > MOST_PARTS
+            };
+            let any = |l: &L| match l {
+                L::Is(a) | L::Not(a) => a.args.iter().flatten().any(long),
+                L::Cmp(_, a, b) => long(a) || long(b),
+            };
+            if head.iter().any(long) || lits.iter().any(|(l, _)| any(l)) {
+                return Err(Error::at(pos, TOO_DEEP));
+            }
             // X may not be used, but it still needs a value.
             let mut divisors = Vec::new();
             to.divisors(&mut divisors);

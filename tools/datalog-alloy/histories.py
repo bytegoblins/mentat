@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
+from check import limit
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 IDS = {"A": 0, "B": 1, "At2": 2, "At3": 3, "Survives": 4}
@@ -77,4 +79,5 @@ def main():
 
 
 if __name__ == "__main__":
+    limit()
     main()

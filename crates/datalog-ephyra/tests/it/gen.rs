@@ -538,6 +538,10 @@ fn rule(g: &mut Source, c: &Case, d: usize, own: bool) -> Rule {
                     let ty = any_ty(g);
                     expr(g, c.big, &vars, ty, 0)
                 }
+                Kind::Agg(Agg::Avg) if i == last => {
+                    let ty = *g.pick(&[Ty::Int, Ty::Int, Ty::Real]);
+                    expr(g, c.big, &vars, ty, usize::from(calc))
+                }
                 _ => expr(g, c.big, &vars, *ty, usize::from(calc)),
             }
         } else {
@@ -601,12 +605,13 @@ fn defs(g: &mut Source, c: &mut Case, n: usize) {
                 let all = [
                     Agg::Sum,
                     Agg::Sum,
+                    Agg::Avg,
                     Agg::Count,
                     Agg::Distinct,
                     Agg::Min,
                     Agg::Max,
                 ];
-                Kind::Agg(all[g.index(6)])
+                Kind::Agg(all[g.index(all.len())])
             }
             _ => Kind::Plain,
         };
@@ -638,6 +643,7 @@ fn defs(g: &mut Source, c: &mut Case, n: usize) {
                     let ty = match a {
                         Agg::Count | Agg::Distinct => Ty::Int,
                         Agg::Sum => *g.pick(&[Ty::Int, Ty::Real]),
+                        Agg::Avg => Ty::Real,
                         _ => *g.pick(&[Ty::Int, Ty::Real, Ty::Text, Ty::Date, Ty::Time, Ty::Bytes]),
                     };
                     if g.bool_with(0.5) {
@@ -722,19 +728,21 @@ fn query(g: &mut Source, c: &Case, past: bool) -> Query {
     } else {
         body(g, c, usize::MAX, true)
     };
-    let (mut order, mut limit) = (Vec::new(), None);
+    let (mut order, mut limit, mut offset) = (Vec::new(), None, None);
     let mut left = columns(&body);
     if !left.is_empty() && g.bool_with(0.25) {
         for _ in 0..g.index(left.len().min(2) + 1) {
             order.push((left.remove(g.index(left.len())), g.bool()));
         }
         limit = g.bool_with(0.7).then(|| g.int(0usize..=5));
+        offset = (!order.is_empty() && g.bool_with(0.5)).then(|| g.int(0usize..=4));
     }
     Query {
         body,
         as_of,
         order,
         limit,
+        offset,
     }
 }
 
@@ -1161,6 +1169,7 @@ pub fn size(c: &Case) -> u64 {
             + q.as_of.map_or(0, as_of_size)
             + 5 * q.order.len() as u64
             + u64::from(q.limit.is_some())
+            + u64::from(q.offset.is_some())
     };
     let step = |s: &Step| match s {
         Step::Tx(_, end) => 40 + 10 * u64::from(*end != End::Commit),
@@ -1392,8 +1401,18 @@ fn less_query(q: &Query) -> Vec<Query> {
             ..q.clone()
         });
     }
+    if q.offset.is_some() {
+        out.push(Query {
+            offset: None,
+            ..q.clone()
+        });
+    }
     for order in without(&q.order) {
-        out.push(Query { order, ..q.clone() });
+        out.push(Query {
+            offset: q.offset.filter(|_| !order.is_empty()),
+            order,
+            ..q.clone()
+        });
     }
     let with = |body| Query { body, ..q.clone() };
     out.extend(less_lits(&q.body).into_iter().map(with));

@@ -1,0 +1,61 @@
+# Fuzz targets for `mentat_datalog`: `make fuzz`, with the usual stable compiler.
+#
+# A workspace of its own, so that nothing else builds or fetches libFuzzer.
+[workspace]
+
+[package]
+name = "mentat_datalog_fuzz"
+description = "Fuzz targets for mentat_datalog"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+mentat_datalog = { path = ".." }
+
+# Notice what a release build would let pass.
+[profile.release]
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+# Line numbers for our own code only: libFuzzer's would take most of the space.
+[profile.release.package."*"]
+debug = false
+
+[profile.release.package.mentat_datalog]
+debug = "line-tables-only"
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "values"
+path = "fuzz_targets/values.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blocks"
+path = "fuzz_targets/blocks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "find"
+path = "fuzz_targets/find.rs"
+test = false
+doc = false
+bench = false

@@ -453,6 +453,13 @@ fn best_texts() {
             let some = db.run(&q).unwrap();
             let want = &all[0].rows[..all[0].rows.len().min(n)];
             assert_eq!(some[0].rows, want, "{q}");
+            for skip in [1, 19, 200, 900] {
+                let q = format!("?- {body} order by S desc limit {n} offset {skip}.");
+                let some = db.run(&q).unwrap();
+                let rest = all[0].rows.iter().skip(skip);
+                let want: Vec<_> = rest.take(n).cloned().collect();
+                assert_eq!(some[0].rows, want, "{q}");
+            }
         }
     }
 }

@@ -3,7 +3,7 @@
 -- cargo run --locked -q -p mentat_datalog --example dl -- contact_book.sqlite
 --
 -- The Datalog engine enforces the five denials at commit. Raw SQL bypasses them.
--- Source programs: crates/datalog/examples/address_book.dl and address_book_demo.dl
+-- The _dl_source rows below define the program. Run address_book_demo.dl on the restored database.
 
 BEGIN TRANSACTION;
 CREATE TABLE _dl_source (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, source TEXT NOT NULL);

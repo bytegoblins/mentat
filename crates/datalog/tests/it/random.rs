@@ -456,6 +456,7 @@ fn aggregate(r: &Rule, rows: &BTreeMap<String, Rows>) -> Rows {
         .map(|(mut key, v)| {
             key.push(Some(match last.agg.unwrap() {
                 Agg::Sum => v.iter().sum(),
+                Agg::Avg => unreachable!("`agg` makes only ints"),
                 Agg::Count => v.len() as i64,
                 Agg::Distinct => v.iter().collect::<BTreeSet<_>>().len() as i64,
                 Agg::Min => *v.iter().min().unwrap(),

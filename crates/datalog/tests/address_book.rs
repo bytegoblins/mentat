@@ -1,16 +1,40 @@
 //! Check the example's single-edit contract on Turso.
 #![allow(clippy::unwrap_used)]
 
-use mentat_datalog::{Db, Value};
+#[path = "../examples/contact_book/mod.rs"]
+mod contact_book;
+
+use mentat_datalog::{ConstraintState, Db, Value};
 use mentat_turso::TursoConn;
 
 const ADA: &str = "ada@example.org";
 const JO: &str = "jo@example.org";
 
 fn book() -> Db<TursoConn> {
-    let mut db = Db::open(TursoConn::open(":memory:").unwrap()).unwrap();
-    db.run(include_str!("../examples/address_book.dl")).unwrap();
-    db
+    contact_book::empty().unwrap()
+}
+
+#[test]
+fn restored_history_shows_indirect_lookup_changes() {
+    let mut db = contact_book::open().unwrap();
+    assert_eq!(rows(&mut db, "?- target(I,K) as of 1.").len(), 5);
+    assert_eq!(rows(&mut db, "?- link(N,T) as of 2."), [["team", ADA]]);
+    assert_eq!(rows(&mut db, "?- lookup(desk,A) as of 3."), [[ADA]]);
+    assert_eq!(rows(&mut db, "?- lookup(desk,A) as of 4."), [[ADA], [JO]]);
+}
+
+#[test]
+fn address_book_cannot_bypass_constraints_by_writing_directly() {
+    let mut db = book();
+    db.run("link(team, \"ada@example.org\"). link(desk, team).")
+        .unwrap();
+    assert!(db.run("link(team, desk).").is_err());
+    assert!(db.run("delete link(team, _).").is_err());
+    assert!(db.run("link(desk, \"jo@example.org\").").is_err());
+    assert!(db
+        .run("link(\"ada@example.org\", \"jo@example.org\").")
+        .is_err());
+    assert_eq!(db.run("?- lookup(desk,A).").unwrap()[0].rows.len(), 1);
 }
 
 enum Edit {
@@ -36,10 +60,11 @@ fn edit(db: &mut Db<TursoConn>, op: Edit, name: &str, target: &str) -> bool {
         return false;
     }
     tx.run_with(write, &params).unwrap();
-    let checks = tx
-        .run("?- cycle(N). ?- split_alias(N). ?- invalid_source(N). ?- unresolved(N).")
-        .unwrap();
-    assert!(checks.iter().all(|a| a.rows.is_empty()));
+    let checks = tx.violations(1).unwrap();
+    assert_eq!(checks.len(), 5);
+    assert!(checks
+        .iter()
+        .all(|c| matches!(c.state, ConstraintState::Holds)));
     tx.commit().unwrap();
     true
 }

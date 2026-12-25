@@ -116,3 +116,6 @@ docs/.jekyll-metadata
 /contact_book.sqlite-wal
 /contact_book.sqlite-shm
 /contact_book.sqlite-journal
+
+# Python bytecode caches
+__pycache__/

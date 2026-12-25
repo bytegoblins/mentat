@@ -1,5 +1,6 @@
-"""Conformance of address_book.dl to a bounded single-edit Alloy contract."""
+"""Conformance of contact_book.sql to a bounded single-edit Alloy contract."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from itertools import permutations, product
@@ -11,14 +12,13 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
-from check import HERE, ROOT, verify
+from check import HERE, ROOT, limit, verify
+from contact_spec import generate
 
-MODEL = HERE / "address_book.als"
+TEMPLATE = HERE / "address_book.als.in"
 EXAMPLES = ROOT / "crates/datalog/examples"
-PROGRAM = EXAMPLES / "address_book.dl"
-ATOMS = ("Desk", "Spare", "Team", "Ada", "Jo")
-IDS = ("desk", "spare", "team", "ada@example.org", "jo@example.org")
-NAMES = range(3)
+PROGRAM = EXAMPLES / "contact_book.sql"
+ATOMS = tuple(f"T{i}" for i in range(5))
 ADDRESSES = (3, 4)
 PERMS = [a + (2,) + b for a, b in product(permutations((0, 1)), permutations(ADDRESSES))]
 
@@ -38,56 +38,47 @@ def rename(n, perm):
 
 def relations(path):
     instance = ET.parse(path).find("instance")
-    for field in ("link", "lookup", "additions", "removals"):
+    for field in ("link", "lookup", "additions", "removals", "onAdd", "onDelete"):
         tuples = instance.find(f"field[@label='{field}']")
         if tuples is None:
             raise ValueError(f"{path}: missing {field}")
         values = set()
         for row in tuples.findall("tuple"):
-            book, a, b = (atom.get("label").split("$")[0] for atom in row)
+            book, a, b, *denial = (atom.get("label").split("$")[0] for atom in row)
             if book != "Book":
                 raise ValueError(f"{path}: wrong book")
-            values.add(encode(ATOMS.index(a), ATOMS.index(b)))
+            code = encode(ATOMS.index(a), ATOMS.index(b))
+            if field in ("onAdd", "onDelete"):
+                label, = denial
+                values.add((code, int(label.removeprefix("D"))))
+            else:
+                values.add(code)
         yield frozenset(values)
 
 
-def violations(edges):
-    """Independent graph walk for diagnostics, including invalid candidate graphs."""
-    direct = {x: set() for x in range(5)}
-    for code in edges:
-        a, b = pair(code)
-        direct[a].add(b)
-    reach = {n: set(dest) for n, dest in direct.items()}
-    for k in direct:
-        for n in direct:
-            if k in reach[n]:
-                reach[n].update(reach[k])
-    usable = set(ADDRESSES) | {n for n in NAMES if reach[n].intersection(ADDRESSES)}
-    return {
-        ":- reach(N, N).": any(n in reach[n] for n in direct),
-        ":- split_alias(N).": any(len(direct[n]) > 1 for n in (0, 1)),
-        ":- unresolved(N).": any(direct[n] and not reach[n].intersection(ADDRESSES) for n in direct),
-        ":- invalid_source(N).": any(direct[n] for n in ADDRESSES),
-        ":- link(_, T), not usable(T).": any(dest - usable for dest in direct.values()),
-    }
-
-
 def audit(books):
-    # Traverse only legal additions. Every valid DAG can be built targets first.
+    # Fixed scope regression count. Check closure and reachability via Alloy's edits.
+    if len(books) != 207:
+        raise ValueError(f"expected 207 labelled books, got {len(books)}")
     seen = {frozenset()}
     todo = list(seen)
     while todo:
         state = todo.pop()
-        for n in range(15):
+        _, additions, removals, _, _ = books[state]
+        for n in removals:
+            if state - {n} not in books:
+                raise ValueError(f"missing deletion result: {state}, {n}")
+        for n in additions:
             after = state | {n}
-            if after not in seen and not any(violations(after).values()):
+            if after not in seen:
                 seen.add(after)
                 todo.append(after)
     if books.keys() != seen:
         raise ValueError(f"Alloy and reachable states differ: {books.keys() ^ seen}")
     for state, answers in books.items():
         for perm in PERMS:
-            mapped = [frozenset(rename(n, perm) for n in r) for r in (state, *answers)]
+            mapped = [frozenset(rename(n, perm) for n in r) for r in (state, *answers[:3])]
+            mapped.extend(frozenset((rename(n, perm), d) for n, d in r) for r in answers[3:])
             if books[mapped[0]] != tuple(mapped[1:]):
                 raise ValueError(f"renaming changes answers: {state}, {perm}")
 
@@ -114,16 +105,16 @@ def replay(binary, lines):
     return list(map(json.loads, proc.stdout.splitlines()))
 
 
-def statement(n, delete=False):
+def statement(ids, n, delete=False):
     a, b = pair(n)
-    return ('delete ' if delete else '') + f'link("{IDS[a]}", "{IDS[b]}").'
+    return ('delete ' if delete else '') + f'link({json.dumps(ids[a])}, {json.dumps(ids[b])}).'
 
 
-def check_results(books, cases, answers, declarations):
+def check_results(books, cases, answers, ids):
     failures = []
     counts = {"accepted": 0, "rejected": 0, "repeated": 0, "invalid_source": 0}
     for (state, edits), row in zip(cases, answers, strict=True):
-        lookup, adds, removes = books[state]
+        lookup, adds, removes, on_add, on_delete = books[state]
         if len(row) != 4 + 4 * len(edits):
             raise ValueError("incomplete Rust report")
         for name, expected, got in zip(("link", "lookup", "can_add", "can_delete"),
@@ -141,24 +132,29 @@ def check_results(books, cases, answers, declarations):
             counts["repeated"] += add and n in state
             counts["invalid_source"] += n >= 15
             final = candidate if allowed else state
-            broken = violations(candidate)
-            want = [[j for j, text in enumerate(declarations) if broken[text]],
-                    [int(allowed)], sorted(final), sorted(books[final][0])]
+            broken = sorted(d for code, d in (on_add if add else on_delete) if code == n)
+            want = [broken, [int(allowed)], sorted(final), sorted(books[final][0])]
             got = row[4*i:4*i+4]
             if want != got:
                 failures.append(dict(state=sorted(state), edit=edit, want=want, got=got,
-                                     seed=[statement(n) for n in sorted(state)],
-                                     change=statement(n, not add)))
+                                     seed=[statement(ids, n) for n in sorted(state)],
+                                     change=statement(ids, n, not add)))
     return counts, failures
 
 
 def fingerprint():
-    inputs = [MODEL, PROGRAM, EXAMPLES / "address_book_replay.rs", Path(__file__),
+    inputs = [TEMPLATE, PROGRAM, HERE / "contact_spec.py", EXAMPLES / "contact_book/mod.rs",
+              EXAMPLES / "address_book_replay.rs", Path(__file__),
               HERE / "check.py", ROOT / "Cargo.lock", *sorted((EXAMPLES.parent / "src").glob("*.rs"))]
     return {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in inputs}
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--generate-only", action="store_true", help="write the .als file without running Alloy or Rust")
+    args = parser.parse_args()
+    if not args.generate_only:
+        limit()
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="address-book-", dir=target))
@@ -166,10 +162,17 @@ def main():
     inputs = fingerprint()
     (work / "inputs.json").write_text(json.dumps(inputs, indent=2))
     (work / PROGRAM.name).write_bytes(PROGRAM.read_bytes())
-    verify(MODEL, work / "checks")
+    model = work / "address_book.als"
+    catalog = generate(work / PROGRAM.name, TEMPLATE, model)
+    if [kind for _, kind in catalog] != ["alias", "alias", "group", "address", "address"]:
+        raise ValueError("replay symmetry requires two aliases, one group and two addresses")
+    if args.generate_only:
+        print(model.relative_to(ROOT))
+        return
+    verify(model, work / "checks")
     models = work / "models"
     subprocess.run(["alloy", "exec", "-q", "-c", "Cases", "-r", "0", "-t", "xml",
-                    "-s", "sat4j", "-o", models, MODEL], check=True, timeout=120)
+                    "-s", "sat4j", "-o", models, model], check=True, timeout=120)
     books = {}
     for path in models.glob("Cases-solution-*.xml"):
         state, *answers = relations(path)
@@ -193,10 +196,7 @@ def main():
     if sum(map(len, parts)) != len(lines) or inputs != fingerprint():
         raise ValueError("unexpected output count or inputs changed during replay")
     (work / "answers.jsonl").write_text("".join(json.dumps(row) + "\n" for row in answers))
-    declarations = [s for s in PROGRAM.read_text().splitlines() if s.startswith(":-")]
-    if set(declarations) - violations(frozenset()).keys():
-        raise ValueError("update the per-constraint oracle to match address_book.dl")
-    counts, failures = check_results(books, cases, answers, declarations)
+    counts, failures = check_results(books, cases, answers, [key for key, _ in catalog])
     report = dict(labelled=len(books), shapes=len(shapes), edits=sum(len(e) for _, e in cases),
                   unrestricted_edits=sum(25 + len(book) for book in books),
                   mismatches=len(failures), **counts)

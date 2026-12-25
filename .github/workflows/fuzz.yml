@@ -1,0 +1,89 @@
+# Look for new inputs that break crates/datalog. Only when somebody starts it: Actions, fuzz,
+# "Run workflow". What fails becomes an issue. See crates/datalog/fuzz/README.md.
+
+name: fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: For how long, in seconds
+        type: choice
+        # Not longer: minutes are limited. Building takes a few more. For hours, use `make fuzz`.
+        options: ["60", "300", "600"]
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FUZZ_SECONDS: ${{ inputs.seconds }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      # What earlier runs have learned. A cache can't be changed, so each run saves its own and
+      # starts from the newest. After a week without a run GitHub drops it.
+      - uses: actions/cache/restore@v6
+        with:
+          path: crates/datalog/fuzz/known
+          key: fuzz-known-
+      - run: scripts/ci-tools.sh cargo-fuzz
+      - run: make fuzz
+      - name: Describe what fails
+        if: failure()
+        run: |
+          scripts/fuzz-report.py reports
+          cat reports/*.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: |
+            reports
+            crates/datalog/fuzz/artifacts
+      # Also after a failure, for what the other targets have learned.
+      - run: make fuzz-keep
+        if: success() || failure()
+      - uses: actions/cache/save@v6
+        if: success() || failure()
+        with:
+          path: crates/datalog/fuzz/known
+          key: fuzz-known-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # On its own, so that nothing we build or run may write to the repository.
+  report:
+    needs: fuzz
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: fuzz-failures
+      - name: Open an issue for each new failure
+        run: |
+          for report in reports/*.md; do
+            title=$(head -n 1 "$report")
+            tail -n +3 "$report" > body.md
+            printf '\nFound by %s\n' "$RUN" >> body.md
+            # An open one stays as it is: the same failure comes back until it is fixed.
+            known=$(gh issue list --state open --limit 1000 --json title --jq '.[].title')
+            grep -qxF -- "$title" <<< "$known" || gh issue create --title "$title" --body-file body.md
+          done

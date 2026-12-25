@@ -1,0 +1,27 @@
+[package]
+name = "mentat_datalog_cli"
+description = "Command line and terminal interface for mentat_datalog, on Turso"
+publish = false
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "dl"
+path = "src/main.rs"
+
+[dependencies]
+mentat_datalog = { path = "../datalog", version = "=1.22.0" }
+mentat_turso = { path = "../turso", version = "=1.22.0" }
+sql_traits = { package = "mentat_sql_traits", path = "../sqlite/sql-traits", version = "=1.22.0" }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

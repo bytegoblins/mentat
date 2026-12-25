@@ -1,5 +1,9 @@
 //! Replay the small integer fixtures from tools/datalog-alloy/check.py on Turso.
-//! One whitespace-separated request per line. Return one JSON array of integer rows.
+//! One request and one JSON reply per line. Transactions use tab-separated fields.
+#[path = "alloy_replay/recursion.rs"]
+mod recursion;
+#[path = "alloy_replay/transactions.rs"]
+mod transactions;
 use mentat_datalog::{Db, Value};
 use mentat_turso::TursoConn;
 use std::error::Error;
@@ -174,6 +178,18 @@ fn snapshots(args: &[i64]) -> Result<Vec<Vec<i64>>> {
 fn main() -> Result<()> {
     for line in io::stdin().lock().lines() {
         let line = line?;
+        if let Some(request) = line.strip_prefix("recursion\t") {
+            let reply = recursion::run(request).map_err(|e| format!("recursion {request}: {e}"))?;
+            writeln!(io::stdout().lock(), "{reply}")?;
+            continue;
+        }
+        if let Some(request) = line.strip_prefix("transaction\t") {
+            match transactions::run(request) {
+                Ok(reply) => writeln!(io::stdout().lock(), "{reply}")?,
+                Err(e) => return Err(format!("transaction {request}: {e}").into()),
+            }
+            continue;
+        }
         let mut words = line.split_whitespace();
         let op = words.next().ok_or("empty request")?;
         let args = words

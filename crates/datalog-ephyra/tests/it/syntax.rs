@@ -62,7 +62,7 @@ fn word(g: &mut Source) -> String {
     // Also words that mean something elsewhere.
     let all = [
         "a", "b", "edge", "x1", "is_a", "of", "key", "min", "rel", "store", "frozen", "table",
-        "history", "sum", "count", "no",
+        "history", "sum", "avg", "count", "no", "offset",
     ];
     all[g.index(all.len())].into()
 }
@@ -260,6 +260,7 @@ fn atom(g: &mut Source, t: &mut Vec<String>, path: bool, head: bool) -> Atom {
         let agg = if head && g.bool_with(0.2) {
             let (agg, name) = *g.pick(&[
                 (Agg::Sum, "sum"),
+                (Agg::Avg, "avg"),
                 (Agg::Count, "count"),
                 (Agg::Distinct, "count"),
                 (Agg::Min, "min"),
@@ -511,7 +512,7 @@ fn statement(g: &mut Source) -> (Statement, Vec<String>) {
             t.push("?-".into());
             let body = literals(g, &mut t);
             let mut ask = Ask::default();
-            let mut parts = vec![0, 1, 2];
+            let mut parts = vec![0, 1, 2, 3];
             while !parts.is_empty() {
                 let part = parts.remove(g.index(parts.len()));
                 if g.bool_with(0.7) {
@@ -525,6 +526,10 @@ fn statement(g: &mut Source) -> (Statement, Vec<String>) {
                     1 => {
                         t.push("limit".into());
                         ask.limit = Some(plain(g, &mut t));
+                    }
+                    2 => {
+                        t.push("offset".into());
+                        ask.offset = Some(plain(g, &mut t));
                     }
                     _ => {
                         t.extend(["order".into(), "by".into()]);
@@ -603,7 +608,7 @@ pub fn parses_back(s: Written) {
     }
 }
 
-const PIECES: [&str; 105] = [
+const PIECES: [&str; 108] = [
     "e",
     "k",
     "to",
@@ -653,6 +658,7 @@ const PIECES: [&str; 105] = [
     "min(",
     "max(",
     "sum(",
+    "avg(",
     "count()",
     "table",
     "\"t\"",
@@ -666,6 +672,8 @@ const PIECES: [&str; 105] = [
     "order by Y desc, X",
     "limit 1",
     "limit $p",
+    "offset 1",
+    "offset $p",
     "e(X, Y)",
     "e(1, X)",
     "k(id: X, x: Y)",

@@ -83,6 +83,16 @@ fn after_operand(toks: &[Lexed]) -> bool {
 fn lex(src: &str) -> Result<Vec<Lexed>> {
     let mut out = Vec::new();
     let (mut i, mut line, mut line_start) = (0, 1, 0);
+    // Up to where the characters of this line are counted. A program may be one long line.
+    let (mut counted, mut col) = (0, 0);
+    let mut col_at = |line_start: usize, i: usize| {
+        if counted < line_start {
+            (counted, col) = (line_start, 0);
+        }
+        col += src[counted..i].chars().count() as u32;
+        counted = i;
+        col + 1
+    };
     while let Some(c) = src[i..].chars().next() {
         if c == '\n' {
             i += 1;
@@ -100,7 +110,7 @@ fn lex(src: &str) -> Result<Vec<Lexed>> {
         }
         let pos = Pos {
             line,
-            col: src[line_start..i].chars().count() as u32 + 1,
+            col: col_at(line_start, i),
         };
         let start = i;
         let rest = &src[i..];
@@ -167,7 +177,7 @@ fn lex(src: &str) -> Result<Vec<Lexed>> {
         tok: Tok::End,
         pos: Pos {
             line,
-            col: src[line_start..].chars().count() as u32 + 1,
+            col: col_at(line_start, src.len()),
         },
         start: src.len(),
         end: src.len(),
@@ -260,8 +270,10 @@ pub fn parse(src: &str) -> Result<Vec<(Statement, String)>> {
     Ok(out)
 }
 
-/// Levels of a pattern. Each adds one to our own calls.
-const DEEP: usize = 100;
+/// Levels of a pattern or a calculation. Each adds one to our own calls. Turso doesn't take
+/// calculations with more than 100 either.
+pub(crate) const DEEP: usize = 100;
+pub(crate) const TOO_DEEP: &str = "this calculation is too long: split it over several rules";
 
 pub(crate) fn parse_pattern(src: &str) -> Result<Pattern> {
     let mut p = Parser {
@@ -473,7 +485,7 @@ impl Parser<'_> {
         Ok(Statement::Fact(head))
     }
 
-    /// `order by S desc, X limit 10 as of 3.`, in any order.
+    /// `order by S desc, X limit 10 offset 20 as of 3.`, in any order.
     fn ask(&mut self) -> Result<Ask> {
         let mut out = Ask::default();
         while let Tok::Word(w) = self.peek() {
@@ -482,6 +494,7 @@ impl Parser<'_> {
                 "as" => (out.at.is_some(), Some("of")),
                 "order" => (!out.order.is_empty(), Some("by")),
                 "limit" => (out.limit.is_some(), None),
+                "offset" => (out.offset.is_some(), None),
                 _ => break,
             };
             if again {
@@ -497,6 +510,7 @@ impl Parser<'_> {
             match w.as_str() {
                 "as" => out.at = Some(self.term()?),
                 "limit" => out.limit = Some(self.term()?),
+                "offset" => out.offset = Some(self.term()?),
                 _ => loop {
                     out.order.push(self.sort()?);
                     if !self.eat(",") {
@@ -506,7 +520,7 @@ impl Parser<'_> {
             }
         }
         if !self.eat(".") {
-            return self.unexpected("`,`, `order by`, `limit`, `as of` or `.`");
+            return self.unexpected("`,`, `order by`, `limit`, `offset`, `as of` or `.`");
         }
         Ok(out)
     }
@@ -720,7 +734,7 @@ impl Parser<'_> {
         if matches!(a, Term::Call(..)) && matches!(self.peek(), Tok::Sym("," | ".")) {
             return self.holds(a, true, pos);
         }
-        let ends = |w: &str| ["as", "order", "limit"].contains(&w);
+        let ends = |w: &str| ["as", "order", "limit", "offset"].contains(&w);
         if matches!((&a, self.peek()), (Term::Call(..), Tok::Word(w)) if ends(w)) {
             return self.holds(a, true, pos);
         }
@@ -862,6 +876,7 @@ impl Parser<'_> {
         let agg = match (self.peek(), self.peek2()) {
             (Tok::Word(w), Tok::Sym("(")) => match w.as_str() {
                 "sum" => Some(Agg::Sum),
+                "avg" => Some(Agg::Avg),
                 "count" => Some(Agg::Distinct),
                 "min" => Some(Agg::Min),
                 "max" => Some(Agg::Max),
@@ -900,7 +915,13 @@ impl Parser<'_> {
     }
 
     fn expr(&mut self) -> Result<Term> {
-        let mut t = self.product()?;
+        self.sum(0).map(|t| t.0)
+    }
+
+    /// A calculation in so many parentheses. Returns how many levels it has, too: each `+` in
+    /// a row adds one.
+    fn sum(&mut self, depth: usize) -> Result<(Term, usize)> {
+        let mut t = self.product(depth)?;
         loop {
             let op = if self.eat("+") {
                 Arith::Add
@@ -909,12 +930,13 @@ impl Parser<'_> {
             } else {
                 return Ok(t);
             };
-            t = Term::Calc(op, Box::new(t), Box::new(self.product()?));
+            let pos = self.pos();
+            t = calc(op, t, self.product(depth)?, pos)?;
         }
     }
 
-    fn product(&mut self) -> Result<Term> {
-        let mut t = self.factor()?;
+    fn product(&mut self, depth: usize) -> Result<(Term, usize)> {
+        let mut t = self.factor(depth)?;
         loop {
             let op = if self.eat("*") {
                 Arith::Mul
@@ -923,26 +945,37 @@ impl Parser<'_> {
             } else {
                 return Ok(t);
             };
-            t = Term::Calc(op, Box::new(t), Box::new(self.factor()?));
+            let pos = self.pos();
+            t = calc(op, t, self.factor(depth)?, pos)?;
         }
     }
 
     /// What a function takes.
     fn text(&mut self) -> Result<Term> {
         let pos = self.pos();
-        match self.term()? {
-            Term::Any | Term::Const(Value::Null) | Term::Call(..) => {
+        // `date("2026-12-31")` is a value. A function isn't read any further: that would be
+        // one more of our own calls for each.
+        let t = match (self.typed(), self.func()) {
+            (None, Some(_)) => Term::Any,
+            _ => self.term()?,
+        };
+        match t {
+            Term::Any | Term::Const(Value::Null) => {
                 Err(Error::at(pos, "a function takes values and variables"))
             }
             t => Ok(t),
         }
     }
 
-    fn factor(&mut self) -> Result<Term> {
+    fn factor(&mut self, depth: usize) -> Result<(Term, usize)> {
+        let pos = self.pos();
         if !self.eat("(") {
-            return self.term();
+            return Ok((self.term()?, 0));
         }
-        let t = self.expr()?;
+        if depth == DEEP {
+            return Err(Error::at(pos, TOO_DEEP));
+        }
+        let t = self.sum(depth + 1)?;
         self.need(")")?;
         Ok(t)
     }
@@ -990,6 +1023,14 @@ impl Parser<'_> {
     }
 }
 
+fn calc(op: Arith, a: (Term, usize), b: (Term, usize), pos: Pos) -> Result<(Term, usize)> {
+    let levels = a.1.max(b.1) + 1;
+    if levels > DEEP {
+        return Err(Error::at(pos, TOO_DEEP));
+    }
+    Ok((Term::Calc(op, Box::new(a.0), Box::new(b.0)), levels))
+}
+
 /// Calculations belong in a condition, or in a rule's head.
 fn plain(a: &Atom) -> Result<()> {
     if let Some(a) = a.args.iter().find(|a| a.agg.is_some()) {
@@ -1010,4 +1051,22 @@ fn plain(a: &Atom) -> Result<()> {
         return Err(Error::at(a.pos, m));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One with a mistake is of little use: nothing after it is tried.
+    #[test]
+    fn the_seeds_for_fuzzing_are_right() {
+        for line in include_str!("../fuzz/seeds/parse.txt").lines() {
+            let one = match line.starts_with(|c: char| c.is_ascii_lowercase()) {
+                // `person(name)` is a pattern, and `person(ann).` a fact.
+                true if !line.ends_with('.') => parse_pattern(line).map(|_| 1),
+                _ => parse(line).map(|s| s.len()),
+            };
+            assert_eq!(one.unwrap_or_else(|e| panic!("{line}: {e}")), 1, "{line}");
+        }
+    }
 }

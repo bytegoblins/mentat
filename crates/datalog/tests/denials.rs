@@ -93,21 +93,6 @@ fn deletion_can_break_a_negative_condition() {
 }
 
 #[test]
-fn address_book_cannot_bypass_constraints_by_writing_directly() {
-    let mut db = db();
-    db.run(include_str!("../examples/address_book.dl")).unwrap();
-    db.run("link(team, \"ada@example.org\"). link(desk, team).")
-        .unwrap();
-    assert!(db.run("link(team, desk).").is_err());
-    assert!(db.run("delete link(team, _).").is_err());
-    assert!(db.run("link(desk, \"jo@example.org\").").is_err());
-    assert!(db
-        .run("link(\"ada@example.org\", \"jo@example.org\").")
-        .is_err());
-    assert_eq!(db.run("?- lookup(desk,A).").unwrap()[0].rows.len(), 1);
-}
-
-#[test]
 fn constraint_removal_is_transactional_and_survives_reopen() {
     let mut db = db();
     db.run(GRAPH).unwrap();
@@ -1090,6 +1075,11 @@ fn rows_that_go_under_not_lead_back_to_the_constraint() {
         &[("delete k(1, _).", "full")],
         ("delete k(2, _).", "full"),
     );
+    // Rules within rules that use the same names for different things.
+    let names = ".rel on(x: int) .rel k(x: int, y: int) .rel b(x: int)
+        bad(X) :- k(X, Y), b(Y). good(X) :- k(X, Y), not bad(Y). :- on(X), not good(X).
+        k(1, 2). k(2, 3). on(1). ";
+    breaks(names, &[("b(2).", "short")], ("b(3).", "short"));
     // Not even if another rule does say so.
     let either = ".rel on(x: int) .rel k(x: int, y: int) some(X) :- k(X, _).
         some(X) :- on(X), k(_, _). :- on(X), not some(X). k(2, 5). k(3, 5). on(1). ";
@@ -1202,6 +1192,12 @@ fn what_looks_like_a_path_is_checked_right() {
         "p(X, X) :- e(X, _). p(X, Z) :- p(X, Y), p(Y, Z).",
         "p(X, X) :- e(_, X). p(X, Z) :- p(X, Y), e(Y, Z).",
         "p(X, X) :- e(X, _). p(X, Z) :- p(X, Y), f(Y, Z).",
+        // The step reads `e` twice, once through a count.
+        "deg(X, count(Y)) :- e(X, Y). p(X, Y) :- e(X, Y), deg(Y, 2). \
+         p(X, Z) :- p(X, Y), e(Y, Z), deg(Z, 2).",
+        // Only the smallest that it leads to.
+        ".rel p(a: int, b: int) key a merge min(b) p(X, Y) :- e(X, Y). \
+         p(X, Z) :- e(X, Y), p(Y, Z).",
         // Steps of several conditions.
         "p(X, Y) :- e(X, Z), f(Z, Y). p(X, Z) :- p(X, Y), e(Y, W), f(W, Z).",
         "p(X, Y) :- e(X, Y), not f(X, Y). p(X, Z) :- p(X, Y), e(Y, Z), not f(Y, Z).",
@@ -1215,12 +1211,13 @@ fn what_looks_like_a_path_is_checked_right() {
         ":- on(Y), not p(1, Y).",
         ":- on(X), f(X, Y), not p(X, Y).",
         ":- on(X), not p(X, _).",
+        ":- p(X, Y), on(Y).",
     ];
     let tables = [("e", 2), ("e", 2), ("f", 2), ("on", 1)];
     let mut all = [0; 2];
     for (i, r) in rules.iter().enumerate() {
         // Some of them each, and all in the end.
-        for b in [bodies[i % 7], bodies[(i + 3) % 7]] {
+        for b in [bodies[i % 8], bodies[(i + 3) % 8]] {
             let program =
                 format!(".rel e(a: int, b: int) .rel f(a: int, b: int) .rel on(x: int) {r} {b}");
             let done = compare(&program, &tables, 20);
@@ -1249,6 +1246,7 @@ fn every_way_to_derive_something_counts() {
         "one(X) :- k(X, X). one(3) :- a(_). :- on(X), not one(X).",
         "one(Y) :- a(X), Y = X + 1. :- on(X), not one(X), b(X).",
         // Twice the same relation, and rules under two `not`s.
+        "bad(X) :- k(X, Y), b(Y). good(X) :- k(X, Y), not bad(Y). :- on(X), not good(X).",
         "bad(X) :- a(X), b(X). good(X) :- k(X, Y), not bad(Y). :- on(X), not good(X).",
         "far(X, Y) :- k(X, Y). far(X, Z) :- far(X, Y), k(Y, Z). bad(X) :- far(X, Y), a(Y). \
          good(X) :- b(X), not bad(X). :- on(X), not good(X).",
@@ -1276,6 +1274,14 @@ fn a_number_that_gets_too_large_under_not_is_noticed() {
     )
     .unwrap();
     // It takes no match away, but nobody can say what `big` has.
+    let e = db.run("n(2).").unwrap_err().message;
+    assert!(e.contains("can't check") && e.contains("too large"), "{e}");
+    // The same in a condition.
+    db.run(
+        "delete :- on(X), not big(X). large(X) :- n(X), X * 5000000000000000000 > 0.
+         .rel other(x: int) other(1). :- other(X), not large(X).",
+    )
+    .unwrap();
     let e = db.run("n(2).").unwrap_err().message;
     assert!(e.contains("can't check") && e.contains("too large"), "{e}");
 }
@@ -1354,4 +1360,33 @@ fn a_list_of_constraints_can_be_read() {
     // Just as many as asked for, so there are no more.
     let text = db.violations(12).unwrap()[0].to_string();
     assert!(!text.contains("more"), "{text}");
+}
+
+#[test]
+fn a_path_with_only_one_end_that_matters() {
+    let decl = ".rel e(a: int, b: int) .rel on(x: int) .rel key_of(x: int, y: int) ";
+    let ends = format!("{decl} :- e+(X, Y), on(Y). e(1, 2). on(1). ");
+    breaks(&ends, &[("e(2, 3).", "short")], ("e(3, 1).", "short"));
+    breaks(&ends, &[("on(5).", "short")], ("on(2).", "short"));
+    let starts = format!("{decl} :- e+(X, Y), on(X). e(1, 2). on(2). ");
+    breaks(&starts, &[("e(3, 2).", "short")], ("e(2, 4).", "short"));
+    let any = format!("{decl} :- e+(X, Y), on(9). on(1). ");
+    breaks(&any, &[], ("e(1, 2). on(9).", "short"));
+
+    // What looks like a path, but keeps only the smallest.
+    let least = ".rel e(a: int, b: int) .rel p(a: int, b: int) key a merge min(b)
+        p(X, Y) :- e(X, Y). p(X, Z) :- e(X, Y), p(Y, Z). :- p(1, 3). ";
+    breaks(
+        least,
+        &[("e(1, 2). e(2, 3).", "full")],
+        ("delete e(1, 2). e(1, 4). e(4, 3).", "full"),
+    );
+    // An edge that makes another one count.
+    let counted = ".rel e(a: int, b: int) deg(X, count(Y)) :- e(X, Y).
+        p(X, Y) :- e(X, Y), deg(Y, 2). p(X, Z) :- p(X, Y), e(Y, Z), deg(Z, 2). :- p(1, 2). ";
+    breaks(
+        counted,
+        &[("e(1, 2). e(2, 5).", "full")],
+        ("e(2, 6).", "full"),
+    );
 }

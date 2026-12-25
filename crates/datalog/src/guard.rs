@@ -682,7 +682,8 @@ fn sources(schema: &Schema, l: &L) -> BTreeSet<(String, Kind)> {
     out
 }
 
-fn calculates(r: &IrRule) -> bool {
+/// Whether a rule works out new values, also only to compare them.
+pub(crate) fn calculates(r: &IrRule) -> bool {
     let calc = |t: &T| !matches!(t, T::Var(_) | T::Const(_) | T::Param(_));
     r.head.iter().any(calc)
         || r.body.iter().any(|l| match l {
@@ -1156,5 +1157,163 @@ impl<C: SqlConn> Db<C> {
             rest = more;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mentat_turso::TursoConn;
+
+    type Pairs = BTreeSet<(usize, usize)>;
+
+    /// Facts about 0 to 3: `e` and `f` have pairs, `on` some of the values.
+    struct Facts {
+        e: Pairs,
+        f: Pairs,
+        on: BTreeSet<usize>,
+    }
+
+    /// What the rules in `rules` give for `p`, tried with every value of X, Y and Z. A rule
+    /// is its head and its body, each atom a relation and two variables.
+    type Atoms<'a> = &'a [(&'a str, usize, usize)];
+
+    fn all(rules: &[((usize, usize), Atoms)], facts: &Facts) -> Pairs {
+        let mut p = Pairs::new();
+        loop {
+            let before = p.len();
+            for ((a, b), body) in rules {
+                for n in 0..64 {
+                    let v = [n % 4, n / 4 % 4, n / 16];
+                    let holds = |(rel, a, b): &(&str, usize, usize)| match *rel {
+                        "p" => p.contains(&(v[*a], v[*b])),
+                        "e" => facts.e.contains(&(v[*a], v[*b])),
+                        "f" => facts.f.contains(&(v[*a], v[*b])),
+                        "<" => v[*a] < v[*b],
+                        _ => facts.on.contains(&v[*a]),
+                    };
+                    if body.iter().all(holds) {
+                        p.insert((v[*a], v[*b]));
+                    }
+                }
+            }
+            if p.len() == before {
+                return p;
+            }
+        }
+    }
+
+    /// Every rule with `p` and one more atom, and perhaps a condition: what we take for
+    /// paths has to be the same as paths.
+    #[test]
+    fn only_paths_are_taken_for_paths() {
+        const X: usize = 0;
+        const Y: usize = 1;
+        const Z: usize = 2;
+        let names = ["X", "Y", "Z"];
+        // How it starts, and what is a step and a path of no steps in that case.
+        type Start<'a> = &'a [((usize, usize), Atoms<'a>)];
+        let starts: [Start; 6] = [
+            &[((X, Y), &[("e", X, Y)])],
+            &[((X, Y), &[("e", X, Y)]), ((X, X), &[("on", X, X)])],
+            &[((X, X), &[("e", X, Y)])],
+            &[((X, X), &[("e", Y, X)])],
+            &[((X, X), &[("on", X, X)])],
+            &[((X, Y), &[("e", X, Y), ("<", X, Y)])],
+        ];
+        let conditions: [&[(&str, usize, usize)]; 6] = [
+            &[],
+            &[("on", X, X)],
+            &[("on", Y, Y)],
+            &[("on", Z, Z)],
+            &[("<", Y, Z)],
+            &[("<", X, Y)],
+        ];
+        let mut seed = 5u64;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let facts: Vec<Facts> = (0..12)
+            .map(|_| Facts {
+                e: (0..5).map(|_| (next(4), next(4))).collect(),
+                f: (0..3).map(|_| (next(4), next(4))).collect(),
+                on: (0..2).map(|_| next(4)).collect(),
+            })
+            .collect();
+        let atom = |(rel, a, b): &(&str, usize, usize)| match *rel {
+            "<" => format!("{} < {}", names[*a], names[*b]),
+            "on" => format!("on({})", names[*a]),
+            _ => format!("{rel}({}, {})", names[*a], names[*b]),
+        };
+        let text = |name: &str, ((a, b), body): &((usize, usize), Atoms)| {
+            let body: Vec<String> = body.iter().map(atom).collect();
+            let rule = format!("p({}, {}) :- {}.", names[*a], names[*b], body.join(", "));
+            rule.replace("p(", &format!("{name}("))
+        };
+        let (mut paths, mut others) = (0, 0);
+        for start in starts {
+            let mut tried = Vec::new();
+            for n in 0..2 * 3 * 81 {
+                let v = [n / 6 % 3, n / 18 % 3, n / 54 % 3, n / 162];
+                let head = [(X, Z), (X, X)][n % 2];
+                let own = [("p", v[0], v[1]), (["p", "e", "f"][n / 2 % 3], v[2], v[3])];
+                for more in conditions {
+                    let body: Vec<_> = own.iter().chain(more).copied().collect();
+                    // Everything has to be in one of the first two.
+                    if [head.0, head.1]
+                        .iter()
+                        .chain(more.iter().flat_map(|(_, a, b)| [a, b]))
+                        .all(|x| v.contains(x))
+                    {
+                        tried.push((head, body));
+                    }
+                }
+            }
+            let mut db = Db::open(TursoConn::open(":memory:").unwrap()).unwrap();
+            let mut program =
+                String::from(".rel e(a: int, b: int) .rel f(a: int, b: int) .rel on(x: int) ");
+            for (i, (head, body)) in tried.iter().enumerate() {
+                for r in start.iter().chain([&(*head, body.as_slice())]) {
+                    program += &text(&format!("p{i}"), r);
+                }
+            }
+            db.run(&program).unwrap();
+            for (i, (head, body)) in tried.iter().enumerate() {
+                let last = (*head, body.as_slice());
+                if closure(&db.state.schema, &format!("p{i}")).is_none() {
+                    others += 1;
+                    continue;
+                }
+                paths += 1;
+                for f in &facts {
+                    let rules: Vec<_> = start.iter().copied().chain([last]).collect();
+                    // The edges, their paths, and those of no steps.
+                    let small = start.last().is_some_and(|r| r.1.len() > 1);
+                    let edge = |x: &&(usize, usize)| !small || x.0 < x.1;
+                    let mut want: Pairs = f.e.iter().filter(edge).copied().collect();
+                    loop {
+                        let longer: Vec<_> = want
+                            .iter()
+                            .flat_map(|a| want.iter().map(move |b| (a, b)))
+                            .filter(|(a, b)| a.1 == b.0)
+                            .map(|(a, b)| (a.0, b.1))
+                            .collect();
+                        let before = want.len();
+                        want.extend(longer);
+                        if want.len() == before {
+                            break;
+                        }
+                    }
+                    let selves: Vec<_> = start.iter().filter(|r| r.0 == (X, X)).copied().collect();
+                    want.extend(all(&selves, f));
+                    assert_eq!(all(&rules, f), want, "{}", text("p", &last));
+                }
+            }
+        }
+        // Not all of those that are the same as paths, but these.
+        assert_eq!((paths, others), (12, 10_320));
     }
 }

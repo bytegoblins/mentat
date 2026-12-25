@@ -225,6 +225,8 @@ pub struct Arg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agg {
     Sum,
+    /// Of every way the body matches, as for `sum`. Always a real.
+    Avg,
     /// `count()`: the number of matches.
     Count,
     /// `count(X)`: the number of different values.
@@ -364,6 +366,8 @@ pub struct Ask {
     pub order: Vec<Sort>,
     /// `limit`: how many rows to give.
     pub limit: Option<Term>,
+    /// `offset`: how many of the first rows to leave out. Needs an order.
+    pub offset: Option<Term>,
     /// `as of`: the transaction or time to look at, if not now.
     pub at: Option<Term>,
 }

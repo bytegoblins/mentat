@@ -45,12 +45,19 @@ use std::sync::Arc;
 use crate::ast::{Agg, Merge, Op, Value};
 use crate::check::{subst, subst_body, Col, IrAtom, IrRule, Rel, Schema, L, T};
 use crate::demand::{demand, ours, Instead};
+use crate::follow::inline;
 use crate::guard;
 use crate::search::Search;
 use crate::spread::{spread, Spread};
 use crate::types;
 
-#[derive(Default)]
+/// Turso (0.9.0-pre.9) runs a CTE once, but plans it again wherever it is read, with all that
+/// it reads itself. So if each of some rules reads the one before twice, planning takes twice
+/// as long with each rule, about 0.1 ms for each CTE. One that takes more than this many gets
+/// a temporary table instead.
+const MOST_PLANNED: usize = 64;
+
+#[derive(Clone, Default)]
 pub(crate) struct Sql {
     pub text: String,
     /// Constants from the program, by parameter name.
@@ -59,6 +66,9 @@ pub(crate) struct Sql {
     pub params: Vec<String>,
     /// The loop's own parameters that it uses.
     pub marks: Vec<String>,
+    /// A variable that should have had a value. Then this must not run: with a `NULL` in its
+    /// place, it would give a wrong answer.
+    pub unbound: Option<String>,
 }
 
 impl Sql {
@@ -179,6 +189,8 @@ struct Compiler {
     push: bool,
     /// Start recursion from the caller's values.
     start: bool,
+    /// What all this is for.
+    query: Option<IrRule>,
     setup: Vec<String>,
     needs: BTreeSet<(String, Vec<usize>)>,
     joins: Vec<Join>,
@@ -190,7 +202,10 @@ struct Compiler {
     known_tables: HashMap<String, String>,
     // The statement being written:
     ctes: Vec<String>,
-    known: HashMap<String, String>,
+    /// The CTE for each call, and how many the database plans for it.
+    known: HashMap<String, (String, usize)>,
+    /// The same for all that is written so far.
+    planned: usize,
     sql: Sql,
 }
 
@@ -204,7 +219,7 @@ pub(crate) fn compile(schema: &Arc<Schema>, query: &IrRule, push: bool, row: boo
 }
 
 fn plan(schema: &Arc<Schema>, query: &IrRule, push: bool, row: bool, start: bool) -> Plan {
-    let mut c = Compiler::new(schema, push, start);
+    let mut c = Compiler::new(schema, Some(query), push, start);
     let query_limit = query.head.is_empty() && !row;
     let query = c.statement(|c| {
         let mut text = match c.whole(query).filter(|_| !row) {
@@ -378,7 +393,7 @@ pub(crate) fn go_on(
     once: &[IrRule],
     again: &[IrRule],
 ) -> GoOn {
-    let mut c = Compiler::new(schema, false, false);
+    let mut c = Compiler::new(schema, None, false, false);
     c.stored = Some((rel.to_string(), table.to_string()));
     for r in back {
         let sql = c.put_back(rel, table, r);
@@ -622,13 +637,14 @@ impl Parts {
 }
 
 impl Compiler {
-    fn new(schema: &Arc<Schema>, push: bool, start: bool) -> Compiler {
+    fn new(schema: &Arc<Schema>, query: Option<&IrRule>, push: bool, start: bool) -> Compiler {
         Compiler {
             stored: None,
             schema: Arc::clone(schema),
             demands: HashMap::new(),
             push,
             start,
+            query: query.cloned(),
             setup: Vec::new(),
             needs: BTreeSet::new(),
             joins: Vec::new(),
@@ -639,6 +655,7 @@ impl Compiler {
             known_tables: HashMap::new(),
             ctes: Vec::new(),
             known: HashMap::new(),
+            planned: 0,
             sql: Sql::default(),
         }
     }
@@ -648,7 +665,9 @@ impl Compiler {
         let ctes = std::mem::take(&mut self.ctes);
         let known = std::mem::take(&mut self.known);
         let sql = std::mem::take(&mut self.sql);
+        let planned = std::mem::take(&mut self.planned);
         let text = f(self);
+        self.planned = planned;
         self.ctes = ctes;
         self.known = known;
         let done = std::mem::replace(&mut self.sql, sql);
@@ -672,8 +691,11 @@ impl Compiler {
 
     fn value(&mut self, t: &T, vars: &HashMap<String, String>) -> String {
         match t {
-            // `check` leaves no unbound variable.
-            T::Var(v) => vars.get(v).cloned().unwrap_or_else(|| "NULL".into()),
+            T::Var(v) => vars.get(v).cloned().unwrap_or_else(|| {
+                // `check` leaves none, so we made a mistake on the way.
+                self.sql.unbound.get_or_insert_with(|| v.clone());
+                "NULL".into()
+            }),
             T::Const(v) => {
                 let name = format!("$k{}", self.sql.consts.len());
                 self.sql.consts.push((name.clone(), v.clone()));
@@ -732,7 +754,7 @@ impl Compiler {
             return format!("temp.{}", quote(&self.matches(&a.rel, what)));
         }
         if let Some(r) = self.schema.stored(&a.rel) {
-            let counted = |a: &Option<Agg>| matches!(a, Some(Agg::Sum | Agg::Count));
+            let counted = |a: &Option<Agg>| matches!(a, Some(Agg::Sum | Agg::Avg | Agg::Count));
             if r.unique || !rule.aggs.iter().any(counted) {
                 return quote(&r.table);
             }
@@ -935,6 +957,7 @@ impl Compiler {
                     continue;
                 }
                 Some(Agg::Sum) => format!("sum({h})"),
+                Some(Agg::Avg) => format!("avg({h})"),
                 Some(Agg::Count) => "count(*)".into(),
                 Some(Agg::Distinct) => format!("count(DISTINCT {h})"),
                 Some(Agg::Min) => format!("min({h})"),
@@ -1255,13 +1278,19 @@ impl Compiler {
         Some(r)
     }
 
-    /// The CTE for a call to a derived relation from `caller`.
+    /// The CTE for a call to a derived relation from `caller`, or a temporary table.
     fn cte(&mut self, call: &IrAtom, caller: &IrRule) -> String {
         let (given, guards) = self.wants(call, caller);
         let id = format!("{} {given:?} {guards:?}", call.rel);
-        if let Some(name) = self.known.get(&id) {
+        if let Some((name, own)) = self.known.get(&id) {
+            self.planned += own;
             return name.clone();
         }
+        if let Some(name) = self.known_tables.get(&id) {
+            return format!("temp.{}", quote(name));
+        }
+        let (planned, sql) = (std::mem::take(&mut self.planned), self.sql.clone());
+        let (ctes, known) = (self.ctes.len(), self.known.clone());
         let schema = Arc::clone(&self.schema);
         let rules = schema.rules[&call.rel].iter();
         let rules: Vec<IrRule> = rules
@@ -1272,13 +1301,21 @@ impl Compiler {
             true => format!("SELECT {} WHERE 0", vec!["NULL"; width].join(", ")),
             false => self.union(&rules),
         };
+        let own = 1 + std::mem::replace(&mut self.planned, planned);
+        if own > MOST_PLANNED {
+            // Forget what this has written.
+            self.ctes.truncate(ctes);
+            (self.known, self.sql) = (known, sql);
+            return format!("temp.{}", quote(&self.table(call, caller)));
+        }
+        self.planned += own;
         let name = quote(&format!("_dl_{}_{}", call.rel, self.ctes.len()));
         let cols: Vec<String> = (0..width).map(|i| format!("c{i}")).collect();
         self.ctes.push(format!(
             "{name}({}) AS MATERIALIZED ({text})",
             cols.join(", ")
         ));
-        self.known.insert(id, name.clone());
+        self.known.insert(id, (name.clone(), own));
         name
     }
 
@@ -1295,6 +1332,7 @@ impl Compiler {
             Some(g) => g.clone(),
             None => vec![call.rel.clone()],
         };
+        let (group, folded) = self.fold(&call.rel, group);
         let mut tables = BTreeMap::new();
         for rel in &group {
             let name = format!("_dl_t{}_{rel}", self.tables.len());
@@ -1315,7 +1353,8 @@ impl Compiler {
 
         let (mut fill, mut each, mut grows) = (Vec::new(), Vec::new(), false);
         for (rel, table) in &tables {
-            for r in schema.rules.get(rel).into_iter().flatten() {
+            let own = folded.get(rel).or_else(|| schema.rules.get(rel));
+            for r in own.into_iter().flatten() {
                 let atoms = schema.recursive_atoms(rel, r);
                 if atoms.is_empty() {
                     if let Some(r) = Self::adapt(r, &given, &guards) {
@@ -1350,6 +1389,85 @@ impl Compiler {
             }));
         }
         name
+    }
+
+    /// A smaller group for `call`, and the rules of those left in it. A relation that doesn't
+    /// use itself can go into the rules that read it. That is one table less to fill, and
+    /// often fewer rounds. Only if there are three or more, if nobody else reads it, and if
+    /// no rule gets more recursive atoms. Circles of 3 to 6 relations took 1.4 to 2.3 times
+    /// less, and a program with such rules 1.4 times as long.
+    fn fold(
+        &self,
+        call: &str,
+        mut group: Vec<String>,
+    ) -> (Vec<String>, BTreeMap<String, Vec<IrRule>>) {
+        let schema = &self.schema;
+        let mut rules = BTreeMap::new();
+        if group.len() < 3
+            || self.query.is_none()
+            || group.iter().any(|r| schema.merge(r).is_some())
+        {
+            return (group, rules);
+        }
+        for rel in &group {
+            rules.insert(rel.clone(), schema.rules[rel].clone());
+        }
+        let reads = |r: &IrRule, rel: &str| {
+            let own = |l: &&L| matches!(l, L::Is(a) | L::Not(a) if a.rel == rel);
+            r.body.iter().filter(own).count()
+        };
+        let outside: Vec<&IrRule> = (schema.rules.iter())
+            .filter(|(rel, _)| !group.contains(rel))
+            .flat_map(|(_, of)| of)
+            .chain(&self.query)
+            .collect();
+        // Their size says how to go on.
+        let starts = self
+            .demands
+            .values()
+            .flatten()
+            .filter_map(|d| d.starts.as_ref());
+        let starts: Vec<&String> = starts.map(|(from, _)| from).collect();
+        // For new names, which must not come twice.
+        let mut n = 0;
+        while group.len() > 2 {
+            let next = group.iter().find_map(|rel| {
+                let own = &rules[rel];
+                let times: usize = rules.values().flatten().map(|r| reads(r, rel)).sum();
+                if rel == call
+                    || starts.contains(&rel)
+                    || own.iter().any(|r| reads(r, rel) > 0)
+                    || own.iter().any(|r| schema.recursive_atoms(rel, r).len() > 1)
+                    // Its table notices a number that is too large.
+                    || own.iter().any(guard::calculates)
+                    || (own.len() > 1 && times > 1)
+                    || outside.iter().any(|r| reads(r, rel) > 0)
+                {
+                    return None;
+                }
+                let mut new = rules.clone();
+                new.remove(rel);
+                for of in new.values_mut() {
+                    let mut open = std::mem::take(of);
+                    while let Some(r) = open.pop() {
+                        let here = |l: &L| matches!(l, L::Is(a) if a.rel == *rel);
+                        let Some(at) = r.body.iter().position(here) else {
+                            of.push(r);
+                            continue;
+                        };
+                        for other in own {
+                            n += 1;
+                            open.push(inline(&r, at, other, n));
+                        }
+                    }
+                }
+                Some((rel.clone(), new))
+            });
+            let Some((rel, new)) = next else { break };
+            group.retain(|r| *r != rel);
+            rules = new;
+        }
+        (group, rules)
     }
 
     /// Another way to finish the loop for `rel`, if all of its rules allow that.
@@ -1502,4 +1620,24 @@ impl Compiler {
 /// Stands for the callee's column `i`. `#` can't appear in a variable's name.
 fn slot(i: usize) -> String {
     format!("#{i}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `check` refuses such a rule, so it can only come from a mistake of ours.
+    #[test]
+    fn a_variable_without_a_value_is_noticed() {
+        let schema = Arc::new(Schema::default());
+        let rule = |b: T| IrRule {
+            head: vec![T::Const(Value::Int(1))],
+            body: vec![L::Cmp(Op::Eq, T::Const(Value::Int(1)), b)],
+            aggs: Vec::new(),
+        };
+        let plan = compile(&schema, &rule(T::Var("X".into())), true, false);
+        assert_eq!(plan.query.limit("1").unbound.as_deref(), Some("X"));
+        let plan = compile(&schema, &rule(T::Const(Value::Int(1))), true, false);
+        assert_eq!(plan.query.unbound, None);
+    }
 }

@@ -72,10 +72,10 @@ fn digits(s: &[u8]) -> Option<i64> {
 
 /// `2026-12-31`
 fn parse_date(s: &[u8]) -> Option<i64> {
-    let [y @ .., b'-', _, _, b'-', _, _] = s else {
+    let [y @ .., b'-', m1, m2, b'-', d1, d2] = s else {
         return None;
     };
-    let (y, m, d) = (digits(y)?, digits(&s[5..7])?, digits(&s[8..])?);
+    let (y, m, d) = (digits(y)?, digits(&[*m1, *m2])?, digits(&[*d1, *d2])?);
     let n = days(y, m, d);
     // A day that isn't there, such as February 30, comes out as another.
     (s.len() == 10 && y > 0 && civil(n) == (y, m, d)).then_some(n)
@@ -442,6 +442,10 @@ mod tests {
         for bad in [
             "",
             "2026-2-3",
+            // Found by `make fuzz`.
+            "1-01-01",
+            "-01-01",
+            "12026-1-01",
             "2026-02-30",
             "1900-02-29",
             "2026-13-01",

@@ -1177,7 +1177,8 @@ impl<C: SqlConn> Db<C> {
         let adds = aggs.iter().enumerate().all(|(i, a)| match a {
             Agg::Sum => int(i),
             Agg::Count | Agg::Min | Agg::Max => true,
-            Agg::Distinct => false,
+            // From an average alone, nobody can tell the next one.
+            Agg::Distinct | Agg::Avg => false,
         });
         let atoms: BTreeSet<usize> = at.new.iter().chain(&at.gone).copied().collect();
         let one = atoms.len() == 1 && at.not_new.is_empty() && at.not_gone.is_empty();

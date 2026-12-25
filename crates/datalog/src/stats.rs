@@ -164,28 +164,21 @@ impl<C: SqlConn> Db<C> {
             let mut large = false;
             for table in std::mem::take(&mut s.look) {
                 let name = quote(&table);
-                let first = |n: i64| {
-                    let sql = format!("SELECT count(*) FROM (SELECT 1 FROM {name} LIMIT {n})");
-                    Ok::<i64, crate::error::Error>(self.number(&sql, &[])?.unwrap_or(0))
-                };
                 let had = known.get(&table.to_lowercase()).copied();
                 let limit = had
                     .map_or(self.count_from, |n| 2 * n + self.count_from)
                     .max(1);
-                // Quick, and never less than there are.
-                let sql = format!("SELECT _rowid_ FROM {name} ORDER BY _rowid_ DESC LIMIT 1");
-                let last = self.number(&sql, &[])?;
-                let rows = match last {
-                    None => 0,
-                    Some(last) if had.is_some() && (0..limit).contains(&last) => 0,
-                    Some(_) => first(limit)?,
+                let most = self.most_rows(&name)?;
+                let rows = match had.is_some() && most < limit {
+                    true => 0,
+                    false => self.rows_up_to(&name, limit)?,
                 };
                 s.changed.remove(&table);
                 s.rows.insert(table.clone(), had.unwrap_or(rows));
                 if rows >= limit {
                     large = true;
                     count.insert(table);
-                } else if had.is_none() && last.is_some() {
+                } else if had.is_none() && most > 0 {
                     s.small.insert(table);
                 }
             }
@@ -237,10 +230,28 @@ impl<C: SqlConn> Db<C> {
         Ok(())
     }
 
+    /// Quick, and never less than there are. Far more if the rowids aren't close together.
+    pub(crate) fn most_rows(&self, table: &str) -> Result<i64> {
+        let end = |order: &str| {
+            let sql = format!("SELECT _rowid_ FROM {table} ORDER BY _rowid_ {order} LIMIT 1");
+            self.number(&sql, &[])
+        };
+        Ok(match (end("ASC")?, end("DESC")?) {
+            (Some(first), Some(last)) => last.saturating_sub(first).saturating_add(1),
+            _ => 0,
+        })
+    }
+
+    /// The number of rows, or `n` if there are more.
+    pub(crate) fn rows_up_to(&self, table: &str, n: i64) -> Result<i64> {
+        let sql = format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT {n})");
+        Ok(self.number(&sql, &[])?.unwrap_or(0))
+    }
+
     /// The rows of each table at its last count. Also notes how many `share` a
     /// value in the first column of an index.
     fn counts(&self, share: &mut BTreeMap<(String, String), i64>) -> Result<BTreeMap<String, i64>> {
-        let mut out = BTreeMap::new();
+        let mut out: BTreeMap<String, i64> = BTreeMap::new();
         let sql = "SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'";
         if self.number(sql, &[])?.is_none() {
             return Ok(out);
@@ -250,14 +261,20 @@ impl<C: SqlConn> Db<C> {
         self.conn.query(sql, &[], &mut |r| {
             let (table, stat) = (r.get_text(0)?, r.get_text(2)?);
             let mut stat = stat.split(' ').map_while(|n| n.parse::<i64>().ok());
-            out.insert(table.clone(), stat.next().unwrap_or(0));
+            // There is a line for each index, and one of only some rows counts fewer.
+            let rows = stat.next().unwrap_or(0);
+            let most = out.entry(table.clone()).or_insert(rows);
+            *most = rows.max(*most);
             if let (Some(index), Some(n)) = (text(r.get_value(1)?), stat.next()) {
-                indexes.push((table, index, n));
+                indexes.push((table, index, rows, n));
             }
             Ok(())
         })?;
         share.clear();
-        for (table, index, n) in indexes {
+        for (table, index, rows, n) in indexes {
+            if out.get(&table) != Some(&rows) {
+                continue;
+            }
             let sql = format!("PRAGMA index_info({})", quote(&index));
             self.conn.query(&sql, &[], &mut |r| {
                 // Without a name it is an expression.

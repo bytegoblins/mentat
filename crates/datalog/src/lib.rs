@@ -43,6 +43,16 @@
 //! before `a`. `limit` takes a number or a `$parameter`. Without `order by`, it
 //! gives any rows.
 //!
+//! ```prolog
+//! ?- item(id: I, price: P) order by P desc, I limit 10 offset 20.
+//! ```
+//!
+//! `offset` leaves out the first rows, here those of the first two pages. It needs an
+//! `order by`, or each page could come from another order. It still has to find and sort
+//! the rows it leaves out. If others write in between, a row may be on two pages or on
+//! none: ask for all pages `as of` the same transaction, or for the rows after the last
+//! one, such as `I > $last`.
+//!
 //! # Types
 //!
 //! | Type | Holds | Written |
@@ -186,13 +196,13 @@
 //! matches there.
 //!
 //! ```prolog
-//! total(S, sum(N), count()) :- sale(shop: S, n: N).
+//! total(S, sum(N), avg(N), count()) :- sale(shop: S, n: N).
 //! ```
 //!
-//! `sum(X)`, `min(X)`, `max(X)`, `count(X)` and `count()` go in a rule's head,
-//! and the other columns are the group. `sum` and `count()` take every way the
-//! body matches, so two sales of 2 add up to 4; `count(X)` is the number of
-//! different values. A group with no matches has no row. Such a relation has one
+//! `sum(X)`, `avg(X)`, `min(X)`, `max(X)`, `count(X)` and `count()` go in a rule's
+//! head, and the other columns are the group. `sum`, `avg` and `count()` take every way
+//! the body matches, so two sales of 2 add up to 4; `count(X)` is the number of
+//! different values. `avg` gives a real, also for ints. A group with no matches has no row. Such a relation has one
 //! rule and can't depend on itself.
 //!
 //! # Parts of a text, and typing mistakes
@@ -498,3 +508,8 @@ pub use search::find_words;
 pub use transaction::Transaction;
 pub use violations::{Constraint, ConstraintState, Match, Violation, Violations};
 pub use watch::{Changes, RelationChanges, WatchId};
+
+/// For the targets in `fuzz/`, which `make fuzz` builds with this option.
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzz;

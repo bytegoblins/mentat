@@ -1260,7 +1260,7 @@ pub fn totals_agree(c: Totals) -> TestResult {
 }
 
 /// The rules, and which of their results to store.
-const TOTALS: [&str; 14] = [
+const TOTALS: [&str; 16] = [
     "a(count(), sum(V)) :- n(v: V)",
     "b(count()) :- n(id: _)",
     "c(sum(V)) :- n(v: V), V != 2",
@@ -1275,6 +1275,8 @@ const TOTALS: [&str; 14] = [
     "l(X, Y) :- a(X, Y), d(Y, _)",
     "m(count(), max(B)) :- to+(_, B)",
     "o(sum(C)) :- b(C)",
+    "p(avg(V), count()) :- n(v: V)",
+    "q(avg(X), max(K)) :- t(K, _, X)",
 ];
 
 /// The stored sums of `n` are what its rows add up to.
@@ -1301,6 +1303,13 @@ fn exact(db: &mut Db<TursoConn>) -> Result<(), String> {
                 return Err(format!("{q}: {row:?} instead of {want}"));
             }
         }
+    }
+    // Never too large, unlike a sum.
+    let n = rows.len();
+    let want = (n > 0).then(|| vec![Value::Real(all as f64 / n as f64), Value::Int(n as i64)]);
+    let found = ask(db, "?- p(M, N).")?;
+    if found.first() != want.as_ref() {
+        return Err(format!("the average: {found:?} instead of {want:?}"));
     }
     Ok(())
 }

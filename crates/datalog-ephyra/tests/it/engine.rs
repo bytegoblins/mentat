@@ -100,7 +100,9 @@ fn in_order(q: &Query, all: &Rows, found: &[Vec<Value>], src: &str) {
         .map(|r| r.iter().map(V::from).collect())
         .collect();
     let limit = q.limit.unwrap_or(usize::MAX);
+    let skip = q.offset.unwrap_or(0);
     classify(limit < all.len(), "leaves rows out");
+    classify(skip > 0 && skip < all.len(), "leaves the first rows out");
     let mut want: Vec<Vec<V>> = all.iter().cloned().collect();
     let same = if q.order.is_empty() {
         found.len() == limit.min(want.len()) && found.iter().all(|r| all.contains(r))
@@ -117,6 +119,7 @@ fn in_order(q: &Query, all: &Rows, found: &[Vec<Value>], src: &str) {
             };
             by.iter().map(one).fold(Ordering::Equal, Ordering::then)
         });
+        want.drain(..skip.min(want.len()));
         want.truncate(limit);
         found == want
     };
@@ -169,6 +172,7 @@ fn everything(c: &Case, w: &World) -> Vec<Query> {
                 as_of: None,
                 order: Vec::new(),
                 limit: None,
+                offset: None,
             });
         }
     }
@@ -604,6 +608,7 @@ impl Run<'_> {
                         as_of: Some(as_of),
                         order: Vec::new(),
                         limit: None,
+                        offset: None,
                         ..q.clone()
                     };
                     self.both(db, "as of", None, &[], &[q], false)?;

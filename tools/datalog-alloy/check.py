@@ -2,14 +2,23 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+
+
+def limit():
+    """Go on in tools/limit.sh, or Alloy takes every CPU."""
+    if "LIMITED" not in os.environ and "CI" not in os.environ:
+        script = ROOT / "tools" / "limit.sh"
+        os.execv(script, [script, sys.executable, *sys.argv])
 
 
 def verify(model, out):
@@ -133,6 +142,7 @@ def replay(work, graphs):
 
 
 if __name__ == "__main__":
+    limit()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--graphs", type=Path, help="extra concrete graph cases, one per line")
     args = parser.parse_args()

@@ -1,0 +1,64 @@
+module address_book
+
+// Template for address_book.py. Only the contract below is handwritten.
+abstract sig Target {}
+abstract sig Name extends Target {}
+abstract sig Alias, Group extends Name {}
+abstract sig Address extends Target {}
+
+// GENERATED CATALOG
+
+// A legal state is a DAG where aliases have at most one edge and every
+// referenced name has a binding. Only names may have outgoing links.
+pred valid[r: Target -> Target] {
+  no iden & ^r
+  no Address.r
+  all a: Alias | lone a.r
+  (Name.r & Name) in r.Target
+}
+
+one sig Book {
+  link, lookup, additions, removals: Target -> Target,
+  onAdd, onDelete: Target -> Target -> Denial
+}
+
+fact Results {
+  let r = Book.link {
+    valid[r]
+    Book.lookup = dl_lookup[r]
+    Book.additions = dl_can_add[r]
+    Book.removals = dl_can_delete[r]
+    Book.onAdd = { a, b: Target, d: Denial | d in broken[r + (a -> b)] }
+    Book.onDelete = { a, b: Target, d: Denial | a -> b in r and d in broken[r - (a -> b)] }
+  }
+}
+
+run Cases {} for 5 expect 1
+
+// Do not assume the generated constraints hold. Check them against the
+// independent definition, including malformed graphs outside the replay set.
+assert Denials {
+  all r: Target -> Target | valid[r] iff no broken[r]
+}
+check Denials for 5 expect 0
+
+assert Edits {
+  all n, t: Target | let p = n -> t, r = Book.link {
+    (p in Book.additions) iff valid[r + p]
+    (p in Book.removals) iff (p in r and valid[r - p])
+  }
+}
+check Edits for 5 expect 0
+
+assert Lookup {
+  Book.lookup = ^(Book.link) & (Name -> Address)
+}
+check Lookup for 5 expect 0
+
+// Negative control. One functioning branch can conceal a dangling one.
+assert ListedIsEnough {
+  all r: Name -> Target |
+    (no iden & ^r and (all a: Alias | lone a.r) and r.Target = (^(r) & (Name -> Address)).Address)
+      implies valid[r]
+}
+check ListedIsEnough for 5 expect 1

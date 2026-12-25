@@ -27,6 +27,7 @@ plain evaluator in memory (`reference.rs`), which must agree on every answer.
 | `repeated_references_match_the_reference` | `pull` with `boss+` and `person.boss+`, also round in circles, now and in every earlier state |
 | `stored_totals_match` | sums, counts, `min` and `max` without groups, stored against not stored, with undone transactions and ints that get too large |
 | `constraints_match_the_reference` | constraints that come and go between transactions, with recursion, `not`, sums and given values: a commit succeeds if it breaks none, and changes nothing otherwise. Transactions also have undone and failing parts, questions, SQL and triggers. The reference is written in Rust, and each short check is compared with a full one. `violations` is asked in the middle of transactions too, and every row it shows has to be real. In some cases neither that nor a question happens before the end, since both make indexes that a check needs |
+| `constraints_hold_through_many_writes` | the same for one constraint and 20 to 60 small writes, almost all with short checks |
 | `programs_parse_as_written` | any statement, however spaced, parses as what was written, and so does the text kept for the catalog |
 | `no_text_breaks_the_engine` | pieces of programs in any order never cause a panic or a raw database error, and an error leaves nothing behind |
 

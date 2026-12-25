@@ -523,6 +523,16 @@ fn sums_and_counts() {
     // Two sales of 2 are 4, though the values are the same.
     let q = "t(S, sum(N), count(), count(I)) :- sale(shop: S, item: I, n: N). ?- t(S, A, B, C).";
     assert_eq!(ask(SALES, q), ["north|5|3|2", "south|5|1|1"]);
+    // Every way counts here, too, and it is always a real.
+    let q = "t(S, avg(N), avg(P)) :- sale(shop: S, n: N, price: P). ?- t(S, A, B).";
+    assert_eq!(
+        ask(SALES, q),
+        [
+            "north|1.6666666666666667|2.3333333333333335",
+            "south|5.0|1.5"
+        ]
+    );
+    assert!(ask(SALES, "t(avg(N)) :- sale(item: jam, n: N). ?- t(N).").is_empty());
     let q = "t(sum(N * P), min(P), max(N)) :- sale(n: N, price: P). ?- t(A, B, C).";
     assert_eq!(ask(SALES, q), ["17.5|1.5|5"]);
     // A group with no matches has no row, not a zero.
@@ -532,6 +542,13 @@ fn sums_and_counts() {
         stand(north, york, 1). stand(north, york, 2).";
     let q = format!("{stands} t(S, sum(N)) :- sale(shop: S, n: N). ?- t(S, N), stand(S, york, _).");
     assert_eq!(ask(SALES, &q), ["north|5"]);
+    let q = "t(S, avg(N)) :- sale(shop: S, n: N). ?- t(S, A), A > 2.";
+    assert_eq!(ask(SALES, q), ["south|5.0"]);
+    // Nulls don't count.
+    let q =
+        ".rel n(a: int, b: int?) key a n(1, 2). n(2, null). n(3, 3). t(avg(B), count()) :- n(b: B).
+             ?- t(A, B).";
+    assert_eq!(ask("", q), ["2.5|2"]);
     let mut db = db();
     db.run(SALES).unwrap();
     db.run("t(S, sum(N)) :- sale(shop: S, n: N). many(S) :- t(S, N), N > 4.")
@@ -551,6 +568,15 @@ fn sums_and_counts() {
         ".rel n(a: int) n(9223372036854775807). n(1). t(sum(N)) :- n(N). ?- t(N).",
     );
     assert!(e.contains("too large"), "{e}");
+    // Not so for the average, unless what it is of has no room.
+    let big = ".rel n(a: int) n(9223372036854775807). n(9223372036854775805).";
+    let q = "t(avg(N)) :- n(N). ?- t(N).";
+    assert_eq!(ask(big, q), ["9.223372036854776e18"]);
+    let e = error("", &format!("{big} t(avg(N * 2)) :- n(N). ?- t(N)."));
+    assert!(e.contains("too large"), "{e}");
+    // It is a real for the rules that read it.
+    let q = ".rel n(a: int) n(1). n(2). t(avg(N)) :- n(N). half(X) :- t(A), X = A / 2. ?- half(X).";
+    assert_eq!(ask("", q), ["0.75"]);
 }
 
 #[test]
@@ -1137,6 +1163,13 @@ fn errors_say_where_and_why() {
         // Sums and counts.
         ("?- stock(n: sum(N)).", "sums and counts go in a rule's head"),
         ("t(sum(N)) :- item(name: N).", "`sum` needs numbers, not text"),
+        ("t(avg(N)) :- item(name: N).", "`avg` needs numbers, not text"),
+        ("t(avg(_)) :- parent(_, _).", "give the value to use"),
+        ("?- stock(n: avg(N)).", "sums and counts go in a rule's head"),
+        (
+            "t(1.0) :- parent(_, _). t(avg(N)) :- t(N).",
+            "a relation of its own with a single rule",
+        ),
         ("t(count(_)) :- parent(_, _).", "or write `count()`"),
         (
             "t(count()) :- parent(_, _). t(sum(N)) :- stock(n: N).",
@@ -1242,7 +1275,7 @@ fn errors_say_where_and_why() {
         // Syntax.
         (
             "?- parent(X, Y)",
-            "expected `,`, `order by`, `limit`, `as of` or `.`, found the end of the text",
+            "expected `,`, `order by`, `limit`, `offset`, `as of` or `.`, found the end of the text",
         ),
         ("parent(ann, bob)", "expected `.` to end the fact"),
         ("p(X) :- parent(X, _); parent(_, X).", "write two rules"),
@@ -1553,6 +1586,32 @@ fn order_and_limit() {
         &["a"],
     );
     check("?- item(id: I) order by I limit 0.", &[]);
+    // The rows after the first ones, with the words in any order.
+    let by = "?- item(id: I, price: P) order by P desc, I desc";
+    check(&format!("{by} limit 2 offset 1."), &["5|2.5", "3|2.5"]);
+    check("?- item(id: I) offset 3 order by I.", &["4", "5"]);
+    check("?- item(id: I) order by I offset 1.", &["2", "3", "4", "5"]);
+    check("?- item(id: I) order by I limit 9 offset 4.", &["5"]);
+    check("?- item(id: I) order by I limit 9 offset 5.", &[]);
+    check("?- item(id: I) order by I limit 0 offset 1.", &[]);
+    check("?- item(id: I) order by I offset 0 limit 1.", &["1"]);
+    check(
+        "?- edge(X, Y), Z = X * Y offset 1 limit 1 order by Z desc as of 1.",
+        &["2|3|6"],
+    );
+    check(
+        "?- item(name: N), contains(N, a) offset 0 order by N.",
+        &["a"],
+    );
+    let most = i64::MAX;
+    check(
+        &format!("?- item(id: I) order by I limit {most} offset 3."),
+        &["4", "5"],
+    );
+    check(
+        &format!("?- item(id: I) order by I limit {most} offset {most}."),
+        &[],
+    );
     check("?- item(id: I) order by I limit 2 as of 1.", &["1", "2"]);
     assert_eq!(ask("?- item(id: I) limit 2.", &[]).unwrap().len(), 2);
     let n = |n: i64| [("n", Value::Int(n))];
@@ -1565,6 +1624,31 @@ fn order_and_limit() {
     };
     fails(q, &n(-1), "`limit` needs a number that isn't negative");
     fails(q, &[("n", "a".into())], "`$n` must be int");
+    let page = "?- item(id: I) order by I limit $n offset $n.";
+    let q2 = "?- item(id: I) order by I offset $n.";
+    fails(q2, &n(-1), "`offset` needs a number that isn't negative");
+    fails(q2, &[("n", "a".into())], "`$n` must be int");
+    fails(
+        "?- item(id: I) order by I offset -1.",
+        &[],
+        "`offset` needs a number that isn't negative",
+    );
+    fails(
+        "?- item(id: I) limit 1 offset 1.",
+        &[],
+        "`offset` needs `order by`",
+    );
+    fails("?- item(id: 1) offset 1.", &[], "nothing to limit");
+    fails(
+        "?- item(id: I) order by I offset 1 offset 2.",
+        &[],
+        "`offset` is given twice",
+    );
+    fails(
+        "?- item(id: I, name: $n) order by I offset $n.",
+        &n(1),
+        "`$n` is text elsewhere, but `offset`",
+    );
     fails("?- item(id: I) limit -1.", &[], "isn't negative");
     fails("?- item(id: I) limit 1.5.", &[], "isn't negative");
     fails(
@@ -1586,6 +1670,17 @@ fn order_and_limit() {
     fails("?- item(id: 1) limit 1.", &[], "nothing to limit");
     let q = "?- item(id: I, name: $n) limit $n.";
     fails(q, &n(1), "`$n` is text elsewhere");
+    assert_eq!(ask(page, &n(2)).unwrap(), ["3", "4"]);
+    // Prepared, with other numbers each time.
+    let mut pages = db
+        .prepare("?- item(id: I) order by I limit $n offset $from.")
+        .unwrap();
+    for (from, want) in [(0, "12"), (2, "34"), (4, "5"), (6, "")] {
+        let params = [("n", Value::Int(2)), ("from", Value::Int(from))];
+        let found = db.run_prepared(&mut pages, &params).unwrap();
+        let ids: String = found[0].rows.iter().map(|r| r[0].to_string()).collect();
+        assert_eq!(ids, want, "from {from}");
+    }
 }
 
 /// Two databases with the same rules, one of which stores results.
@@ -1963,7 +2058,7 @@ fn stored_sums_follow() {
          .rel shop(name: text, city: text) key name
          .rel closed(shop: text, day: int)
          total(S, sum(N), count(), count(D), min(N), max(N)) :- sale(shop: S, day: D, n: N).
-         paid(sum(P), S) :- sale(shop: S, price: P).
+         paid(sum(P), avg(P), S) :- sale(shop: S, price: P).
          city(C, sum(N)) :- sale(shop: S, n: N), shop(S, C).
          open(S, count()) :- sale(shop: S, day: D), not closed(S, D).
          big(S) :- total(S, N, _, _, _, _), N > 10.
@@ -1971,7 +2066,7 @@ fn stored_sums_follow() {
          all(count()) :- sale(id: _).",
         ".store total .store paid .store city .store open .store big .store pair",
     );
-    let q = "?- total(A, B, C, D, E, F).;?- paid(X, Y).;?- city(X, Y).;?- open(X, Y).;\
+    let q = "?- total(A, B, C, D, E, F).;?- paid(X, Y, Z).;?- city(X, Y).;?- open(X, Y).;\
              ?- big(X).;?- pair(X, Y).;?- all(X).;?- total(a, N, _, _, _, _).";
     let first = "sale(1, a, 1, 5, 0.5). sale(2, a, 1, 5, 1.5). sale(3, b, 1, 2, null).
                  sale(4, b, 2, 9, 2.0). shop(a, york). shop(b, york). shop(c, bath). closed(b, 2).";
@@ -2602,6 +2697,194 @@ fn unused_indexes_go() {
     assert_eq!(index_names(&db), ["_dl_big.mine"]);
 }
 
+/// The database plans a rule again for everything that reads it.
+#[test]
+fn many_layers_of_rules() {
+    let mut db = db();
+    db.run(
+        ".rel e(a: int, b: int) .rel n(a: int, b: int?) key a .rel w(a: int, x: real, t: text)
+         e(1, 2). e(2, 3). e(3, 1). n(3, null). n(2, 5). w(1, 0.5, a). w(2, 1.5, b). w(3, 2.5, c).
+         step0(X, Y) :- e(X, Y). gone0(X) :- n(X, null). sum0(X, V, T) :- w(X, V, T).",
+    )
+    .unwrap();
+    for i in 1..=24 {
+        let j = i - 1;
+        // Two steps of the one before are 2^i steps on a circle of three.
+        db.run(&format!(
+            "step{i}(X, Z) :- step{j}(X, Y), step{j}(Y, Z).
+             gone{i}(X) :- gone{j}(X), not step{j}(X, X), e(X, _). gone{i}(X) :- gone{j}(X), gone{j}(X).
+             sum{i}(X, sum(V), max(T)) :- sum{j}(X, V, _), sum{j}(X, _, T), step{j}(X, _).",
+        ))
+        .unwrap();
+    }
+    let ask = |db: &mut Db<TursoConn>, q: &str| show(&db.run(q).unwrap()[0].rows);
+    for n in [3, 8, 23, 24] {
+        let far = |x: i64| (x - 1 + (1 << n) % 3) % 3 + 1;
+        let all: Vec<String> = (1..=3).map(|x| format!("{x}|{}", far(x))).collect();
+        assert_eq!(ask(&mut db, &format!("?- step{n}(X, Y).")), all, "{n}");
+        assert_eq!(
+            ask(&mut db, &format!("?- step{n}(2, Y).")),
+            [far(2).to_string()]
+        );
+        let q = format!("?- e(X, _), not step{n}(X, 2).");
+        assert_eq!(ask(&mut db, &q).len(), 2);
+        assert_eq!(ask(&mut db, &format!("?- gone{n}(X).")), ["3"]);
+        assert_eq!(
+            ask(&mut db, &format!("?- sum{n}(X, V, T).")),
+            ["1|0.5|a", "2|1.5|b", "3|2.5|c"]
+        );
+        let mut one = |x: i64| {
+            let q = format!("?- step{n}($x, Y), sum{n}($x, V, _), V > $v.");
+            let found = db.run_with(&q, &[("x", x.into()), ("v", 1.0.into())]);
+            found.unwrap()[0].rows.len()
+        };
+        assert_eq!([one(1), one(3)], [0, 1]);
+    }
+    // Few layers need no table.
+    assert!(!db.explain("?- step3(X, Y).").unwrap().contains("_dl_t"));
+    assert!(db.explain("?- step9(X, Y).").unwrap().contains("_dl_t"));
+}
+
+/// A relation that only passes others on needs no table of its own in a recursion.
+#[test]
+fn circles_of_relations() {
+    let mut db = db();
+    db.run(
+        ".rel e(a: int, b: int) .rel f(a: int, b: int) .rel g(a: int, b: int)
+         e(1, 2). e(4, 5). e(4, 1). e(7, 8). f(2, 3). f(5, 6). f(2, 6). f(8, 9). g(3, 4). g(6, 7). g(9, 1).
+         one(X, Y) :- e(X, Y). one(X, Y) :- three(X, Z), e(Z, Y).
+         two(X, Y) :- one(X, Z), f(Z, Y), X != 4. two(X, Y) :- one(X, Z), f(Z, Y), X = 4.
+         three(X, Y) :- two(X, Z), g(Z, Y).",
+    )
+    .unwrap();
+    // The same in another way: steps of three.
+    db.run(
+        "step(X, Y) :- f(X, A), g(A, B), e(B, Y).
+         right(X, Y) :- e(X, Y). right(X, Y) :- right(X, Z), step(Z, Y).
+         right2(X, Y) :- right(X, Z), f(Z, Y). right3(X, Y) :- right2(X, Z), g(Z, Y).",
+    )
+    .unwrap();
+    let pairs = [("one", "right"), ("two", "right2"), ("three", "right3")];
+    for (a, b) in pairs {
+        for args in ["X, Y", "1, Y", "X, 1"] {
+            let of = |db: &mut Db<TursoConn>, r: &str| {
+                show(&db.run(&format!("?- {r}({args}).")).unwrap()[0].rows)
+            };
+            let found = of(&mut db, a);
+            assert!(args != "X, Y" || found.len() > 3, "{a} {found:?}");
+            assert_eq!(found, of(&mut db, b), "{a}({args})");
+        }
+    }
+    let tables = |db: &mut Db<TursoConn>, q: &str| {
+        let plan = db.explain(q).unwrap();
+        (["one", "two", "three"].iter())
+            .filter(|r| plan.contains(&format!("_{r}\"")))
+            .count()
+    };
+    // `two` has two rules, and only one reads it.
+    assert_eq!(tables(&mut db, "?- one(X, Y)."), 2);
+    // Both that are asked for need one.
+    let both = "?- one(X, Y), two(X, Z), three(X, W).";
+    assert_eq!(tables(&mut db, both), 3);
+    let all = db.run(both).unwrap()[0].rows.len();
+    let same = db
+        .run("?- right(X, Y), right2(X, Z), right3(X, W).")
+        .unwrap()[0]
+        .rows
+        .len();
+    assert_eq!(all, same);
+}
+
+/// Nobody may ask for the number, but it is one that the rule can't give.
+#[test]
+fn a_number_too_large_in_a_circle_is_noticed() {
+    for (reads, value) in [
+        ("b(X, _)", "N * F"),
+        ("b(X, M), M > 3", "N * F"),
+        ("b(X, _)", "N + F"),
+    ] {
+        let calc = value.replace('F', "9000000000000000000");
+        let mut db = db();
+        db.run(&format!(
+            ".rel e(a: int, b: int) a(X, N) :- e(X, N). a(X, N) :- c(X, N).
+             b(X, M) :- a(X, N), M = {calc}. c(X, 1) :- {reads}. e(1, 0)."
+        ))
+        .unwrap();
+        let e = db.run("e(2, 900000000000000000). ?- a(X, N).").unwrap_err();
+        assert!(e.message.contains("too large"), "{e}");
+    }
+}
+
+/// Whatever the keys are, it is the number of rows that counts.
+#[test]
+fn keys_say_nothing_about_the_number_of_rows() {
+    let keys: [(&str, fn(i64) -> i64); 4] = [
+        ("small", |i| i),
+        ("negative", |i| i - 5_000),
+        ("large", |i| i64::MAX - i),
+        ("far apart", |i| (i - 1000) * 9_000_000_000_000_000),
+    ];
+    for (what, key) in keys {
+        let mut db = db();
+        db.run(".rel big(id: int, k: int, n: int) key id .rel tiny(k: int) tiny(1).")
+            .unwrap();
+        let row = |i: i64| vec![Value::Int(key(i)), Value::Int(i % 100), Value::Int(i + 1)];
+        db.insert("big", (0..2000).map(row)).unwrap();
+        for _ in 0..3 {
+            let found = db.run("?- tiny(K), big(I, K, _).").unwrap();
+            assert_eq!(found[0].rows.len(), 20);
+        }
+        let ours = ["_dl_big.k"];
+        assert_eq!(index_names(&db), ours, "{what}");
+        // Twice the other sign for 300 rows.
+        let one = "update big(id: I, n: M) :- big(id: I, n: N), N > -301, N < 301, M = 0 - N. ";
+        let some = &one.repeat(2);
+        // 600 rows, then 1,200, of 2,000.
+        db.run(some).unwrap();
+        assert_eq!(db.changed(), 600, "{what}");
+        assert_eq!(index_names(&db), ours, "{what}: dropped too early");
+        db.run(some).unwrap();
+        assert!(index_names(&db).is_empty(), "{what}: never dropped");
+    }
+}
+
+/// `ANALYZE` counts only some rows for an index on some rows.
+#[test]
+fn a_partial_index_does_not_make_a_table_small() {
+    let mut db = db();
+    db.conn()
+        .execute_batch(
+            "CREATE TABLE big (id INTEGER PRIMARY KEY, k INTEGER NOT NULL);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+             INSERT INTO big SELECT i, i % 100 FROM n;
+             CREATE INDEX all_of_it ON big (k, id);
+             CREATE INDEX some_of_it ON big (id) WHERE k = 7;
+             ANALYZE",
+        )
+        .unwrap();
+    db.run(".rel big(id: int, k: int) table \"big\" key id .rel tiny(id: int) tiny(7).")
+        .unwrap();
+    let q = "?- tiny(I), big(I, K).";
+    db.run(q).unwrap();
+    // A table of 30 rows would be counted again after 500 changes.
+    db.run("update big(id: I, k: 1) :- big(id: I), I <= 700.")
+        .unwrap();
+    let lines = |db: &Db<TursoConn>| {
+        let sql = "SELECT stat FROM sqlite_stat1 WHERE idx = 'some_of_it'";
+        let mut out = String::new();
+        db.conn()
+            .query(sql, &[], &mut |r| {
+                out = r.get_text(0)?;
+                Ok(())
+            })
+            .unwrap();
+        out
+    };
+    assert!(lines(&db).starts_with("30 "), "{}", lines(&db));
+    db.run(q).unwrap();
+    assert!(lines(&db).starts_with("30 "), "{}", lines(&db));
+}
+
 /// Of everything, from the old total and the changes.
 #[test]
 fn stored_totals_follow() {
@@ -2612,18 +2895,18 @@ fn stored_totals_follow() {
          only(sum(V)) :- n(v: V), V != 3. ends(min(V), max(V)) :- n(v: V).
          join(count(), sum(V * 2), max(K)) :- n(_, K, V), ok(K).
          bad(count()) :- n(_, K, _), not ok(K). self(count()) :- n(_, K, _), n(_, K, _).
-         kinds(count(V)) :- n(v: V). reals(sum(X)) :- t(_, _, X).
+         kinds(count(V)) :- n(v: V). reals(sum(X)) :- t(_, _, X). mean(avg(V)) :- n(v: V).
          days(min(D), max(D), max(X)) :- t(_, D, X).
          read(C) :- rows(C). some(X) :- ends(X, _).",
         ".store all .store rows .store only .store ends .store join .store bad
-         .store self .store kinds .store reals .store days .store read .store some",
+         .store self .store kinds .store reals .store mean .store days .store read .store some",
     );
     let q = "?- all(A, B).;?- rows(A).;?- only(A).;?- ends(A, B).;?- join(A, B, C).;\
-             ?- bad(A).;?- self(A).;?- kinds(A).;?- reals(A).;?- days(A, B, C).;?- read(A).;?- some(A).";
+             ?- bad(A).;?- self(A).;?- kinds(A).;?- reals(A).;?- mean(A).;?- days(A, B, C).;?- read(A).;?- some(A).";
     p.run("n(0, 0, 0). ok(0). t(1, date(\"2020-01-01\"), 0.1).", q);
-    // All but `self`, `kinds`, and what is not in a single atom.
+    // All but `self`, `kinds`, `mean`, and what is not in a single atom.
     let (followed, made) = p.run("n(1, 0, 5).", q);
-    assert!(followed >= 8 && made <= 2, "{followed} {made}");
+    assert!(followed >= 8 && made <= 3, "{followed} {made}");
     let mut x = 88_172_645_463_325_252u64;
     let mut die = |n: u64| {
         x ^= x << 13;
@@ -2686,4 +2969,93 @@ fn stored_totals_of_nothing() {
     ] {
         p.run(change, q);
     }
+}
+
+/// Refused, where they used to overflow the stack.
+#[test]
+fn calculations_have_an_end() {
+    let mut db = db();
+    let run = |db: &mut Db<_>, e: String| {
+        db.run(&format!(
+            ".rel q(a: int) q(1). p(Y) :- q(X), Y = {e}. ?- p(Y)."
+        ))
+    };
+    let answer = run(&mut db, format!("X{}", " + 1".repeat(40))).unwrap();
+    assert_eq!(answer.last().unwrap().rows, [[Value::Int(41)]]);
+    let answer = run(&mut db, "year(date(\"2026-12-31\"))".into()).unwrap();
+    // The first rule is still there.
+    let both = [[Value::Int(41)], [Value::Int(2026)]];
+    assert_eq!(answer.last().unwrap().rows, both);
+    for (e, why) in [
+        (format!("X{}", " + 1".repeat(100_000)), "too long"),
+        (format!("X{}", " * 1".repeat(100_000)), "too long"),
+        (
+            format!("{}X{}", "(".repeat(100_000), ")".repeat(100_000)),
+            "too long",
+        ),
+        (
+            format!("{}X{}", "(1 - ".repeat(101), ")".repeat(101)),
+            "too long",
+        ),
+        ("year(".repeat(100_000), "takes values and variables"),
+    ] {
+        let e = run(&mut db, e).unwrap_err();
+        assert!(e.message.contains(why), "{e}");
+    }
+}
+
+/// Variables are replaced by what they stand for, in whatever order they come.
+#[test]
+fn calculations_with_variables_have_an_end() {
+    let mut db = db();
+    db.run(".rel q(a: int) q(1).").unwrap();
+    let mut run = |n: usize, step: &str, back: bool| {
+        let step = |i: usize| format!("V{} = {}", i + 1, step.replace('V', &format!("V{i}")));
+        let mut all: Vec<String> = (0..n).map(step).collect();
+        if back {
+            all.reverse();
+        }
+        let run =
+            |db: &mut Db<_>, end: String| db.run(&format!("?- q(V0), {}, {end}.", all.join(", ")));
+        let answer = run(&mut db, format!("V{n} > 0"));
+        assert_eq!(run(&mut db, format!("not q(V{n})")).is_ok(), answer.is_ok());
+        answer
+    };
+    for back in [false, true] {
+        assert_eq!(run(30, "V + 1", back).unwrap()[0].rows.len(), 1);
+        assert_eq!(run(8, "V + V", back).unwrap()[0].rows.len(), 1);
+        for (n, step) in [(3_000, "V + 1"), (60, "V + V"), (60, "V * V")] {
+            let e = run(n, step, back).unwrap_err();
+            assert!(e.message.contains("too long: split"), "{step} {back} {e}");
+        }
+    }
+}
+
+/// Columns are counted on from the last token, also over strings and comments.
+#[test]
+fn errors_say_where() {
+    for (src, line, col) in [
+        ("é(1).", 1, 1),
+        ("a(1). ;", 1, 7),
+        ("a(\"éé\", 1). % é ;\n  a(\"é\"). ;", 2, 11),
+        ("a(\"é\n é\", \"\n\"). b(1) ;", 3, 10),
+        ("a(1).\n\n\n b(", 4, 4),
+        ("a(1).\r\n b(", 2, 4),
+    ] {
+        let pos = mentat_datalog::parse(src).unwrap_err().pos.unwrap();
+        assert_eq!((pos.line, pos.col), (line, col), "{src}");
+    }
+}
+
+#[test]
+fn a_database_knows_its_source() {
+    let mut db = super::db();
+    assert_eq!(db.source().unwrap(), Vec::<String>::new());
+    db.run(".rel p(a: int)\n\n p(1). q(X) :- p(X). % why\n :- p(9). ?- q(X).")
+        .unwrap();
+    assert!(db.run(".rel r(a: int) r(1). p(9).").is_err());
+    let all = db.source().unwrap();
+    assert_eq!(all, [".rel p(a: int)", "q(X) :- p(X).", ":- p(9)."]);
+    db.drop_rules("q").unwrap();
+    assert_eq!(db.source().unwrap().len(), 2);
 }

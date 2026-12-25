@@ -522,6 +522,7 @@ pub enum Lit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agg {
     Sum,
+    Avg,
     Count,
     Distinct,
     Min,
@@ -626,6 +627,8 @@ pub struct Query {
     /// Variables, and whether the largest comes first.
     pub order: Vec<(usize, bool)>,
     pub limit: Option<usize>,
+    /// Only with an order.
+    pub offset: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1023,6 +1026,9 @@ impl Case {
             let ty_ok = match d.kind {
                 Kind::Agg(Agg::Count) if i == last => *e == Expr::Const(V::Int(1)),
                 Kind::Agg(Agg::Distinct) if i == last => true,
+                Kind::Agg(Agg::Avg) if i == last => {
+                    matches!(expr_ty(e), Some(Ty::Int | Ty::Real))
+                }
                 _ => expr_ty(e) == Some(*ty),
             };
             if !known
@@ -1042,6 +1048,7 @@ impl Case {
                     && match a {
                         Agg::Count | Agg::Distinct => d.cols[last] == Ty::Int,
                         Agg::Sum => number,
+                        Agg::Avg => d.cols[last] == Ty::Real,
                         Agg::Min | Agg::Max => d.cols[last] != Ty::Bool,
                     }
             }
@@ -1163,6 +1170,7 @@ impl Case {
         !q.body.is_empty()
             && self.body_ok(&q.body, &BTreeSet::new(), at).is_some()
             && (q.limit.is_none() || !columns(&q.body).is_empty())
+            && (q.offset.is_none() || !q.order.is_empty())
             && q.order.iter().enumerate().all(|(i, o)| {
                 columns(&q.body).contains(&o.0) && q.order[..i].iter().all(|p| p.0 != o.0)
             })
@@ -1325,11 +1333,53 @@ impl Case {
             || self.steps.iter().flat_map(Step::all).any(step)
     }
 
+    /// Whether anything adds up averages. Our other reals are halves, which have the same
+    /// sum in any order, but a third is rounded.
+    fn adds_rough(&self) -> bool {
+        let steps = self.steps.iter().flat_map(Step::all);
+        let more = steps.filter_map(|s| match s {
+            Step::Run {
+                decl: Some(Decl::Rule(d, r)),
+                ..
+            } => Some((*d, r)),
+            _ => None,
+        });
+        let own = self.defs.iter().enumerate();
+        let rules: Vec<(usize, &Rule)> = own
+            .flat_map(|(i, d)| d.rules.iter().map(move |r| (i, r)))
+            .chain(more)
+            .collect();
+        let mut rough: BTreeSet<usize> = BTreeSet::new();
+        let reads = |r: &Rule, rough: &BTreeSet<usize>| {
+            let one = |l: &Lit| matches!(l, Lit::Is(a) if matches!(a.rel, Rel::Def(d) if rough.contains(&d)));
+            r.body.iter().any(one)
+        };
+        let real = |d: usize| self.defs[d].cols.contains(&Ty::Real);
+        loop {
+            let before = rough.len();
+            for (d, r) in rules.iter().filter(|(d, _)| *d < self.defs.len()) {
+                if real(*d) && (self.defs[*d].kind == Kind::Agg(Agg::Avg) || reads(r, &rough)) {
+                    rough.insert(*d);
+                }
+            }
+            if rough.len() == before {
+                break;
+            }
+        }
+        rules.iter().any(|(d, r)| {
+            let adds = self.defs.get(*d).is_some_and(|d| {
+                matches!(d.kind, Kind::Agg(Agg::Sum | Agg::Avg)) || d.kind.merges()
+            });
+            adds && real(*d) && reads(r, &rough)
+        })
+    }
+
     /// Whether the engine should accept every part of this, except where the
     /// reference says that it won't.
     pub fn valid(&self) -> bool {
         self.old.iter().zip(&OLD).all(|(n, o)| *n <= o.len())
             && !(self.big && self.mixes())
+            && !self.adds_rough()
             && self.defs_ok()
             && self.facts.iter().all(|(r, row)| row_ok(*r, row))
             && self.steps.iter().all(|s| self.step_ok(s))
@@ -1576,6 +1626,7 @@ impl Text {
             head.push(match c.defs[def].kind {
                 Kind::Agg(a) if i == last => match a {
                     Agg::Sum => format!("sum({e})"),
+                    Agg::Avg => format!("avg({e})"),
                     Agg::Count => "count()".into(),
                     Agg::Distinct => format!("count({e})"),
                     Agg::Min => format!("min({e})"),
@@ -1618,12 +1669,13 @@ impl Text {
         let body = self.body(c, &q.body);
         self.src += &format!("?- {body}");
         let limit = |t: &mut Self| {
-            if let Some(n) = q.limit {
+            for (word, n) in [("limit", q.limit), ("offset", q.offset)] {
+                let Some(n) = n else { continue };
                 let n = match n % 2 {
                     0 => n.to_string(),
                     _ => t.param(&V::int(n as i128)),
                 };
-                t.src += &format!(" limit {n}");
+                t.src += &format!(" {word} {n}");
             }
         };
         // They may come in any order.

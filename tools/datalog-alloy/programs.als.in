@@ -1,0 +1,27 @@
+module programs
+
+abstract sig Node {}
+one sig A, B, C, D extends Node {}
+
+// Inputs are arbitrary in the equivalence check. Only witness searches
+// assume a legal start. The result set contains every violating X.
+one sig Case {
+  oldEdge, edge: Node -> Node,
+  oldOn, oldJob, oldDone, on, job, done, bad: set Node
+}
+fun contract[e: Node -> Node, o, j, d: set Node]: set Node {
+  @contract@
+}
+@definitions@
+
+assert Translation {
+  let e = Case.edge, o = Case.on, j = Case.job, d = Case.done |
+    @equivalence@
+}
+check Translation for 4 expect 0
+
+pred transition {
+  no contract[Case.oldEdge, Case.oldOn, Case.oldJob, Case.oldDone]
+  Case.bad = contract[Case.edge, Case.on, Case.job, Case.done]
+}
+@commands@

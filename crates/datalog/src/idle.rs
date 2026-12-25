@@ -47,6 +47,8 @@ pub(crate) struct Made {
     /// Rows that changed since a query could use it, and what the file says.
     idle: i64,
     written: i64,
+    /// What `idle` was when we last counted the table's rows.
+    counted: i64,
 }
 
 /// By name.
@@ -62,6 +64,7 @@ pub(crate) fn load(conn: &impl SqlConn) -> Result<Indexes> {
             first: r.get_i64(3)? as usize,
             idle: r.get_i64(4)?,
             written: r.get_i64(4)?,
+            counted: 0,
         };
         out.insert(r.get_text(0)?, made);
         Ok(())
@@ -85,6 +88,7 @@ impl<C: SqlConn> Db<C> {
             first: cols[0],
             idle: 0,
             written: 0,
+            counted: 0,
         };
         let sql = "INSERT OR REPLACE INTO _dl_index VALUES (?, ?, ?, ?, 0)";
         let args: [SqlValue; 4] = [
@@ -102,7 +106,7 @@ impl<C: SqlConn> Db<C> {
     pub(crate) fn uses(&self, uses: &Uses) {
         for m in self.known.made_indexes.borrow_mut().values_mut() {
             if uses.contains(&(m.rel.clone(), m.first)) {
-                m.idle = 0;
+                (m.idle, m.counted) = (0, 0);
             }
         }
     }
@@ -121,12 +125,15 @@ impl<C: SqlConn> Db<C> {
         let mut gone = Vec::new();
         for (name, m) in self.known.made_indexes.borrow_mut().iter_mut() {
             if m.idle >= self.count_from.max(1) && m.idle > m.written {
-                let sql = format!(
-                    "SELECT _rowid_ FROM {} ORDER BY _rowid_ DESC LIMIT 1",
-                    quote(&m.table)
-                );
-                // Never less than there are.
-                if m.idle >= self.number(&sql, &[])?.unwrap_or(0) / 2 {
+                let (table, half) = (quote(&m.table), m.idle.saturating_mul(2));
+                let mut few = self.most_rows(&table)? <= half;
+                if !few && m.idle >= 2 * m.counted {
+                    // The rowids may be far apart. Seldom enough that all the counts
+                    // together don't read many more rows than were written.
+                    m.counted = m.idle;
+                    few = self.rows_up_to(&table, half.saturating_add(1))? <= half;
+                }
+                if few {
                     gone.push(name.clone());
                     continue;
                 }

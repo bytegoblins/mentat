@@ -34,10 +34,11 @@ const RULES: [&str; 9] = [
 const MORE: &str = "
     z(A) :- y(A, _). w(B, A) :- x(A, B), B < 3.
     n(A, count(), max(B)) :- x(A, B).
+    v(avg(B), A) :- x(A, B).
     no(A) :- y(A, _), not x(A, A).
     p(A, B) :- x+(A, B), y(B, _).";
 
-const QUERIES: [&str; 11] = [
+const QUERIES: [&str; 13] = [
     "x(A, B)",
     "x(1, B)",
     "x(a: A, b: 2)",
@@ -49,9 +50,11 @@ const QUERIES: [&str; 11] = [
     "no(A)",
     "p(A, B)",
     "x(A, B), not y(A, B), x(B, _) order by B desc, A limit 3",
+    "x(A, B) order by B, A limit 2 offset 2",
+    "v(M, A)",
 ];
 
-const STORES: [&str; 5] = ["x", "n", "p", "no", "w"];
+const STORES: [&str; 6] = ["x", "n", "p", "no", "w", "v"];
 
 #[derive(Clone, Debug)]
 pub struct Case {

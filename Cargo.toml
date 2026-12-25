@@ -6,6 +6,8 @@ members = [
   "crates/core",
   # The typed-relation Datalog (docs/research_notes/minimal-datalog-on-turso.md).
   "crates/datalog",
+  # Its command line and terminal interface: `dl`.
+  "crates/datalog-cli",
   "crates/mino",
   "crates/mino/vendor/gc",
   "crates/mino/vendor/gc_derive",
@@ -71,6 +73,10 @@ log = "0.4"
 env_logger = "0.11"
 tabwriter = "1.4"
 tempfile = "3.27"
+
+[workspace.lints.rust]
+# Set by cargo-fuzz (crates/datalog/fuzz).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [workspace.lints.clippy]
 # Panic prevention. Test code is exempt (clippy.toml). Crates not yet clean

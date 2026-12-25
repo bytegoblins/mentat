@@ -307,6 +307,25 @@ fn watching() {
     assert_eq!(told.try_iter().count(), 0);
 }
 
+/// A fact that a table has twice counts once.
+#[test]
+fn sums_over_repeated_rows() {
+    let conn = TursoConn::open(":memory:").unwrap();
+    conn.execute_batch(
+        "CREATE TABLE t (a INT, b INT);
+         INSERT INTO t VALUES (1, 2), (1, 2), (1, 2), (2, 5), (3, NULL);",
+    )
+    .unwrap();
+    let mut db = Db::open(conn).unwrap();
+    let q = ".rel t(a: int, b: int?) table \"t\"
+             s(sum(B), avg(B), count()) :- t(b: B). ?- s(S, A, N).
+             m(avg(B)) :- t(b: B). ?- m(A).";
+    let found = db.run(q).unwrap();
+    let all = [Value::Int(7), Value::Real(3.5), Value::Int(2)];
+    assert_eq!(found[0].rows, [all]);
+    assert_eq!(found[1].rows, [[Value::Real(3.5)]]);
+}
+
 /// Tables without a key can have a fact twice, and names like our own.
 #[test]
 fn watching_existing_tables() {

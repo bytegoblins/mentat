@@ -293,6 +293,15 @@ impl<'a> View<'a> {
         let one = |(mut row, vs): (Row, Vec<V>)| {
             row.push(match agg {
                 Agg::Sum => total(&vs),
+                Agg::Avg => {
+                    let ints: Option<i128> = vs.iter().map(V::whole).sum();
+                    let all = match (ints, total(&vs)) {
+                        (Some(n), _) => n as f64,
+                        (None, V::Real(r)) => r,
+                        (None, v) => panic!("the average of {v:?}"),
+                    };
+                    V::real(all / vs.len() as f64)
+                }
                 Agg::Count => V::Int(vs.len() as i64),
                 Agg::Distinct => V::Int(vs.iter().collect::<BTreeSet<_>>().len() as i64),
                 Agg::Min => vs.into_iter().min().unwrap(),
