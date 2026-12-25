@@ -3,7 +3,7 @@
 Status: plan, 2026-12-11. Implements TODO.md §3.8a (decision: mentat plans
 its own queries and emits Turso bytecode; the SQL path stays alongside it,
 chosen per query, until the planner is good enough). Spike results:
-`crates/turso/src/vdbe.rs`, `crates/turso/tests/it/vdbe.rs`.
+`crates/turso-conn/src/vdbe.rs`, `crates/turso-conn/tests/it/vdbe.rs`.
 
 ## 1. Goals and non-goals
 
@@ -104,7 +104,7 @@ directly.
 |---|---|
 | Hook `SelectRunner` | `crates/sqlite/transaction` (no Turso dependency; default = today's behaviour) |
 | Logical IR, lowering from the CC, physical planning, cost model | `crates/turso/src/planner/` |
-| Emitter (physical plan → `Program`) | `crates/turso/src/vdbe/` (grows from the spike) |
+| Emitter (physical plan → `Program`) | `crates/turso-conn/src/vdbe/` (grows from the spike) |
 | Runner, program cache, path switch, metrics | `crates/turso/src/` (`TursoConn` implements `SelectRunner`) |
 
 `crates/turso` gains normal dependencies on `query-algebrizer`,

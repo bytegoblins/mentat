@@ -26,6 +26,7 @@ pub enum Kind {
     Asked,
     Plain,
     Note,
+    Warning,
     Error,
 }
 
@@ -137,6 +138,10 @@ impl Block {
         Block::new(Kind::Note, text)
     }
 
+    pub fn warning(text: &str) -> Block {
+        Block::new(Kind::Warning, text)
+    }
+
     pub fn error(text: &str) -> Block {
         Block::new(Kind::Error, text)
     }
@@ -192,6 +197,7 @@ impl Block {
                     Kind::Asked => Style::new().fg(Color::Cyan),
                     Kind::Plain => Style::new(),
                     Kind::Note => Style::new().add_modifier(Modifier::DIM),
+                    Kind::Warning => Style::new().fg(Color::Yellow),
                     Kind::Error => Style::new().fg(Color::Red),
                 };
                 let lines = wrapped(text, view.width).into_iter();

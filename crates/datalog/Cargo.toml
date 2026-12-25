@@ -13,8 +13,13 @@ authors.workspace = true
 sql_traits = { package = "mentat_sql_traits", path = "../sqlite/sql-traits", version = "=1.22.0" }
 
 [dev-dependencies]
-# Only for its connection. It brings in the old engine, so the library does not depend on it.
-mentat_turso = { path = "../turso", version = "=1.22.0" }
+# The library works on any `SqlConn`; the tests need one.
+mentat_turso_conn = { path = "../turso-conn", version = "=1.22.0" }
+
+# Its way of reading answers has a test.
+[[example]]
+name = "smt"
+test = true
 
 [lints]
 workspace = true

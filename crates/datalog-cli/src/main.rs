@@ -11,7 +11,6 @@
 //! `dl`: runs Datalog programs from files, or opens a terminal interface.
 
 mod batch;
-mod conn;
 mod session;
 mod text;
 mod tui;

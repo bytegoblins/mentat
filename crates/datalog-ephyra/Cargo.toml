@@ -22,7 +22,7 @@ doctest = false
 # Pinned: its API still changes.
 ephyra = { git = "https://github.com/datadog-labs/ephyra", rev = "d39a4cfd46596fa921cd5526084b44ca78187368" }
 mentat_datalog = { path = "../datalog" }
-mentat_turso = { path = "../turso" }
+mentat_turso_conn = { path = "../turso-conn" }
 sql_traits = { package = "mentat_sql_traits", path = "../sqlite/sql-traits", version = "=1.22.0" }
 tempfile = "3.27"
 

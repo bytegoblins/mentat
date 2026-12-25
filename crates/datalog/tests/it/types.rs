@@ -11,7 +11,7 @@
 //! Dates, times, UUIDs and bytes, in our tables and in those of others.
 
 use mentat_datalog::{Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::SqlConn;
 
 use crate::{db, show};
@@ -107,7 +107,7 @@ fn rules_over_dates() {
     // The same when kept, and after a change.
     db.run(".store due link(c, d, 366).").unwrap();
     assert_eq!(db.run("?- due(X, D).").unwrap()[0].rows.len(), 4);
-    db.run("delete link(b, c, _).").unwrap();
+    db.run("-link(b, c, _).").unwrap();
     let due = [
         "a|2026-12-30",
         "b|2026-12-31",
@@ -120,7 +120,7 @@ fn rules_over_dates() {
         ["2027-01-04"]
     );
     db.run(
-        "update event(id: I, on: E, at: S) :- event(id: I, on: D, at: T), E = D + 1, S = T - 1.",
+        "event[I].on := E, event[I].at := S :- event(id: I, on: D, at: T), E = D + 1, S = T - 1.",
     )
     .unwrap();
     assert_eq!(
@@ -139,7 +139,7 @@ fn rules_over_dates() {
         2
     );
     let e = db
-        .run("update event(id: I, on: E) :- event(id: I, on: D), E = D + 9999999.")
+        .run("event[I].on := E :- event(id: I, on: D), E = D + 9999999.")
         .unwrap_err();
     assert!(e.message.contains("outside the years 1 to 9999"), "{e}");
 }
@@ -317,8 +317,8 @@ fn forms_of_existing_tables() {
         let may = text.replace(&format!(", v: {form}"), &format!(", v: {ty}? {rest}"));
         assert!(text.contains(&format!("k: {form}, v: {form}")), "{text}");
         db.run(&may).unwrap();
-        db.run("update t(k: K, v: null) :- t(k: K).").unwrap();
-        db.run(".rel own(k: t, m: int)").unwrap();
+        db.run("t[K].v := null :- t(k: K).").unwrap();
+        db.run(".rel own(k: t, m: int) unchecked").unwrap();
         let k = db.run("?- t(k: K).").unwrap()[0].rows[0][0].clone();
         assert_eq!(k.to_string(), means);
         assert_eq!(
@@ -340,15 +340,10 @@ fn forms_of_existing_tables() {
             1
         );
         // The table has the value as before, after both kinds of update.
-        db.run("update t(k: K, v: V) :- t(k: K), own(V, _).")
+        db.run("t[K].v := V :- t(k: K), own(V, _).").unwrap();
+        db.run_with("t[$k].n := 2.", &[("k", k.clone())]).unwrap();
+        db.run_with("t[$k].v := null. t[$k].v := $k.", &[("k", k.clone())])
             .unwrap();
-        db.run_with("update t(k: $k, n: 2).", &[("k", k.clone())])
-            .unwrap();
-        db.run_with(
-            "update t(k: $k, v: null). update t(k: $k, v: $k).",
-            &[("k", k.clone())],
-        )
-        .unwrap();
         let mut same = 0;
         let sql = "SELECT count(*) FROM t WHERE k = v AND typeof(k) = typeof(v) AND n = 2";
         let mut one = |r: &dyn sql_traits::conn::SqlRow| {
@@ -362,8 +357,7 @@ fn forms_of_existing_tables() {
                 .unwrap(),
             0
         );
-        db.run_with("delete t(k: $k).", &[("k", k.clone())])
-            .unwrap();
+        db.run_with("-t(k: $k).", &[("k", k.clone())]).unwrap();
         assert_eq!(
             db.insert("t", [vec![k.clone(), k, Value::Int(2)]]).unwrap(),
             1

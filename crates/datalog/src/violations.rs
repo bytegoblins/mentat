@@ -174,6 +174,21 @@ impl fmt::Display for Constraint {
     }
 }
 
+impl Constraint {
+    /// What another part of the same one gave.
+    fn add(&mut self, other: ConstraintState, limit: usize) {
+        match (&mut self.state, other) {
+            (_, ConstraintState::Holds) | (ConstraintState::Unknown(_), _) => {}
+            (ConstraintState::Violated(v), ConstraintState::Violated(mut more)) => {
+                v.found.append(&mut more.found);
+                v.more |= more.more || v.found.len() > limit;
+                v.found.truncate(limit);
+            }
+            (state, other) => *state = other,
+        }
+    }
+}
+
 /// Whether two bodies differ only in the names of their variables.
 pub(crate) fn same(a: &[Literal], b: &[Literal]) -> bool {
     a.len() == b.len() && numbered(a) == numbered(b)
@@ -181,37 +196,16 @@ pub(crate) fn same(a: &[Literal], b: &[Literal]) -> bool {
 
 /// With the variables named after the order in which they come.
 fn numbered(body: &[Literal]) -> Vec<Literal> {
-    fn each(t: &mut Term, names: &mut Vec<String>) {
-        match t {
-            Term::Var(v) => {
-                let at = names.iter().position(|n| n == v).unwrap_or_else(|| {
-                    names.push(v.clone());
-                    names.len() - 1
-                });
-                *v = at.to_string();
-            }
-            Term::Calc(_, a, b) => {
-                each(a, names);
-                each(b, names);
-            }
-            Term::Call(_, args) => args.iter_mut().for_each(|t| each(t, names)),
-            Term::Any | Term::Const(_) | Term::Param(_) => {}
-        }
-    }
     let (mut body, mut names) = (body.to_vec(), Vec::new());
-    for l in &mut body {
-        match l {
-            Literal::Is(a) | Literal::Not(a) => {
-                a.args
-                    .iter_mut()
-                    .for_each(|a| each(&mut a.term, &mut names));
-            }
-            Literal::Compare(_, a, b, _) => {
-                each(a, &mut names);
-                each(b, &mut names);
-            }
-        }
-    }
+    body.iter_mut().for_each(|l| {
+        l.each_name(&mut |v| {
+            let at = names.iter().position(|n| n == v).unwrap_or_else(|| {
+                names.push(v.clone());
+                names.len() - 1
+            });
+            *v = at.to_string();
+        });
+    });
     body
 }
 
@@ -246,8 +240,9 @@ impl<C: SqlConn> Db<C> {
         let tx = self.open_tx("BEGIN")?;
         let state = tx.state.clone();
         let mut out = Vec::new();
-        for ((body, text), q) in state.denials.iter().zip(state.guards.queries()) {
+        for ((body, text), q) in state.constraints().zip(state.guards.queries()) {
             let state = match tx.violation(q, limit.saturating_add(1)) {
+                Err(e) if e.stopped => return Err(e),
                 Err(e) => ConstraintState::Unknown(Error { pos: None, ..e }),
                 Ok(found) if found.is_empty() => ConstraintState::Holds,
                 Ok(found) => {
@@ -255,9 +250,21 @@ impl<C: SqlConn> Db<C> {
                     ConstraintState::Violated(known)
                 }
             };
-            let text = text.clone();
-            out.push(Constraint { text, state });
+            let new = Constraint {
+                text: text.clone(),
+                state,
+            };
+            // Those of a declaration may have several parts.
+            match out
+                .last_mut()
+                .filter(|c: &&mut Constraint| c.text == new.text)
+            {
+                Some(c) => c.add(new.state, limit),
+                None => out.push(new),
+            }
         }
+        // The last one may lack some rows.
+        tx.conn.go_on()?;
         Ok(out)
     }
 
@@ -274,6 +281,7 @@ impl<C: SqlConn> Db<C> {
             message: format!("constraint violated: {v}"),
             pos: None,
             violated: Some(Box::new(v)),
+            stopped: false,
         }
     }
 

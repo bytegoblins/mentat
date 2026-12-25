@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 
 use ephyra::{classify, signature, Source, TestResult};
 use mentat_datalog::{Answer, Db, Result as Answered, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 
 use crate::model::{date_text, time_text, uuid_text};
 
@@ -488,7 +488,7 @@ fn act(
                 return Ok(());
             };
             let cells: Vec<String> = row.iter().map(written).collect();
-            let src = format!("delete t({}).", cells.join(", "));
+            let src = format!("-t({}).", cells.join(", "));
             m.now.remove(&row);
             run(&src).map_err(|e| format!("{e}\n{src}"))?;
         }
@@ -587,7 +587,11 @@ fn follow(c: &Case, path: &str) -> Result<(), String> {
         refers: Set::new(),
         past: BTreeMap::new(),
     };
-    let more = if c.refers { ".rel u(r: t)\n" } else { "" };
+    let more = if c.refers {
+        ".rel u(r: t) unchecked\n"
+    } else {
+        ""
+    };
     let src = format!(
         ".rel {}\n{more}{}\n.store has",
         m.decl(),

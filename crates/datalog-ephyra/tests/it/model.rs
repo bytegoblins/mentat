@@ -238,7 +238,7 @@ pub const BASE: [BaseRel; 6] = [
         name: "e",
         cols: &[("a", Ty::Int, false), ("b", Ty::Int, false)],
         key: 0,
-        decl: ".rel e(a: node, b: node)",
+        decl: ".rel e(a: node, b: node) unchecked",
         history: true,
     },
     BaseRel {
@@ -339,7 +339,6 @@ pub const OLD: [&[(&str, &str)]; BASE.len()] = [
     ],
 ];
 
-pub const NODE: usize = 0;
 pub const EDGE: usize = 1;
 pub const WIDE: usize = 3;
 
@@ -1293,7 +1292,9 @@ impl Case {
             Lit::Cmp(_, a, b) => calc(a) || calc(b),
             _ => false,
         };
-        self.big && self.bodies().iter().any(|b| b.iter().any(one))
+        // The micros of any time are large: as many seconds are too long ago for a time.
+        let large = || self.big || format!("{:?}{:?}", self.defs, self.steps).contains("Micros");
+        self.bodies().iter().any(|b| b.iter().any(one)) && large()
     }
 
     /// Whether anything combines an int with a real, which is not exact for
@@ -1640,26 +1641,53 @@ impl Text {
     }
 
     fn change(&mut self, c: &Case, ch: &Change) {
-        let (word, head, body) = match ch {
+        let (head, body) = match ch {
             Change::Fact(r, row) => {
                 let row: Vec<String> = row.iter().map(plain_text).collect();
                 self.src += &format!("{}({}).\n", BASE[*r].name, row.join(", "));
                 return;
             }
-            Change::Delete(a, body) => ("delete", self.atom(c, a), body),
+            Change::Delete(a, body) => (format!("-{}", self.atom(c, a)), self.body(c, body)),
             Change::Update(r, terms, body) => {
-                let a = Atom {
+                let (key, new) = terms.split_at(BASE[*r].key);
+                let row_is = |l: &Lit| match l {
+                    Lit::Is(a) => {
+                        a.rel == Rel::Base(*r) && a.path.is_none() && a.args[..key.len()] == *key
+                    }
+                    _ => false,
+                };
+                // `:=` minds if there is no such row, and ours is only to do so if it is about a
+                // single one. So the others have it as a condition.
+                let sure = match body.is_empty() {
+                    true => key.iter().all(|t| !matches!(t, Term::Var(_))),
+                    false => body.iter().any(row_is) && self.src.len().is_multiple_of(2),
+                };
+                let there = Atom {
                     rel: Rel::Base(*r),
                     path: None,
-                    args: terms.clone(),
+                    args: (key.iter().cloned())
+                        .chain(new.iter().map(|_| Term::Any))
+                        .collect(),
                     named: true,
                 };
-                ("update", self.atom(c, &a), body)
+                let mut all = Vec::new();
+                if !sure {
+                    all.push(self.atom(c, &there));
+                }
+                if !body.is_empty() {
+                    all.push(self.body(c, body));
+                }
+                let key: Vec<String> = key.iter().map(|t| self.term(t)).collect();
+                let row = format!("{}[{}]", BASE[*r].name, key.join(", "));
+                let cols = BASE[*r].cols[key.len()..].iter().zip(new);
+                let cols = cols.filter(|(_, t)| **t != Term::Any);
+                let cols = cols.map(|(c, t)| format!("{row}.{} := {}", c.0, self.term(t)));
+                let cols: Vec<String> = cols.collect();
+                (cols.join(", "), all.join(", "))
             }
         };
-        self.src += &format!("{word} {head}");
+        self.src += &head;
         if !body.is_empty() {
-            let body = self.body(c, body);
             self.src += &format!(" :- {body}");
         }
         self.src += ".\n";

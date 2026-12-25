@@ -16,7 +16,7 @@ use std::ops::ControlFlow;
 
 use ephyra::{classify, signature, Source, TestResult};
 use mentat_datalog::{Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 
 const RULES: [&str; 9] = [
     "x(A, B) :- x(B, A).",
@@ -115,12 +115,12 @@ fn change([what, a, b]: [u8; 3], x: &str) -> String {
     match what {
         0..=3 => format!("{x}({a}, {b})."),
         4..=6 => format!("y({a}, {b})."),
-        7 => format!("delete {x}({a}, _)."),
-        8 => format!("delete {x}({a}, {b}). {x}({b}, {a})."),
-        9 => format!("delete y({a}, _)."),
+        7 => format!("-{x}({a}, _)."),
+        8 => format!("-{x}({a}, {b}). {x}({b}, {a})."),
+        9 => format!("-y({a}, _)."),
         // What goes depends on what the rules give.
-        10 => format!("delete {x}(A, B) :- x(B, A), A > {a}."),
-        _ => format!("{x}({a}, {b}). y({b}, {a}). delete {x}({b}, _)."),
+        10 => format!("-{x}(A, B) :- x(B, A), A > {a}."),
+        _ => format!("{x}({a}, {b}). y({b}, {a}). -{x}({b}, _)."),
     }
 }
 

@@ -373,6 +373,8 @@ fn holds(l: &Literal, rows: &BTreeMap<String, Rows>, env: &BTreeMap<String, i64>
                 Op::Ge => a >= b,
             }
         }
+        // `conditions.rs` has these.
+        _ => unreachable!(),
     }
 }
 
@@ -401,6 +403,7 @@ fn solve(body: &[Literal], rows: &BTreeMap<String, Rows>) -> Vec<BTreeMap<String
         let terms: Vec<&Term> = match l {
             Literal::Is(a) | Literal::Not(a) => a.args.iter().map(|a| &a.term).collect(),
             Literal::Compare(_, a, b, _) => vec![a, b],
+            _ => unreachable!(),
         };
         let mut last = 0;
         for t in terms {
@@ -461,6 +464,7 @@ fn aggregate(r: &Rule, rows: &BTreeMap<String, Rows>) -> Rows {
                 Agg::Distinct => v.iter().collect::<BTreeSet<_>>().len() as i64,
                 Agg::Min => *v.iter().min().unwrap(),
                 Agg::Max => *v.iter().max().unwrap(),
+                Agg::Nth(_) => unreachable!("not written in a head"),
             }));
             key
         })
@@ -557,8 +561,9 @@ fn check(seed: u64) -> usize {
     let mut want = Vec::new();
     // The second run repeats the declarations, facts and rules, which must
     // change nothing.
-    for push in [true, false] {
+    for (push, probe) in [(true, true), (false, false), (false, true), (true, false)] {
         db.set_pushdown(push);
+        db.set_probes(probe, true);
         let answers = db
             .run(&src)
             .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{src}"));
@@ -571,7 +576,7 @@ fn check(seed: u64) -> usize {
             assert_eq!(
                 &show(&a.rows),
                 w,
-                "seed {seed}, query {i}, pushed {push}\n{src}"
+                "seed {seed}, query {i}, pushed {push}, probed {probe}\n{src}"
             );
             found += usize::from(push && !w.is_empty());
         }
@@ -689,7 +694,7 @@ fn random_changes_can_be_looked_back_at() {
                 src += &match r.below(9) {
                     8 => {
                         k.values_mut().for_each(|v| v.1 = b);
-                        format!("update k(id: I, y: {b}).\n")
+                        format!("k[I].y := {b} :- k(id: I).\n")
                     }
                     0..=2 => {
                         e.insert((a, b));
@@ -697,7 +702,7 @@ fn random_changes_can_be_looked_back_at() {
                     }
                     3 if k.contains_key(&a) => {
                         k.insert(a, (None, b));
-                        format!("update k(id: {a}, x: null, y: {b}).\n")
+                        format!("k[{a}].x := null, k[{a}].y := {b}.\n")
                     }
                     3 | 4 if !k.contains_key(&a) => {
                         k.insert(a, (Some(b), b));
@@ -707,20 +712,20 @@ fn random_changes_can_be_looked_back_at() {
                         for (_, y) in k.values_mut().filter(|v| v.1 > b) {
                             *y -= 1;
                         }
-                        format!("update k(id: I, y: Z) :- k(id: I, y: Y), Y > {b}, Z = Y - 1.\n")
+                        format!("k[I].y := Z :- k(id: I, y: Y), Y > {b}, Z = Y - 1.\n")
                     }
                     5 => {
                         e.retain(|p| *p != (a, b));
-                        format!("delete e({a}, {b}).\n")
+                        format!("-e({a}, {b}).\n")
                     }
                     6 => {
                         // Every row whose end has a `k` with this `y`.
                         e.retain(|p| k.get(&p.1).is_none_or(|v| v.1 != b));
-                        format!("delete e(b: B) :- k(id: B, y: {b}).\n")
+                        format!("-e(b: B) :- k(id: B, y: {b}).\n")
                     }
                     _ => {
                         k.remove(&a);
-                        format!("delete k(id: {a}).\n")
+                        format!("-k(id: {a}).\n")
                     }
                 };
             }

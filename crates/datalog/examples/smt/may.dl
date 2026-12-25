@@ -1,0 +1,31 @@
+% Much like never.dl, but each of these can have one. Nothing may be said about them.
+.rel emp(id: int, name: text, pay: int, boss: int?) key id
+.rel p(x: int, y: int)
+.rel road(a: text, b: text)
+.rel dat(d: date, r: real)
+two(P) :- p(P, Q), P < Q, Q <= P + 1.
+calc(P) :- p(P, _), P + 1 < 5, P > 2.
+n(E, count(F)) :- p(E, F).
+one(E) :- n(E, N), N < 2.
+zero(E) :- emp(id: E), count(F | p(E, F)) < 1.
+notboth(E) :- E: emp, E.pay > 80, not (E.pay > 90).
+other(E) :- E: emp, E.pay > 80, F: emp, not (F.pay > 70).
+half(X) :- p(X, _), X / 2 = 3, X > 6.
+minus(X) :- p(X, _), X / 2 = 0, X < 0.
+texts(X) :- road(X, Y), X > "a", X < Y, Y < "b".
+days(D) :- dat(D, R), D > date("2026-01-01"), D < date("2026-01-03").
+rounds(R) :- dat(_, R), R + 1.0 = R.
+nul(E) :- emp(id: E, boss: null), emp(id: F, boss: B), B > 0.
+wrap(X) :- p(X, _), X * X = 16, X < 0.
+:- p(X, Y), p(X, Z), Y != Z.
+:- emp(pay: P), P < 50.
+:- emp(pay: P), P > 100.
+% Another value may win a merge.
+.rel src(x: int, n: int)
+.rel least(x: int, n: int) key x merge min(n)
+.rel most(x: int, n: int) key x merge max(n)
+least(X, N) :- src(X, N).
+most(X, N) :- src(X, N).
+lost(X) :- src(X, 10), src(X, 5), not least(X, 10).
+beaten(X) :- src(X, 10), src(X, 5), not most(X, 5).
+won(X) :- src(X, 10), src(X, 5), not least(X, 7).

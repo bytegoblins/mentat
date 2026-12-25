@@ -19,6 +19,8 @@ can be recovered from fdf22983.
 - **Turso store** (`crates/turso`, `mentat_turso`): mentat on `turso_core`
   0.9.0-pre.9, the first step toward Turso as the only backend (plan in
   `TODO.md`).
+- **Connection crate** (`crates/turso-conn`, `mentat_turso_conn`): `TursoConn`
+  without either engine; `mentat_turso` and `mentat_datalog`'s consumers use it.
 - **Browser build** (`crates/wasm`, `mentat_wasm`): the Turso store compiled
   for wasm32-unknown-unknown with no C, plus a playground in `web/`
   (`scripts/build-wasm.sh`). CI runs its tests in Node.

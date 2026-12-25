@@ -27,7 +27,7 @@ fn params(ids: &[Value], code: &str) -> Result<[(&'static str, Value); 2]> {
 }
 
 const ADD: &str = "link($a,$b).";
-const DELETE: &str = "delete link($a,$b).";
+const DELETE: &str = "-link($a,$b).";
 
 fn replay(line: &str) -> Result<Vec<Vec<usize>>> {
     let (links, edits) = line.split_once('|').ok_or("missing separator")?;

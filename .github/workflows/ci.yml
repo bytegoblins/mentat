@@ -50,7 +50,7 @@ jobs:
       # The default members: the SQLite store, the CLI, mino and the front end.
       - run: cargo test
       - run: cargo test -p mentatdb --features mino
-      - run: cargo test -p mentat_turso -p mentat_datalog -p mentat_datalog_cli
+      - run: cargo test -p mentat_turso_conn -p mentat_turso -p mentat_datalog -p mentat_datalog_cli
 
   # Random cases against a plain evaluator. crates/datalog-ephyra is a workspace
   # of its own, so the jobs above don't build it.
@@ -72,7 +72,7 @@ jobs:
           key: ephyra-${{ hashFiles('crates/datalog-ephyra/Cargo.lock', 'rust-toolchain.toml') }}
       - run: make test-ephyra
 
-  # The Turso store in Node, as the browser runs it.
+  # The new engine in Node, as the browser runs it.
   wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 20

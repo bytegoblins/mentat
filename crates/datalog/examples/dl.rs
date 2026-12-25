@@ -23,7 +23,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::time::Instant;
 
 use mentat_datalog::{parse, Answer, Db};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 
 type Out<'a> = &'a mut dyn Write;
 

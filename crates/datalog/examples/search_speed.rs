@@ -19,7 +19,7 @@ use std::error::Error;
 use std::time::Instant;
 
 use mentat_datalog::{Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 
 /// Letters of its own for each word: `w1` would make every prefix rare.
 fn word(mut n: u64) -> String {
@@ -106,10 +106,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Small steps, each a transaction of its own.
     db.run(".rel plain(id: int, body: text) key id")?;
     for (what, src) in [
-        ("update", "update note(id: $i, body: $t)."),
+        ("update", "note[$i].body := $t."),
         ("insert", "note($i, $t)."),
         ("insert, no search", "plain($i, $t)."),
-        ("update, no search", "update plain(id: $i, body: $t)."),
+        ("update, no search", "plain[$i].body := $t."),
         ("lookup by key", "?- plain(id: $i, body: B)."),
     ] {
         let mut p = db.prepare(src)?;

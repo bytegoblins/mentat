@@ -101,13 +101,13 @@ def cycles(work, n):
                 program += f"path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), {rule}(Y,Z). "
             program += f":- {rel}(X,X)."
             case = dict(name=name, program=program, seed=facts("edge", old),
-                        edit=("delete " if delete else "") + facts("edge", [[a, b]]),
+                        edit=("-" if delete else "") + facts("edge", [[a, b]]),
                         queries=f"?- edge(X,Y). ?- {rel}(X,Y).",
                         accepted=accepted, candidate=[field("candidate"), field("candidatePath")],
                         visible=[field("visible"), field("visiblePath")],
                         fresh=facts("edge", field("visible")), witness=str(path.relative_to(work)))
             if old == [[0, 1], [1, 2]] and (a, b) == (2, 0):
-                case.update(probe="delete edge(1,2).", follow=[[[0, 1]], [[0, 1]]])
+                case.update(probe="-edge(1,2).", follow=[[[0, 1]], [[0, 1]]])
             cases.append(case)
     expected = {2: (2, 2, 8), 3: (48, 48, 129)}[n]
     if missing or tuple(counts[k] for k in ("insert", "delete", "reject")) != expected:

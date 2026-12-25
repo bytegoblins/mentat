@@ -247,10 +247,10 @@ def witnesses(work, xml_rows, facts):
             scenario = path.name.split("-")[0]
             edits = []
             for name, before, after in zip(BASE, old, new, strict=True):
-                edits += ["delete " + facts(name, [r]) for r in before if r not in after]
+                edits += ["-" + facts(name, [r]) for r in before if r not in after]
                 edits += [facts(name, [r]) for r in after if r not in before]
             if scenario == "Repair":
-                edits = ["delete done(0).", "done(0)."]
+                edits = ["-done(0).", "done(0)."]
             if not edits:
                 raise ValueError(f"no changes: {path}")
             def seed(state):

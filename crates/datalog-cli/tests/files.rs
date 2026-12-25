@@ -170,3 +170,24 @@ fn a_reader_may_leave_early() {
     assert_eq!(done.status.code(), Some(141));
     assert_eq!(done.stderr, b"");
 }
+
+#[test]
+fn a_warning_is_no_error() {
+    let text = ".rel emp(id: int, pay: int?) key id\nemp(1, 5).\n:rels\n\n?- emp(id: I, pay: _).\n\
+                :- emp(pay: P), P < 1, P > 9.\n";
+    let d = dir(&[("a.dl", text), ("b.dl", ":review\n")]);
+    let r = dl(d.path(), &["x.db", "a.dl"], "");
+    assert_eq!(r.code, Some(0));
+    let lines: Vec<&str> = r.err.lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("a.dl:5:15: warning: `pay: _` is also true"));
+    assert!(lines[1].starts_with("a.dl:6:24: warning: no value of `P` fits"));
+    // The answers are as they would be without.
+    assert!(r.out.contains("I = 1\n(1 found)\n") && !r.out.contains("warning"));
+
+    // What the database holds is only gone through if asked for.
+    let r = dl(d.path(), &["x.db"], "?- emp(id: I).");
+    assert_eq!((r.err.as_str(), r.code), ("", Some(0)));
+    let r = dl(d.path(), &["x.db", "b.dl"], "");
+    assert!(r.err.starts_with("b.dl: warning: no value of `P` fits") && r.err.lines().count() == 1);
+}

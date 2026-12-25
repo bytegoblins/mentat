@@ -12,6 +12,7 @@ use std::fmt;
 
 use sql_traits::conn::SqlError;
 
+use crate::stop::STOPPED;
 use crate::violations::Violations;
 
 /// A place in the source text, counted from 1.
@@ -35,6 +36,8 @@ pub struct Error {
     pub pos: Option<Pos>,
     /// Set if a constraint refused the transaction: some of what breaks it.
     pub violated: Option<Box<Violations>>,
+    /// Set if a [`Stopper`](crate::Stopper) or the deadline ended it.
+    pub stopped: bool,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -45,6 +48,15 @@ impl Error {
             message: message.into(),
             pos: None,
             violated: None,
+            stopped: false,
+        }
+    }
+
+    /// The same, with a place if it has none.
+    pub(crate) fn or_at(self, pos: Pos) -> Error {
+        Error {
+            pos: self.pos.or(Some(pos)),
+            ..self
         }
     }
 
@@ -53,6 +65,7 @@ impl Error {
             message: message.into(),
             pos: Some(pos),
             violated: None,
+            stopped: false,
         }
     }
 }
@@ -70,6 +83,12 @@ impl std::error::Error for Error {}
 
 impl From<SqlError> for Error {
     fn from(e: SqlError) -> Error {
+        if e.sqlite_code == Some(STOPPED) {
+            return Error {
+                stopped: true,
+                ..Error::new(e.message)
+            };
+        }
         Error::new(format!("database error: {e}"))
     }
 }

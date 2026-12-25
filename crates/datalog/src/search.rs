@@ -1084,7 +1084,7 @@ impl<C: SqlConn> Db<C> {
         let sql = format!(
             "SELECT _rowid_, {} FROM {} WHERE {} ORDER BY _rowid_ LIMIT {}",
             quote(&rel.cols[col].sql),
-            quote(&rel.table),
+            rel.from(),
             if last.is_some() {
                 "_rowid_ > ?"
             } else {
@@ -1475,7 +1475,11 @@ impl<C: SqlConn> Db<C> {
         }
         let (mut rows, texts) = if temp {
             let all: Vec<&Pattern> = wanted.iter().flatten().collect();
-            let (lists, totals) = self.scan(rel, col, &all)?;
+            let copy = Rel {
+                copied: true,
+                ..rel.clone()
+            };
+            let (lists, totals) = self.scan(&copy, col, &all)?;
             let mut lists = lists.into_iter();
             match find(&wanted, |_, _| Ok(lists.next().unwrap_or_default()))? {
                 None => return Ok(nothing),

@@ -11,7 +11,7 @@
 //! `.change`: other columns for a relation that has rows.
 
 use mentat_datalog::{Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::SqlConn;
 
 use crate::{db, show};
@@ -64,7 +64,7 @@ fn clean(db: &Turso) {
 fn columns_come_go_and_change() {
     let mut db = db();
     db.run(PEOPLE).unwrap();
-    db.run("person(3, cat, \"1\", \"9\"). update person(id: 1, phone: \"556\").")
+    db.run("person(3, cat, \"1\", \"9\"). person[1].phone := \"556\".")
         .unwrap();
     db.run(NEW).unwrap();
     clean(&db);
@@ -84,7 +84,7 @@ fn columns_come_go_and_change() {
     db.run(".rel person(id: int, full_name: text, email: text, age: real) key id")
         .unwrap();
     assert_eq!(db.log().unwrap().len(), n);
-    db.run("person(4, dan, \"d@x\", 1.5). delete person(id: 3).")
+    db.run("person(4, dan, \"d@x\", 1.5). -person(id: 3).")
         .unwrap();
     assert_eq!(ask(&mut db, "?- person(I, _, E, _), E != none."), ["4|d@x"]);
     assert_eq!(
@@ -233,7 +233,7 @@ fn keys_and_history() {
         ".change t(a: int, b: int, c: int) key a",
         "two rows with key a: 1",
     );
-    db.run("delete t(1, 2, _).").unwrap();
+    db.run("-t(1, 2, _).").unwrap();
     // Now only the past has two.
     fails(
         &mut db,
@@ -244,7 +244,7 @@ fn keys_and_history() {
         .unwrap();
     db.run(".change t(a: int, b: int, c: int) key a").unwrap();
     fails(&mut db, "t(1, 3, 3).", "key");
-    db.run("update t(a: 1, c: 8).").unwrap();
+    db.run("t[1].c := 8.").unwrap();
     assert_eq!(ask(&mut db, "?- t(A, B, C)."), ["1|1|8", "2|1|7"]);
     // Equal rows are one, with a key or without.
     db.run(".change t(b: int = 1) key b drop a, c").unwrap();
@@ -252,7 +252,7 @@ fn keys_and_history() {
     // A value is for a new column, not for nulls that came later.
     db.run(".change o(k: int, a: int, z: int? = 7) key k")
         .unwrap();
-    db.run("update o(k: 1, z: null).").unwrap();
+    db.run("o[1].z := null.").unwrap();
     db.run(".change o(k: int, a: real, z: int? = 7) key k")
         .unwrap();
     assert_eq!(ask(&mut db, "?- o(K, A, 7)."), ["2|3.0"]);
@@ -262,7 +262,7 @@ fn keys_and_history() {
     db.run("s(1, 1).").unwrap();
     let first = db.log().unwrap().last().unwrap().0;
     db.run("s(1, 2). s(2, 2).").unwrap();
-    db.run("delete s(1, 1).").unwrap();
+    db.run("-s(1, 1).").unwrap();
     db.run(".change s(a: int) drop b").unwrap();
     assert_eq!(ask(&mut db, "?- s(A)."), ["1", "2"]);
     assert_eq!(ask(&mut db, &format!("?- s(A) as of {first}.")), ["1"]);
@@ -440,7 +440,7 @@ fn frozen_and_history_later() {
     db.run(".change t(a: int, b: int)").unwrap();
     db.run("t(2, 2).").unwrap();
     let last = db.log().unwrap().last().unwrap().0;
-    db.run("delete t(1, _).").unwrap();
+    db.run("-t(1, _).").unwrap();
     assert_eq!(
         ask(&mut db, &format!("?- t(A, B) as of {last}.")),
         ["1|0", "2|2"]
@@ -514,7 +514,7 @@ fn the_past_goes_only_when_asked() {
     db.run(".rel t(a: int)\nt(1).").unwrap();
     db.run(".change t(a: int) no history").unwrap();
     // A row that came later, and one that is gone.
-    for (more, now) in [("t(2).", "2"), ("delete t(1).", "0")] {
+    for (more, now) in [("t(2).", "2"), ("-t(1).", "0")] {
         let mut db = self::db();
         db.run(".rel t(a: int)\nt(1).").unwrap();
         db.run(more).unwrap();

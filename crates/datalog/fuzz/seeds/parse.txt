@@ -31,8 +31,8 @@
 ?- visit(on: D, at: T), D >= "2026-12-01", D < $day + 7, year(T) = 2026.
 ancestor(A, B) :- parent(A, B).
 ancestor(A, C) :- ancestor(A, B), parent(B, C).
-delete :- person(age: A), A < 0.
-delete parent(bob, _).
+- :- person(age: A), A < 0.
+-parent(bob, _).
 dist(A, A, 0) :- road(a: A).
 dist(A, C, D) :- dist(A, B, E), road(B, C, F), D = E + F.
 edge(1, 2).
@@ -48,5 +48,20 @@ part(B, F) :- part(A, F), road(A, B, _).
 person(*, boss(name, *), pet.owner(name, age), next+(name), next.up+(*)) as of "2026-12-23"
 total(S, sum(N), count()) :- sale(shop: S, n: N).
 mean(S, avg(N)) :- sale(shop: S, n: N).
-update item(id: 7, price: 3).
-update item(id: I, price: Q) :- item(id: I, price: P), Q = P * 1.1.
+item[7].price := 3.
+item[I].price := Q :- item(id: I, price: P), Q = P * 1.1.
+low(X) :- emp(X, P), (P < 50 or (P > 100, not (boss(X, Y), (Y = 1 or Y = X)))).
+:- not (emp(id: 7, pay: P), 50 <= P < 100).
+?- emp(X, P), not ((X + 1) * 2 > P or P / X = 1).
+.rel emp(id: int, pay: int?, boss: emp?) key id unique pay, boss { pay is null or 50 <= pay <= 100 } { id > 0, not (boss = id) } unchecked
+P.base[S] = V :- P: pokemon, base(P, S, V), not (P.speed is null).
+?- E: emp, E.boss.pay < emp[phone: "5", email: E.email].pay + 1, not emp[7], emp[E.id + 1].
+emp[7].pay := 80, E.boss := null :- E: emp, E.pay > 1.
+E.pay := E.pay * 2 + emp[E.boss].pay :- E: emp, E.pay < 80.
+emp[9] := (name: kim, pay: (3 + 4) * 2, boss: null) :- friend(9, _).
+-friend(ann, B) :- friend(B, _).
+-emp[9].
+-E :- E: emp, E.pay is null.
+?- P: emp, N = count(F | friend(P, F)), 1 < max(Q.pay | friend(Q, P), not (Q.pay is null)).
+?- N = count(P) per V, S = sum(P.pay, P) per V, P: emp, V = P.boss, N > 1.
+rich(P, N) :- P: emp, N = count(Q | Q: emp, Q.pay > P.pay) top 3 by P.pay per N.

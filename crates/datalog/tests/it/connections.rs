@@ -11,7 +11,7 @@
 //! Two connections to one database, each with a `Db`.
 
 use mentat_datalog::{Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::SqlConn;
 
 use crate::show;
@@ -42,7 +42,7 @@ fn stored_results_follow_the_other_one() {
     assert_eq!(ask(&mut b, "?- big(I)."), ["2"]);
     // Both have changes the other doesn't know.
     b.run("t(3, 9).").unwrap();
-    a.run("delete t(2, _).").unwrap();
+    a.run("-t(2, _).").unwrap();
     assert_eq!(ask(&mut a, "?- big(I)."), ["3"]);
     assert_eq!(ask(&mut b, "?- big(I)."), ["3"]);
     assert_eq!(ask(&mut b, "?- n(N)."), ["2"]);
@@ -65,9 +65,9 @@ fn rules_and_relations_of_the_other_one() {
     // The place of `k` is another one now.
     assert!(b.run_prepared(&mut old, &[]).is_err());
     let mut tx = b.begin().unwrap();
-    tx.run("update t(id: 1, k: 5).").unwrap();
+    tx.run("t[1].k := 5.").unwrap();
     tx.rollback();
-    a.run("update t(id: 1, k: 6).").unwrap();
+    a.run("t[1].k := 6.").unwrap();
     assert_eq!(ask(&mut b, "?- t(id: 1, k: K)."), ["6"]);
 }
 
@@ -79,7 +79,7 @@ fn searches_find_texts_of_the_other_one() {
     assert_eq!((n(&mut a), n(&mut b)), (1, 1));
     a.run("d(2, \"red hen\").").unwrap();
     assert_eq!((n(&mut b), n(&mut a)), (2, 2));
-    b.run("d(3, \"red ant\"). delete d(1, _).").unwrap();
+    b.run("d(3, \"red ant\"). -d(1, _).").unwrap();
     a.run("d(4, \"red bee\").").unwrap();
     assert_eq!((n(&mut b), n(&mut a)), (3, 3));
 }
@@ -88,7 +88,7 @@ fn searches_find_texts_of_the_other_one() {
 fn history_of_both() {
     let [mut a, mut b] = two(".rel t(id: int, k: int) key id t(1, 1).");
     for i in 2..5 {
-        a.run(&format!("update t(1, {i}).")).unwrap();
+        a.run(&format!("t[1].k := {i}.")).unwrap();
         b.run(&format!("t({i}, 0).")).unwrap();
     }
     let log = a.log().unwrap();
@@ -143,7 +143,7 @@ fn writes_of_others() {
     let mut db = open();
     assert_eq!(total(&mut db), ["2|30"]);
     assert_eq!(db.store_counts(), (0, 0));
-    db.run("n(3, 5). update n(id: 1, v: 11).").unwrap();
+    db.run("n(3, 5). n[1].v := 11.").unwrap();
     assert_eq!(total(&mut db), ["3|36"]);
     assert_eq!(db.store_counts(), (1, 0));
     db.begin().unwrap().run("n(4, 4).").unwrap();
@@ -339,9 +339,9 @@ fn a_kept_hash_is_not_for_rows_of_our_own() {
         .unwrap();
     // A sum of reals can't follow. So the file has the hash of these rows, but `n` is from
     // the ones before.
-    db.run("update t(1, 20.0).").unwrap();
+    db.run("t[1].v := 20.0.").unwrap();
     let mut other = Db::open(db.conn().reconnect().unwrap()).unwrap();
-    assert_eq!(ask(&mut other, "update t(1, 30.0). ?- n(X)."), ["30.0"]);
+    assert_eq!(ask(&mut other, "t[1].v := 30.0. ?- n(X)."), ["30.0"]);
     // If `n` were noted as made from those with 20, it would be taken for right.
     let sql = "UPDATE t SET v = 20.0 WHERE id = 1";
     db.conn().execute_batch(sql).unwrap();

@@ -26,7 +26,8 @@
 //!   Lower-case words are text, the same as `"ann"`.
 //! - Columns go by position, or by name to use only some of them:
 //!   `parent(child: X)`.
-//! - `not`, `=`, `!=`, `<`, `<=`, `>` and `>=` work in rule bodies.
+//! - `not`, `=`, `!=`, `<`, `<=`, `>`, `>=`, chains such as `1 <= X <= 5`, `or` and
+//!   brackets work wherever there are [conditions](#conditions-in-brackets).
 //! - `$name` in a query, a fact or a change is a value supplied by the caller.
 //! - A relation is a set: a repeated row is stored once. With `key`, a second
 //!   row with the same key and different values is an error.
@@ -52,6 +53,76 @@
 //! the rows it leaves out. If others write in between, a row may be on two pages or on
 //! none: ask for all pages `as of` the same transaction, or for the rows after the last
 //! one, such as `I > $last`.
+//!
+//! # Conditions in brackets
+//!
+//! ```prolog
+//! ?- emp(X, P), (P < 50 or P > 100).
+//! ?- project(P), not (assigned(P, W), certified(W)).
+//! ?- emp(X, _), ((mgr(X), Y = 1) or (temp(X), Y = 2)).
+//! ```
+//!
+//! They work in queries, rules, constraints and changes. The order of conditions
+//! doesn't matter.
+//!
+//! - `not (…)` holds if nothing matches all that is inside. The second query finds the
+//!   projects without any certified person. A name that also stands outside needs its value
+//!   there. Others, such as `W`, belong to the inside.
+//! - `or` needs brackets around it. Both sides give a value to each name that is used
+//!   outside, unless it has one without them. If both sides hold for the same values, that
+//!   is one match. In a query every name is a column, so call one that matters on only one
+//!   side `_Name`.
+//! - A comma beside an `or` needs brackets too: `((A, B) or C)`.
+//! - `50 <= P < 100` is `50 <= P, P < 100`. A chain goes one way.
+//! - A comparison without a value isn't true, because of null or a division by zero. That
+//!   goes for this comparison alone: `(A = 0 or 10 / A > 2)` holds for 0, and so does
+//!   `not (10 / A > 2)`.
+//! - In a rule with a sum or count, brackets can only compare values that are known.
+//!
+//! # Things: `E: emp`, `emp[7]`, `E.pay`
+//!
+//! A row can be looked up by its key, and a column by its name:
+//!
+//! ```prolog
+//! ?- emp[7].                                % the whole row
+//! ?- emp[7].boss.name.
+//! ?- E: emp, E.pay > E.boss.pay.            % go through all of them
+//! ?- E: emp, E.pay is null.
+//! :- E: emp, not (50 <= E.pay <= 100).
+//! ```
+//!
+//! They stand for conditions that you could write yourself. The third one is
+//! `?- emp(id: E, pay: P, boss: B), emp(id: B, pay: Q), P > Q.`, and is as fast.
+//!
+//! - **A name needs a value from somewhere else.** `E: emp` goes through all rows, and so does
+//!   any other condition with `E` in it. What `E` is, we know from `E: emp`, from the columns
+//!   that refer to `emp`, and from the columns of rules. If not, it is an error that says so.
+//! - **Without a value, a comparison isn't true.** That goes for a column that is null, for a
+//!   boss who isn't there, and for `emp[99]`. So `not (50 <= E.pay <= 100)` holds for someone
+//!   without a pay. There is a warning, with both ways to say what you mean.
+//! - **`E.pay is null`** needs the row: `emp[99].pay is null` doesn't hold.
+//! - **`emp[7]`** says that there is one, and `not emp[7]` that there is none.
+//! - **Other keys:** `base[7, 1].v` if the key has several columns, or by name:
+//!   `base[stat: 1, p: 7].v`. The columns of a `unique` do as well: `emp[email: M].name`.
+//! - A dot has no space around it here. One that ends a statement needs a space or the end of
+//!   the line after it.
+//!
+//! Rules can give things more than their columns:
+//!
+//! ```prolog
+//! P.speed = V :- base(P, 6, V).
+//! P.stat[S] = V :- base(P, S, V).
+//! P.friends = count(Q) :- friend(P, Q).
+//! ?- P: pokemon, P.speed > 100, P.stat[1] < 50.
+//! ```
+//!
+//! The first is the rule `speed(P, V) :- …`, and `?- speed(P, V).` works, too. It also promises
+//! one value for each: the same one twice is fine, and two different ones are an error, as for
+//! any other constraint. `P.speed is null` says that no rule gives one.
+//!
+//! In the middle of a transaction, two rows may have the same `unique` value. Then a lookup by it
+//! is an error, and doesn't pick one of them. The same goes for `as of` a time before there was
+//! that `unique`.
 //!
 //! # Types
 //!
@@ -119,29 +190,74 @@
 //! SQL of other programs bypasses these checks, and a later write may not find what it broke.
 //! [`Db::violations`] does: it checks everything, and lists what breaks each constraint.
 //!
-//! A constraint cannot take parameters. To remove one, repeat it after `delete`, with any
+//! A constraint cannot take parameters. To remove one, repeat it after a `-`, with any
 //! names for its variables. That comes first in a program, so one program can rename a
 //! column and replace the constraints that use it:
 //!
 //! ```prolog
-//! delete :- person(age: A), A < 0.
+//! - :- person(age: A), A < 0.
 //! .change person(id: int, years was age: int) key id
 //! :- person(years: A), A < 0.
 //! ```
 //!
 //! If there is no such constraint, nothing happens, so the program can run again.
 //!
+//! ## In a declaration
+//!
+//! What is about one relation can stand in its declaration:
+//!
+//! ```prolog
+//! .rel emp(id: int, name: text, pay: int?, boss: emp?, phone: text?, email: text?) key id
+//!     unique name
+//!     unique phone, email
+//!     { pay is null or 50 <= pay <= 100 }
+//! ```
+//!
+//! - **References:** if `ann` has a `boss`, there is such an `emp`. An `emp` that is still
+//!   someone's boss can't be deleted. `unchecked` at the end leaves that out for the relation.
+//!   For [a table that already exists](#tables-that-already-exist), it is the other way round:
+//!   `checked` switches it on. A later declaration without either word leaves it as it is.
+//! - **`unique`:** no two rows have the same values there. `phone, email` is one pair. For each
+//!   alone, write `unique` twice. A row with a null in one of them is never the same as another.
+//! - **`{ … }`** holds for each row. Columns stand there by their names, and any other word
+//!   is a text. A comparison isn't true if a column in it is null, so say `pay is null or …`
+//!   if that is fine. What other rows have to do with it needs a constraint of its own.
+//!
+//! They are constraints like the others: what counts is the end of the transaction. So two people
+//! can swap their emails, and rows can come in any order. [`Db::violations`] lists them as
+//! well. To change them, use [`.change`](#other-columns-for-a-relation), which refuses if the
+//! rows that are there don't fit, and says which.
+//!
+//! That is also so for rows that rules work out, whether they are added to a relation with facts or
+//! the relation has a `merge`. If all values come from checked columns, it costs nothing.
+//!
 //! # Changes and history
 //!
 //! ```prolog
-//! delete parent(bob, _).
-//! update item(id: 7, price: 3).
-//! update item(id: I, price: Q) :- item(id: I, price: P), Q = P * 1.1.
+//! item[7].price := 3.
+//! I.price := I.price * 1.1, I.stock := 0 :- I: item, I.price < 10.
+//! item[8] := (name: chair, price: 40, stock: null).
+//! -item[9].
+//! -parent(bob, _).
+//! -P :- P: person, P.age < 18.
 //! ```
 //!
-//! `delete` removes every row that matches. `update` needs the whole key and
-//! sets the other columns given. Nothing checks that a reference still leads
-//! to a row.
+//! | | no such row | there is one |
+//! |---|---|---|
+//! | `item(8, chair, 40, null).`, a fact | added | an error, unless it is the same |
+//! | `item[8].price := 40.` | an error | only the price changes |
+//! | `item[8] := (…).`, with all other columns | added | replaced |
+//! | `-item[8].` | nothing happens | removed |
+//!
+//! - Everything on the right, in `[…]` and in the conditions is as it was before the statement, so
+//!   `E.a := E.b, E.b := E.a :- E: emp.` swaps them. The next statement sees what this one did.
+//!   Constraints see only the end of the program.
+//! - No value on the right is an error, such as adding 5 to a price that is null. Leave those out
+//!   with a condition, or write `null` if there is to be none.
+//! - Two different values for the same place are an error. The same one twice is fine.
+//! - `-parent(…)` removes every row that matches. Relations without a key have only this way.
+//!
+//! To skip rows that aren't there, make them a condition: `item[X].price := P :- new(X, P), X: item.`
 //!
 //! ```prolog
 //! ?- parent(ann, X) as of 3.
@@ -173,7 +289,8 @@
 //!   as an int, where `"041"` becomes the same. If one can't, the error shows it, and
 //!   nothing changes. For
 //!   ints that become times, say what they count: `time as unix`, `unix_ms` or `unix_us`.
-//! - The key, references, `search`, `frozen` and `no history` can change as well.
+//! - The key, references, `unique`, `{ … }`, `search`, `frozen` and `no history` can change as
+//!   well.
 //!   Relations that refer to a changed key follow it.
 //!
 //! Rows that become equal are one row. Different ones with the same new key are an error.
@@ -193,17 +310,58 @@
 //!
 //! `+`, `-`, `*` and `/` work in conditions and in a rule's head. Between two
 //! ints, `/` drops the fraction. Dividing by zero gives no value, so nothing
-//! matches there.
+//! matches there. `1 / 0`, written like that, is an error, and so is a number that gets too
+//! large for an int. The database chooses which condition it works out first, so another one
+//! that doesn't hold may not prevent that error, but the answer is never wrong.
+//!
+//! ```prolog
+//! ?- P: emp, N = count(F | friend(P, F)).
+//! ?- S = sum(E.pay, E | phone(E, _)).
+//! P.wins = count(Q | beats(P, Q)) :- P: player.
+//! :- B: emp, count(E | E: emp, E.boss = B) > 10.
+//! ```
+//!
+//! `count(F | …)` is the number of different F for which the conditions hold, and 0 if there
+//! is none. `sum`, `avg`, `min` and `max` take the first of several values, each different
+//! row once: `sum(E.pay, E | …)` pays each E once, also one with two phones. A sum of nothing
+//! is 0, and the others have no value then. So `sum(E.pay | …)` alone is refused, as two with
+//! the same pay would count once.
+//!
+//! A name that also stands outside of the count is the same one, and needs a value there.
+//! All others mean something only in there. They can stand wherever a value is compared or
+//! worked out, also inside each other, in constraints and in changes.
+//!
+//! ```prolog
+//! ?- N = count(P) per V, S = sum(P.pay, P) per V, P: emp, V = P.boss, N > 1.
+//! ```
+//!
+//! With `per V`, a count takes the conditions beside it, and gives one row for each V. After
+//! that there are only V, the results and what follows from them. A V without any has no row.
+//! It goes in questions and rules, not in brackets.
+//!
+//! ```prolog
+//! ?- P: player top 3 by P.wins.
+//! ?- P: player, T = P.team top 1 by P.wins per T.
+//! ```
+//!
+//! `top 3 by …` keeps those for whom fewer than 3 others have a larger value, so all ties are
+//! there: of 10, 10 and 9, `top 2` has both 10s, and of 10, 9 and 9 it has all three. The rows
+//! are what a question shows, each different one once, and one without a value isn't among
+//! them. If something that isn't shown gives a row several values, as in
+//! `?- score(P, _N) top 3 by _N.`, its largest counts, and the others are out. `limit` cuts off after so many rows, whichever come first.
+//!
+//! None of these can be worked out from itself: a rule that counts what it makes is refused.
+//!
+//! In a rule's head there is an older form, where the other columns are the group:
 //!
 //! ```prolog
 //! total(S, sum(N), avg(N), count()) :- sale(shop: S, n: N).
 //! ```
 //!
-//! `sum(X)`, `avg(X)`, `min(X)`, `max(X)`, `count(X)` and `count()` go in a rule's
-//! head, and the other columns are the group. `sum`, `avg` and `count()` take every way
-//! the body matches, so two sales of 2 add up to 4; `count(X)` is the number of
-//! different values. `avg` gives a real, also for ints. A group with no matches has no row. Such a relation has one
-//! rule and can't depend on itself.
+//! There, `sum`, `avg` and `count()` take every way the body matches, so two sales of 2 add up
+//! to 4, but a join may count a value several times. There is a warning for that. `count(X)`
+//! is the number of different values. `avg` gives a real, also for ints. A group with no
+//! matches has no row. Such a relation has one rule and no brackets.
 //!
 //! # Parts of a text, and typing mistakes
 //!
@@ -217,7 +375,7 @@
 //! neighbour. All of these see upper and lower case as different, as `=` does.
 //! They look at every row that the other conditions leave. The connection has
 //! to supply `distance` as the SQL function `edit_distance`, and
-//! `mentat_turso` does. A text with a zero character ends there for the others.
+//! `mentat_turso_conn` does. A text with a zero character ends there for the others.
 //!
 //! # Searching texts
 //!
@@ -265,7 +423,9 @@
 //! .rel album(id "AlbumId": int, title "Title": text) key id table "Album"
 //! ```
 //!
-//! [`Db::propose`] writes these declarations for every table. SQLite has no dates, times
+//! [`Db::propose`] writes these declarations for every table, with `unique` for its unique
+//! indexes. Their references aren't checked unless you add `checked`, since the rows may have
+//! some that lead nowhere. The proposal says so if there are any. SQLite has no dates, times
 //! or UUIDs of its own, so say how the table writes them:
 //!
 //! | Type | In the table |
@@ -313,8 +473,14 @@
 //!
 //! They follow a relation from its first column to its second, or between the
 //! two columns named, which have to hold the same kind of value. With no steps,
-//! `parent*(X, X)` holds for every value in either column, and if both refer to
-//! the same relation, for all of its rows.
+//! `parent*(X, X)` holds for every value in one of the two columns, and for nothing
+//! else: somebody without parents or children isn't in `parent*`. To have everybody,
+//! say so:
+//!
+//! ```prolog
+//! team(A, A) :- A: employee.
+//! team(A, B) :- employee+(id: A, boss: B).
+//! ```
 //!
 //! A rule can also add to a relation that holds facts. Whatever reads it sees both:
 //!
@@ -353,10 +519,35 @@
 //! ```
 //!
 //! A recursive rule that calculates could go on for ever, so it stops with an
-//! error after [`Db::set_max_rounds`] rounds.
+//! error after [`Db::set_max_rounds`] rounds. If each round adds many rows, that can still take
+//! days: see "What takes too long" below. A limit such as `N < 100` has to be in the rule. In a
+//! question that reads it, it comes too late.
 //! So can one where a cycle keeps lowering a `min` or raising a `max`. Starting
 //! from the caller's value can run into such a cycle even if no row of the
 //! whole relation comes from it.
+//!
+//! # What takes too long
+//!
+//! There is no limit of time by itself. [`Db::stopper`] stops a program from another thread, and
+//! [`Db::set_deadline`] at a set time. Both work in the middle of a long join, a recursion, the
+//! check of a constraint and the work on stored results. What the call did is undone, and the
+//! next one finds everything as it was before.
+//!
+//! # Warnings
+//!
+//! Some programs are allowed, but probably don't say what was meant. [`Db::warnings`] has notes
+//! about those after each [`Db::run`], [`Prepared::warnings`] for a prepared one, and
+//! [`Db::review`] for all rules and constraints that the database holds. They never change what
+//! a program does. They are about:
+//!
+//! - conditions that no value fits, as in `:- emp(pay: P), P < 50, P > 100.`;
+//! - a count below 1, as in `n(O, N), N < 1`: where nothing is counted, there is no row;
+//! - `pay: _` where a row may have no `pay`, which is also true for those. `pay: _P` asks for one;
+//! - rows that a name leaves out because they have no value there;
+//! - parts that share no name with the rest, as in `:- emp(id: E), blocked(X).`;
+//! - a recursion that can calculate new values in each round without an end.
+//!
+//! A name that starts with `_` says that it is meant like that.
 //!
 //! # Results that are kept
 //!
@@ -448,12 +639,12 @@
 //! # fn f<C: sql_traits::conn::SqlConn>(db: &mut Db<C>) -> Result<()> {
 //! // Several calls that are kept together, or not at all.
 //! let mut tx = db.begin()?;
-//! tx.run("delete parent(bob, _).")?;
+//! tx.run("-parent(bob, _).")?;
 //! tx.run("parent(bob, dan).")?;
 //! tx.commit()?;
 //!
 //! // Try a change, look, and undo it.
-//! let then = db.what_if(|tx| tx.run("delete parent(ann, _). ?- grandparent(X, Y)."))?;
+//! let then = db.what_if(|tx| tx.run("-parent(ann, _). ?- grandparent(X, Y)."))?;
 //!
 //! // Look up rows by their keys, with the rows that refer to them.
 //! let found = db.pull("person(name, boss(name), pet.owner(*))", &[Value::Int(7), Value::Int(9)])?;
@@ -478,24 +669,33 @@ mod change;
 mod check;
 mod compile;
 mod db;
+mod declared;
 mod demand;
 mod error;
 mod follow;
 mod guard;
 mod idle;
+mod language;
+mod nest;
 mod parse;
 mod past;
 mod path;
 mod prepare;
+mod probe;
 mod pull;
 mod seal;
 mod search;
+#[doc(hidden)]
+pub mod smt;
 mod spread;
 mod stats;
+mod stop;
 mod store;
+mod things;
 mod transaction;
 mod types;
 mod violations;
+mod warn;
 mod watch;
 
 pub use ast::Value;
@@ -505,8 +705,10 @@ pub use parse::parse;
 pub use prepare::Prepared;
 pub use pull::{Key, Node, Row};
 pub use search::find_words;
+pub use stop::Stopper;
 pub use transaction::Transaction;
 pub use violations::{Constraint, ConstraintState, Match, Violation, Violations};
+pub use warn::Warning;
 pub use watch::{Changes, RelationChanges, WatchId};
 
 /// For the targets in `fuzz/`, which `make fuzz` builds with this option.

@@ -32,6 +32,7 @@ use crate::guard;
 use crate::past::past_name;
 use crate::stats;
 use crate::store::all_of;
+use crate::things::{by_place, looks_up};
 use crate::types::{self, Form};
 
 /// The old table and the old past, while the new ones are being filled.
@@ -59,11 +60,14 @@ struct Source {
     form: Option<Form>,
 }
 
+/// How many rules and constraints there were before the program with the change.
+pub(crate) struct Kept {
+    pub rules: usize,
+    pub denials: usize,
+}
+
 fn reads(r: &Rule) -> impl Iterator<Item = &Atom> {
-    r.body.iter().filter_map(|l| match l {
-        Literal::Is(a) | Literal::Not(a) => Some(a),
-        _ => None,
-    })
+    r.body.iter().flat_map(Literal::atoms)
 }
 
 impl State {
@@ -77,7 +81,7 @@ impl State {
                     out.insert(d.name.clone());
                 }
             }
-            for r in &self.rules {
+            for r in &self.plain {
                 if reads(r).any(|a| out.contains(&a.name)) {
                     out.insert(r.head.name.clone());
                 }
@@ -103,7 +107,7 @@ impl State {
             let (mut open, mut needs) = (vec![h.as_str()], BTreeSet::new());
             while let Some(n) = open.pop() {
                 if needs.insert(n) {
-                    let rules = self.rules.iter().filter(|r| r.head.name == n);
+                    let rules = self.plain.iter().filter(|r| r.head.name == n);
                     open.extend(rules.flat_map(reads).map(|a| a.name.as_str()));
                 }
             }
@@ -130,7 +134,7 @@ impl State {
             if let Err(e) = state.rebuild(rels.clone(), BTreeMap::new()) {
                 return Error::new(format!(
                     "after this change, the constraint {src} doesn't work any more: {}. To \
-                     replace it, add `delete {src}` and the new one to the same program",
+                     replace it, add `- {src}` and the new one to the same program",
                     e.message,
                     src = d.1
                 ));
@@ -251,7 +255,7 @@ impl<C: SqlConn> Db<C> {
         before: &Schema,
         rels: &BTreeMap<String, Rel>,
         shapes: &[(Relation, Shape)],
-        kept: usize,
+        kept: &Kept,
     ) -> Result<()> {
         for (r, shape) in shapes {
             let (Some(old), Some(new)) = (before.rels.get(&r.name), rels.get(&r.name)) else {
@@ -264,10 +268,10 @@ impl<C: SqlConn> Db<C> {
             if !new.adopted && new.merge.is_none() {
                 self.sources_of(old, new, shape, r.pos)?;
                 if old.history && !new.history && !drops_history(old, shape) {
-                    self.no_past(old).map_err(|e| Error::at(r.pos, e.message))?;
+                    self.no_past(old).map_err(|e| e.or_at(r.pos))?;
                 }
             }
-            self.moved(old, new, shape, kept, r.pos)?;
+            self.moved(&before.rels, old, new, shape, kept, r.pos)?;
         }
         Ok(())
     }
@@ -309,8 +313,8 @@ impl<C: SqlConn> Db<C> {
             };
             let shape = shapes.iter().find(|s| s.0.name == *name);
             let at = |e: Error| match shape {
-                Some(s) if e.pos.is_none() => Error::at(s.0.pos, e.message),
-                _ => e,
+                Some(s) => e.or_at(s.0.pos),
+                None => e,
             };
             let same = |(a, b): (&Col, &Col)| a.ty.base == b.ty.base;
             let same = old.cols.iter().zip(&new.cols).all(same);
@@ -499,30 +503,96 @@ impl<C: SqlConn> Db<C> {
         Ok(out)
     }
 
+    /// Refuse if `base[2, 1]` or `emp[7]` in a rule or a constraint would mean another row.
+    fn other_key(
+        &self,
+        rels: &BTreeMap<String, Rel>,
+        old: &Rel,
+        new: &Rel,
+        was: &impl Fn(&Col) -> String,
+        kept: &Kept,
+        pos: Pos,
+    ) -> Result<()> {
+        let before: Vec<&String> = old.key.iter().map(|k| &old.cols[*k].name).collect();
+        let now: Vec<String> = new.key.iter().map(|k| was(&new.cols[*k])).collect();
+        let order = before.iter().zip(&now).all(|(a, b)| *a == b);
+        if before.is_empty() || (before.len() == now.len() && order) {
+            return Ok(());
+        }
+        let same = before.len() == now.len() && before.iter().all(|k| now.contains(k));
+        let state = &self.state;
+        // With other columns in the key, each lookup is about something else.
+        let reads = |body: &[Literal]| {
+            let mut all = body.iter().flat_map(Literal::atoms);
+            all.any(|a| a.name == old.name)
+        };
+        let rule = state.rules[..kept.rules].iter().find(|r| match same {
+            true => by_place(&r.body, &r.head.args, &old.name),
+            false => {
+                let plain = state.things.rule(rels, r);
+                looks_up(&r.body, &r.head.args) && plain.is_ok_and(|p| reads(&p.it.body))
+            }
+        });
+        let denial = state.denials[..kept.denials]
+            .iter()
+            .find(|(body, _)| match same {
+                true => by_place(body, &[], &old.name),
+                false => {
+                    let plain = state.things.conditions(rels, body);
+                    looks_up(body, &[]) && plain.is_ok_and(|p| reads(&p.it))
+                }
+            });
+        let (who, then) = match (rule, denial) {
+            (Some(r), _) => (
+                format!("`{}` looks", r.head.name),
+                "give its rules again in the same program".to_string(),
+            ),
+            (None, Some((_, src))) => (
+                format!("the constraint {src} looks"),
+                format!("add `- {src}` to the same program, and declare it again"),
+            ),
+            _ => return Ok(()),
+        };
+        let m = format!(
+            "{who} up rows of `{}` by its key, which is another one now: {then}",
+            old.name
+        );
+        Err(Error::at(pos, m))
+    }
+
     /// Refuse if a rule or a constraint would silently mean another column. Those after
     /// the first `kept` constraints are from this program, and mean the new columns.
-    fn moved(&self, old: &Rel, new: &Rel, shape: &Shape, kept: usize, pos: Pos) -> Result<()> {
+    fn moved(
+        &self,
+        rels: &BTreeMap<String, Rel>,
+        old: &Rel,
+        new: &Rel,
+        shape: &Shape,
+        kept: &Kept,
+        pos: Pos,
+    ) -> Result<()> {
         let was = |c: &Col| {
             let was = shape.was.iter().find(|w| w.0 == c.name);
             was.map_or(c.name.clone(), |w| w.1.clone())
         };
+        self.other_key(rels, old, new, &was, kept, pos)?;
         let mut cols = old.cols.iter().zip(&new.cols);
         // With more columns or fewer, the check of the rules finds it.
         if old.cols.len() != new.cols.len() || cols.all(|(a, b)| a.name == was(b)) {
             return Ok(());
         }
-        let by_place = |l: &Literal| match l {
-            Literal::Is(a) | Literal::Not(a) => {
-                a.name == old.name && a.args.iter().all(|a| a.column.is_none())
-            }
-            _ => false,
+        let by_place = |l: &Literal| {
+            let mut atoms = l.atoms().into_iter();
+            atoms.any(|a| a.name == old.name && a.args.iter().all(|a| a.column.is_none()))
         };
         let state = &self.state;
-        let rule = state.rules.iter().find(|r| r.body.iter().any(by_place));
+        let rule = state.rules[..kept.rules]
+            .iter()
+            .find(|r| r.body.iter().any(by_place));
         let path = |s: &&crate::store::Store| s.name == old.name && s.path.is_some();
         let path = state.stores.iter().find(path);
         let who = rule.map(|r| r.head.name.clone());
-        let denial = state.denials[..kept]
+        let denial = state.denials[..kept.denials]
             .iter()
             .find(|d| d.0.iter().any(by_place));
         let (who, then) = match (who.or_else(|| path.map(|s| s.rel())), denial) {
@@ -533,7 +603,7 @@ impl<C: SqlConn> Db<C> {
             (None, Some((_, src))) => (
                 format!("the constraint {src}"),
                 format!(
-                    "add `delete {src}` to the same program, and declare it again with names \
+                    "add `- {src}` to the same program, and declare it again with names \
                      for the columns"
                 ),
             ),
@@ -593,7 +663,10 @@ impl<C: SqlConn> Db<C> {
                     i,
                     s.form,
                 )
-                .map_err(|e| Error::new(format!("{place}: {}", e.message)))?;
+                .map_err(|e| Error {
+                    message: format!("{place}: {}", e.message),
+                    ..e
+                })?;
                 col = format!(
                     "(SELECT m.new FROM {} AS m WHERE m.old = {col})",
                     converted(i)

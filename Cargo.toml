@@ -13,8 +13,10 @@ members = [
   "crates/mino/vendor/gc_derive",
   "crates/script",
   "crates/sqlite/*",
+  # The connection to Turso, for both engines.
+  "crates/turso-conn",
   "crates/turso",
-  # Browser build of the Turso store (wasm32-unknown-unknown); see scripts/build-wasm.sh.
+  # Browser build of crates/datalog (wasm32-unknown-unknown); see scripts/build-wasm.sh.
   "crates/wasm",
   # Scale-benchmark driver: a member (shares Cargo.lock) but NOT a default member.
   "benchmarks/scale/runner",

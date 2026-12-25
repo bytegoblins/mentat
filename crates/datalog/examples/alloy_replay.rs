@@ -5,7 +5,7 @@ mod recursion;
 #[path = "alloy_replay/transactions.rs"]
 mod transactions;
 use mentat_datalog::{Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use std::error::Error;
 use std::io::{self, BufRead, Write};
 
@@ -64,7 +64,7 @@ fn graph(op: &str, args: &[i64]) -> Result<Vec<Vec<i64>>> {
 
     let prefix = match op {
         "insert" => "",
-        "delete" => "delete ",
+        "delete" => "-",
         _ => return Err("unknown graph operation".into()),
     };
     let edit = format!("{prefix}edge({src},{dst}).");
@@ -100,7 +100,7 @@ fn history(args: &[i64]) -> Result<Vec<Vec<i64>>> {
         facts.push_str(&format!(" person({owner}). pet({id},{owner})."));
         keys.push(*owner);
         if *gone == 1 {
-            deletes.push_str(&format!(" delete pet({id},_)."));
+            deletes.push_str(&format!(" -pet({id},_)."));
         }
     }
     db.run(&facts)?;
@@ -138,7 +138,7 @@ fn snapshots(args: &[i64]) -> Result<Vec<Vec<i64>>> {
     for (id, pair) in args.as_chunks::<2>().0.iter().enumerate() {
         program.push_str(&format!(" pet({id},{}).", pair[0]));
         match pair[1] {
-            2 | 3 => deletes[(pair[1] - 2) as usize].push_str(&format!(" delete pet({id},_).")),
+            2 | 3 => deletes[(pair[1] - 2) as usize].push_str(&format!(" -pet({id},_).")),
             4 => (),
             _ => return Err("invalid deletion time".into()),
         }

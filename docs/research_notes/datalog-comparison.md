@@ -96,7 +96,7 @@ Reach(a, c) :- Reach(a, b), Edge(b, c).
 
 | | `not` | Sum per group | Shortest path |
 |---|---|---|---|
-| Ours | `not edge(X, _)` | `total(A, sum(K)) :- edge(A, _, K).` | `.rel far(a: text, b: text, km: int) key a, b merge min(km)` and two rules |
+| Ours | `not edge(X, _)`, `not (edge(X, Y), Y > 5)` | `total(A, sum(K)) :- edge(A, _, K).` or `K = sum(N, B \| edge(A, B, N))` | `.rel far(a: text, b: text, km: int) key a, b merge min(km)` and two rules |
 | CozoDB | `not *edge[x, y]` | `?[a, sum(k)] := *edge[a, b, k]` | `min(k)` in the head, or `ShortestPathDijkstra(…)` |
 | Soufflé | `!edge(x, y)` | `n = sum k : edge(a, _, k)` | `worse <= better :- condition.` |
 | FlowLog | `!edge(x, y)` | in the body | column type `min<int32>` |
@@ -110,7 +110,7 @@ Reach(a, c) :- Reach(a, b), Edge(b, c).
 
 | | Insert, refuses another row with the same key | Insert or replace | Change some columns | Delete |
 |---|---|---|---|---|
-| **Ours** | `p(1, new).` | *proposed:* `put p(1, new).` | `update p(id: 1, name: new).` | `delete p(1, _).` |
+| **Ours** | `p(1, new).` | `p[1] := (name: new).` | `p[1].name := new.` | `-p[1].` |
 | CozoDB | `:insert p {id => name}` | `:put p {id => name}` | `:update` (the row must exist) | `:rm` (missing is fine), `:delete` (missing is an error) |
 | DDlog (command line) | `insert P(1, "new");` | `insert_or_update P(1, "new");` | `modify P 1 <- P{.name = "new"};` | `delete_key P 1;` |
 | Bloom | `<=` now, `<+` next step | `p <+- rows` | – | `p <- rows` |
@@ -119,7 +119,8 @@ Reach(a, c) :- Reach(a, b), Edge(b, c).
 
 What "insert or replace" does to values that aren't given: CozoDB, DDlog and Bloom replace
 the whole row. In CozoDB a column may then be left out only if it can be null or has a
-default. Datomic keeps them, since each one is a fact of its own. `put` would be as in CozoDB.
+default. Datomic keeps them, since each one is a fact of its own. With ours, leaving one
+out is an error, so nobody loses a value by accident: `null` empties it.
 
 ### Constraints
 
@@ -150,18 +151,18 @@ engine. Run with Alloy 6.2.0 and our engine on 25 December 2026.
 | Relation | `.rel boss(a: emp, b: emp)` | `sig Emp { boss: lone Emp }` |
 | At most one value per key | `key a` | `lone`, exactly one: `one` |
 | One or more steps | `boss+(X, Y)` | `X->Y in ^boss` |
-| Any number of steps | `boss*(X, Y)` | `X->Y in *boss` |
+| Any number of steps | `boss*(X, Y)`, only for those in some pair | `X->Y in *boss`, for everybody |
 | Join | the same variable twice | `e.boss.boss` |
 | Constraint | `:- boss+(N, N).` | `fact { no e: Emp \| e in e.^boss }` |
 | Must it hold? | checked for the rows there are | `check`: for **all** cases up to a size |
 | Recursion | rules | only `^` and `*`, or functions up to a fixed depth |
 | Before and after | not in the language | `pay` and `pay'` |
 | Add rows | `p(1, 5).` | `pay' = pay + e->n` |
-| Remove rows | `delete p(1, _).` | `pay' = pay - e->n` |
-| Set a value for a key | `update p(id: 1, pay: 5).` | `pay' = pay ++ e->n` |
+| Remove rows | `-p[1].` | `pay' = pay - e->n` |
+| Set a value for a key | `p[1].pay := 5.` | `pay' = pay ++ e->n` |
 | A value that isn't there, in `<` | never matches | counts as **0** |
 
-- **`++` ("override") is what `update` and an upsert do**: it replaces the pairs with the same
+- **`++` ("override") is what `:=` does**: it replaces the pairs with the same
   key and keeps the others. Alloy found no case where it differs from taking the old pair out
   and putting the new one in (3 employees, 2 states).
 - **`^` means something else in Alloy** (all steps along a relation) than in LogiQL (change a

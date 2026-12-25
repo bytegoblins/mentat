@@ -577,6 +577,7 @@ impl<C: SqlConn> Db<C> {
         };
         let mut best: Vec<Option<u32>> = vec![None; if s.adds { 0 } else { keys.all.len() }];
         let mut sums: Vec<Option<Sum>> = vec![None; if s.adds { keys.all.len() } else { 0 }];
+        let mut looks = 0;
         for (same, starts) in groups {
             let mut found: Vec<u32> = Vec::new();
             if s.adds {
@@ -586,9 +587,11 @@ impl<C: SqlConn> Db<C> {
                     .collect();
                 // The column has only values of its type.
                 let starts = starts.ok_or_else(|| Error::new(TOO_LARGE))?;
-                nearest(&links, starts, limit, &mut sums, &mut found);
+                let look = &mut || self.every(&mut looks);
+                nearest(&links, starts, limit, &mut sums, &mut found, look)?;
             } else {
-                reach(&links, &starts, &mut best, &mut found);
+                let look = &mut || self.every(&mut looks);
+                reach(&links, &starts, &mut best, &mut found, look)?;
             }
             found.sort_unstable_by(|a, b| order(&keys.all[*a as usize], &keys.all[*b as usize]));
             for k in found {
@@ -607,11 +610,18 @@ impl<C: SqlConn> Db<C> {
 }
 
 /// Nothing is added, so the best start that reaches a key decides.
-fn reach(links: &Links, starts: &[Start], best: &mut [Option<u32>], found: &mut Vec<u32>) {
+fn reach(
+    links: &Links,
+    starts: &[Start],
+    best: &mut [Option<u32>],
+    found: &mut Vec<u32>,
+    look: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
     let mut open: Vec<u32> = Vec::new();
     for (i, (start, _)) in starts.iter().enumerate() {
         open.push(*start);
         while let Some(n) = open.pop() {
+            look()?;
             if best[n as usize].is_none() {
                 best[n as usize] = Some(i as u32);
                 found.push(n);
@@ -620,6 +630,7 @@ fn reach(links: &Links, starts: &[Start], best: &mut [Option<u32>], found: &mut 
             }
         }
     }
+    Ok(())
 }
 
 fn nearest(
@@ -628,7 +639,8 @@ fn nearest(
     limit: Option<(Sum, bool)>,
     sums: &mut [Option<Sum>],
     found: &mut Vec<u32>,
-) {
+    look: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
     let mut open = BinaryHeap::new();
     let reached = |sum: Sum,
                    k: u32,
@@ -648,6 +660,7 @@ fn nearest(
         reached(sum, k, sums, &mut open, found);
     }
     while let Some(Reverse((sum, n))) = open.pop() {
+        look()?;
         // Otherwise it was here with a smaller one.
         if sums[n as usize] == Some(sum) {
             for l in links.of(n) {
@@ -660,6 +673,7 @@ fn nearest(
             }
         }
     }
+    Ok(())
 }
 
 /// Rows to write, a batch at a time.

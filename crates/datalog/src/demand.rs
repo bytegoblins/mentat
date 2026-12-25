@@ -556,10 +556,11 @@ fn define(
         loose: false,
         numeric: false,
         form: Form::Own,
-        is_ref: false,
+        target: None,
     };
     let rel = Rel {
         then: None,
+        copied: false,
         name: name.to_string(),
         key: (0..types.len()).filter(|i| *i != m).collect(),
         cols: types.into_iter().enumerate().map(col).collect(),

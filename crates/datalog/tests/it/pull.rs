@@ -11,7 +11,7 @@
 //! Rows by their keys, with what belongs to them.
 
 use mentat_datalog::{Db, Node, Row, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::SqlConn;
 
 fn db(src: &str) -> Db<TursoConn> {
@@ -42,9 +42,9 @@ fn pull(db: &mut Db<TursoConn>, pattern: &str, keys: &[Value]) -> Vec<String> {
 }
 
 const PEOPLE: &str = "
-    .rel person(id: int, name: text, boss: person?) key id
-    .rel pet(name: text, owner: person, age: int?) key name
-    .rel likes(who: person, what: text)
+    .rel person(id: int, name: text, boss: person?) key id unchecked
+    .rel pet(name: text, owner: person, age: int?) key name unchecked
+    .rel likes(who: person, what: text) unchecked
     person(1, ann, null). person(2, bob, 1). person(3, cat, 2). person(4, dan, 4).
     person(5, eve, 99).
     pet(rex, 1, 3). pet(tom, 2, null). pet(kit, 1, 1).
@@ -94,7 +94,7 @@ fn many_keys_and_what_belongs_to_them() {
     );
     // It sees the open transaction.
     let mut tx = db.begin().unwrap();
-    tx.run("update person(id: 1, name: amy).").unwrap();
+    tx.run("person[1].name := amy.").unwrap();
     let found = tx.pull("person(name)", &ids(&[1])).unwrap();
     assert_eq!(
         found[0].as_ref().unwrap().value("name"),
@@ -223,7 +223,7 @@ fn as_far_as_references_go() {
         "boss+=[]",
     ];
     assert_eq!(pull(db, "person(boss+(id))", &ids), bosses);
-    db.run("person(6, fay, 1). person(7, gus, 2). update person(id: 1, boss: 7).")
+    db.run("person(6, fay, 1). person(7, gus, 2). person[1].boss := 7.")
         .unwrap();
     // 1, 7 and 2 go round in a circle.
     assert_eq!(
@@ -255,9 +255,9 @@ fn as_far_as_references_go() {
 #[test]
 fn earlier_states() {
     let mut db = db(PEOPLE);
-    db.run("update person(id: 3, name: kat). update person(id: 2, boss: null). pet(zoe, 2, 1).")
+    db.run("person[3].name := kat. person[2].boss := null. pet(zoe, 2, 1).")
         .unwrap();
-    db.run("delete person(1, _, _). delete pet(rex, _, _). person(8, hal, 3).")
+    db.run("-person(1, _, _). -pet(rex, _, _). person(8, hal, 3).")
         .unwrap();
     db.run("person(1, ann2, 3).").unwrap();
     let ids: Vec<Value> = [1, 2, 3, 8].map(Value::Int).to_vec();
@@ -299,7 +299,7 @@ fn earlier_states() {
     }
     // In a transaction, what it did is there, and what came before it.
     let mut tx = db.begin().unwrap();
-    tx.run("update person(id: 2, name: rob).").unwrap();
+    tx.run("person[2].name := rob.").unwrap();
     let name = |r: Vec<Option<Row>>| r[0].as_ref().unwrap().value("name").cloned();
     assert_eq!(
         name(tx.pull("person(name)", &ids[1..2]).unwrap()),
@@ -309,4 +309,43 @@ fn earlier_states() {
         name(tx.pull("person(name) as of 4", &ids[1..2]).unwrap()),
         Some("bob".into())
     );
+}
+
+/// Our queries have names of their own, and a relation may have any of them.
+#[test]
+fn relations_with_short_names() {
+    for r in ["k", "t", "n", "c0", "a", "keys", "new", "old", "then"] {
+        let mut db = Db::open(TursoConn::open(":memory:").unwrap()).unwrap();
+        let col = if r == "k" { "c0" } else { "k" };
+        db.run(&format!(
+            ".rel {r}(n: int, {col}: text?, t: {r}?) key n unique {col}
+             {r}(1, a, null). {r}(2, b, 1)."
+        ))
+        .unwrap();
+        db.run(&format!(
+            "{r}[2].{col} := c, {r}[2].t := 2. {r}[3] := ({col}: d, t: 2). -{r}[1]."
+        ))
+        .unwrap_or_else(|e| panic!("{r}: {e}"));
+        let whole = db
+            .run(&format!(
+                "?- {r}[2]. ?- {r}[2] as of 2. ?- X: {r}, X.t.t = Y."
+            ))
+            .unwrap();
+        assert_eq!(
+            whole[0].rows,
+            [vec![Value::Int(2), "c".into(), Value::Int(2)]],
+            "{r}"
+        );
+        assert_eq!(whole[1].rows.len(), 1, "{r}");
+        assert_eq!(whole[2].rows.len(), 2, "{r}");
+        assert_eq!(
+            pull(
+                &mut db,
+                &format!("{r}({col}, t({col}), {r}.t(n))"),
+                &[Value::Int(2)]
+            )
+            .len(),
+            1
+        );
+    }
 }

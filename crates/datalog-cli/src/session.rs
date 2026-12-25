@@ -12,9 +12,9 @@
 
 use std::time::Instant;
 
-use mentat_datalog::{Answer, Db, Error, Result};
+use mentat_datalog::{Answer, Db, Error, Result, Stopper, Warning};
+use mentat_turso_conn::TursoConn;
 
-use crate::conn::{Conn, Stopper};
 use crate::text::{split, Part};
 
 pub enum Out {
@@ -22,11 +22,14 @@ pub enum Out {
     Text(String),
     /// About the lines before, in parentheses.
     Note(String),
+    /// A program that may not do what was meant, and where, from 1.
+    Warning(Warning),
 }
 
 pub const COMMANDS: &[(&str, &str)] = &[
     (":rels", "the relations, rules and constraints"),
     (":check", "what breaks the constraints"),
+    (":review", "what the rules may do that wasn't meant"),
     (":log", "the transactions, for `as of`"),
     (":explain ?- …", "the SQL for a query, and the plan"),
     (":propose", "declarations for tables without one"),
@@ -35,10 +38,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
 ];
 
 pub struct Session {
-    pub db: Db<Conn>,
+    pub db: Db<TursoConn>,
     pub time: bool,
     push: bool,
-    stopper: Stopper,
+    probe: bool,
 }
 
 fn error(message: String) -> Error {
@@ -46,23 +49,22 @@ fn error(message: String) -> Error {
         message,
         pos: None,
         violated: None,
+        stopped: false,
     }
 }
 
 impl Session {
     pub fn open(path: &str) -> Result<Session> {
-        let conn = Conn::open(path)?;
-        let stopper = conn.stopper();
         Ok(Session {
-            db: Db::open(conn)?,
+            db: Db::open(TursoConn::open(path)?)?,
             time: false,
             push: true,
-            stopper,
+            probe: true,
         })
     }
 
     pub fn stopper(&self) -> Stopper {
-        self.stopper.clone()
+        self.db.stopper()
     }
 
     /// Run a program, all of it or nothing.
@@ -70,7 +72,8 @@ impl Session {
         let t = Instant::now();
         let answers = self.db.run(src)?;
         let took = t.elapsed();
-        let mut out: Vec<Out> = answers.into_iter().map(Out::Rows).collect();
+        let mut out: Vec<Out> = self.db.warnings().into_iter().map(Out::Warning).collect();
+        out.extend(answers.into_iter().map(Out::Rows));
         if self.db.changed() > 0 {
             out.push(Out::Note(format!("{} changed", self.db.changed())));
         }
@@ -94,6 +97,10 @@ impl Session {
                 let lines: Vec<String> = all.iter().map(|c| c.to_string()).collect();
                 lines.join("\n")
             }
+            ":review" => {
+                let all = self.db.review()?;
+                return Ok(all.into_iter().map(Out::Warning).collect());
+            }
             ":propose" => self.db.propose()?.trim_end().to_string(),
             ":analyze" => {
                 self.db.analyze()?;
@@ -107,6 +114,11 @@ impl Session {
             ":push" => {
                 self.push = !self.push;
                 self.db.set_pushdown(self.push);
+                String::new()
+            }
+            ":probe" => {
+                self.probe = !self.probe;
+                self.db.set_probes(self.probe, false);
                 String::new()
             }
             _ => match line.strip_prefix(":explain ") {
@@ -141,12 +153,18 @@ impl Session {
                 Part::Program => self.run(&src[range]),
                 Part::Command => self.command(&src[range]),
             };
-            each(done.map_err(|mut e| {
+            let mut done = done.map_err(|mut e| {
                 if let Some(p) = &mut e.pos {
                     p.line += first;
                 }
                 e
-            })?)?;
+            })?;
+            for o in &mut done {
+                if let Out::Warning(Warning { pos: Some(p), .. }) = o {
+                    p.line += first;
+                }
+            }
+            each(done)?;
         }
         Ok(())
     }

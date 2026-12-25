@@ -63,7 +63,7 @@ class Harness(unittest.TestCase):
 
     def test_threshold_changes_only_tracking_limit(self):
         case = dict(scenario="CutTwo", program="program", seed="seed", fresh="seed",
-                    edit="delete edge(0,1). delete edge(2,3).", queries="?- edge(X,Y).")
+                    edit="-edge(0,1). -edge(2,3).", queries="?- edge(X,Y).")
         at, over = fallback_cases("lost", case)
         for mode in ("normal", "diagnostic"):
             self.assertEqual(request(0, mode, at), request(0, mode, case) + "\t2")

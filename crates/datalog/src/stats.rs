@@ -40,6 +40,7 @@ use crate::check::{Rel, Schema};
 use crate::compile::{quote, Join};
 use crate::db::Db;
 use crate::error::Result;
+use crate::probe::Rows;
 use crate::store::saved;
 
 /// Tables with fewer rows need no index and no counts of their own.
@@ -63,7 +64,7 @@ pub(crate) struct Stats {
     /// The rules and declarations when we last looked for new tables.
     state: u64,
     /// The rows that each table had at the last count.
-    rows: BTreeMap<String, i64>,
+    pub rows: Arc<Rows>,
     /// How many of them share a value in a column that an index starts with.
     share: BTreeMap<(String, String), i64>,
     /// Those that changed since.
@@ -96,7 +97,7 @@ pub(crate) fn note(stats: &RefCell<Stats>, table: &str, rows: usize) {
 
 /// The same, for a table that only some queries read.
 pub(crate) fn note_known(stats: &RefCell<Stats>, table: &str, rows: usize) {
-    if stats.borrow().rows.contains_key(table) {
+    if stats.borrow().rows.of.contains_key(table) {
         note(stats, table, rows);
     }
 }
@@ -104,7 +105,7 @@ pub(crate) fn note_known(stats: &RefCell<Stats>, table: &str, rows: usize) {
 /// Forget a relation and its table.
 pub(crate) fn gone(stats: &RefCell<Stats>, rel: &str, table: &str) {
     let mut s = stats.borrow_mut();
-    s.rows.remove(table);
+    Arc::make_mut(&mut s.rows).of.remove(table);
     s.changed.remove(table);
     s.small.remove(table);
     s.look.remove(table);
@@ -127,7 +128,11 @@ impl<C: SqlConn> Db<C> {
     /// queries faster, so if it can't, because another program is writing or the
     /// file can't be written, we go on without.
     pub(crate) fn refresh(&self) {
-        if self.depth.get() == 0 && self.count_tables().is_err() {
+        if self.depth.get() > 0 {
+            return;
+        }
+        // One that was stopped can do it next time.
+        if self.count_tables().is_err_and(|e| !e.stopped) {
             let mut s = self.stats.borrow_mut();
             s.look.clear();
             s.changed.clear();
@@ -142,13 +147,13 @@ impl<C: SqlConn> Db<C> {
         if s.state != state.id {
             s.state = state.id;
             let rels = state.schema.rels.values().filter(|r| r.merge.is_none());
-            let new = rels.filter(|r| !s.rows.contains_key(&r.table));
+            let new = rels.filter(|r| !s.rows.of.contains_key(&r.table));
             s.look.extend(new.map(|r| r.table.clone()));
         }
         // Another program may have filled or dropped it, or a rollback undone it.
         let mut count = BTreeSet::new();
         for (table, n) in &s.changed {
-            match s.rows.get(table).copied().unwrap_or(0) {
+            match s.rows.of.get(table).copied().unwrap_or(0) {
                 0 => {
                     s.look.insert(table.clone());
                 }
@@ -159,7 +164,7 @@ impl<C: SqlConn> Db<C> {
             }
         }
         if !s.look.is_empty() {
-            let known = self.counts(&mut s.share)?;
+            let known = self.counts(s)?;
             s.any |= !known.is_empty();
             let mut large = false;
             for table in std::mem::take(&mut s.look) {
@@ -174,7 +179,9 @@ impl<C: SqlConn> Db<C> {
                     false => self.rows_up_to(&name, limit)?,
                 };
                 s.changed.remove(&table);
-                s.rows.insert(table.clone(), had.unwrap_or(rows));
+                Arc::make_mut(&mut s.rows)
+                    .of
+                    .insert(table.clone(), had.unwrap_or(rows));
                 if rows >= limit {
                     large = true;
                     count.insert(table);
@@ -215,7 +222,7 @@ impl<C: SqlConn> Db<C> {
                     .execute_batch(&format!("ANALYZE {}", quote(table)))?;
             }
         }
-        let known = self.counts(&mut s.share)?;
+        let known = self.counts(s)?;
         for table in count {
             s.changed.remove(&table);
             let n = match known.get(&table.to_lowercase()) {
@@ -225,7 +232,7 @@ impl<C: SqlConn> Db<C> {
                     self.number(&sql, &[])?.unwrap_or(0)
                 }
             };
-            s.rows.insert(table, n);
+            Arc::make_mut(&mut s.rows).of.insert(table, n);
         }
         Ok(())
     }
@@ -250,7 +257,7 @@ impl<C: SqlConn> Db<C> {
 
     /// The rows of each table at its last count. Also notes how many `share` a
     /// value in the first column of an index.
-    fn counts(&self, share: &mut BTreeMap<(String, String), i64>) -> Result<BTreeMap<String, i64>> {
+    fn counts(&self, s: &mut Stats) -> Result<BTreeMap<String, i64>> {
         let mut out: BTreeMap<String, i64> = BTreeMap::new();
         let sql = "SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'";
         if self.number(sql, &[])?.is_none() {
@@ -265,27 +272,36 @@ impl<C: SqlConn> Db<C> {
             let rows = stat.next().unwrap_or(0);
             let most = out.entry(table.clone()).or_insert(rows);
             *most = rows.max(*most);
-            if let (Some(index), Some(n)) = (text(r.get_value(1)?), stat.next()) {
-                indexes.push((table, index, rows, n));
+            if let Some(index) = text(r.get_value(1)?) {
+                indexes.push((table, index, rows, stat.collect::<Vec<i64>>()));
             }
             Ok(())
         })?;
+        let share = &mut s.share;
         share.clear();
-        for (table, index, rows, n) in indexes {
+        let mut single = BTreeSet::new();
+        for (table, index, rows, each) in indexes {
             if out.get(&table) != Some(&rows) {
                 continue;
             }
             let sql = format!("PRAGMA index_info({})", quote(&index));
+            let mut cols = Vec::new();
             self.conn.query(&sql, &[], &mut |r| {
                 // Without a name it is an expression.
-                if let (0, Some(col)) = (r.get_i64(0)?, text(r.get_value(2)?)) {
-                    let old = share
-                        .entry((table.clone(), col.to_lowercase()))
-                        .or_insert(n);
-                    *old = n.min(*old);
-                }
+                cols.push(text(r.get_value(2)?).map(|c| c.to_lowercase()));
                 Ok(())
             })?;
+            let cols: Vec<String> = cols.into_iter().map_while(|c| c).collect();
+            if let (Some(col), Some(n)) = (cols.first(), each.first()) {
+                let old = share.entry((table.clone(), col.clone())).or_insert(*n);
+                *old = (*old).min(*n);
+            }
+            if let Some(n) = each.iter().take(cols.len()).position(|n| *n == 1) {
+                single.insert((table, cols[..=n].iter().cloned().collect()));
+            }
+        }
+        if s.rows.single != single {
+            Arc::make_mut(&mut s.rows).single = single;
         }
         Ok(out)
     }
@@ -300,7 +316,7 @@ impl<C: SqlConn> Db<C> {
         for j in joins {
             let rows = |rel: &str| {
                 let table = schema.stored(rel).map(|r| &r.table);
-                table.and_then(|t| s.rows.get(t)).map(|n| *n as f64)
+                table.and_then(|t| s.rows.of.get(t)).map(|n| *n as f64)
             };
             let cost = |i: &usize| {
                 let start = &j.starts[*i];
@@ -349,7 +365,7 @@ impl<C: SqlConn> Db<C> {
     fn wish(&self, rel: &Rel, cols: Vec<usize>) {
         self.uses(&cols.iter().map(|c| (rel.name.clone(), *c)).collect());
         let mut s = self.stats.borrow_mut();
-        let Some(rows) = s.rows.get(&rel.table) else {
+        let Some(rows) = s.rows.of.get(&rel.table) else {
             s.look.insert(rel.table.clone());
             return;
         };

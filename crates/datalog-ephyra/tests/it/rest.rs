@@ -18,7 +18,7 @@ use std::ops::ControlFlow;
 
 use ephyra::{classify, signature, Source, TestResult};
 use mentat_datalog::{Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::SqlConn;
 
 type Rows = Vec<Vec<Value>>;
@@ -422,7 +422,7 @@ fn check_outside(steps: &Outside) -> Result<(), String> {
             }
             _ => {
                 let src = match rows.contains_key(a) {
-                    true => format!("update t({a}, {b})."),
+                    true => format!("t[{a}].k := {b}."),
                     false => format!("t({a}, {b})."),
                 };
                 db.run(&src).map_err(|e| format!("{src}: {e}"))?;
@@ -563,20 +563,23 @@ fn check_side((kind, steps): &Side) -> Result<(), String> {
         let put = |rel: &str, rest: &str| {
             // Whatever is there: one of them does nothing or is refused.
             format!(
-                "delete {rel}({x}, {}). {rel}({x}, {rest}).",
+                "-{rel}({x}, {}). {rel}({x}, {rest}).",
                 rest.replace(|c: char| c.is_ascii_digit(), "_")
             )
         };
         let twin = if ours { "a" } else { "twin" };
         let src = match what {
             0..=2 => put("a", &format!("2, {y}")),
-            3 => format!("update a(id: {x}, v: {y})."),
-            4 => format!("update a(id: I, v: V + 1) :- a(I, _, V), V > {y}."),
-            5 => format!("delete a(_, _, {y})."),
+            3 if y % 2 == 0 => format!("a[{x}].v := {y}."),
+            3 => format!("a[{x}].v := {y}."),
+            4 if x % 2 == 0 => format!("A.v := A.v + 1 :- A: a, A.v > {y}."),
+            4 => format!("a[I].v := V + 1 :- a(I, _, V), V > {y}."),
+            5 => format!("-a(_, _, {y})."),
             6 => put("b", &y.to_string()),
-            7 => format!("delete b({x}, _)."),
+            7 => format!("-b({x}, _)."),
             8 => put(twin, &format!("2, {y}")),
-            9 => format!("update {twin}(id: {x}, v: {y})."),
+            9 if x % 2 == 0 => format!("{twin}[{x}].v := {y}."),
+            9 => format!("{twin}[{x}].v := {y}."),
             10 => {
                 made += 1;
                 let t = TRIGGERS[*x as usize % TRIGGERS.len()];
@@ -596,7 +599,7 @@ fn check_side((kind, steps): &Side) -> Result<(), String> {
             }
             _ => {
                 let gone = db.begin().and_then(|mut tx| {
-                    tx.run(&format!("delete a({x}, _, _). delete b({y}, _)."))?;
+                    tx.run(&format!("-a({x}, _, _). -b({y}, _)."))?;
                     tx.rollback();
                     Ok(())
                 });
@@ -699,13 +702,13 @@ fn check_many((seed, steps): &Many) -> Result<(), String> {
         let src = match what {
             0 => {
                 sales.retain(|_, s| s.0 != *a);
-                format!("delete sale(shop: {a}).")
+                format!("-sale(shop: {a}).")
             }
             1 => {
                 for (_, s) in sales.iter_mut().filter(|(i, _)| **i % 200 == *a) {
                     s.1 = 7;
                 }
-                format!("update sale(id: I, n: 7) :- sale(id: I), J = I / 200, I = J * 200 + {a}.")
+                format!("sale[I].n := 7 :- sale(id: I), J = I / 200, I = J * 200 + {a}.")
             }
             2 => {
                 let id = 100_000 + past.len() as i64;
@@ -715,7 +718,7 @@ fn check_many((seed, steps): &Many) -> Result<(), String> {
             3 => {
                 // Too many for the stored sums to follow.
                 sales.retain(|i, _| *i % 3 != 0);
-                "delete sale(id: I) :- sale(id: I), J = I / 3, I = J * 3.".to_string()
+                "-sale(id: I) :- sale(id: I), J = I / 3, I = J * 3.".to_string()
             }
             4 => {
                 let new = (0..3000).map(|i| (200_000 + i, (die(200), i)));
@@ -1041,10 +1044,10 @@ fn check_shared(steps: &Shared, path: &str) -> Result<(), String> {
     let answer = |db: &mut Db<TursoConn>, q: &str| last(db.run(q));
     for (second, what, a, b) in steps {
         let src = match what {
-            0..=2 => format!("delete t({a}, _). t({a}, {b})."),
-            3 => format!("delete t(_, {b})."),
-            4 => format!("delete u({a}, _). u({a}, \"red hen {b}\")."),
-            5 => format!("delete u({a}, _)."),
+            0..=2 => format!("-t({a}, _). t({a}, {b})."),
+            3 => format!("-t(_, {b})."),
+            4 => format!("-u({a}, _). u({a}, \"red hen {b}\")."),
+            5 => format!("-u({a}, _)."),
             6 => format!("more(X) :- t(X, {b})."),
             7 => ".store more".into(),
             8 => ".store far".into(),
@@ -1076,7 +1079,7 @@ fn check_shared(steps: &Shared, path: &str) -> Result<(), String> {
                     let _ = db.run(&format!(".change t(id: int, k: int) key id{past}"));
                 }
                 let mut tx = db.begin().unwrap();
-                let _ = tx.run(&format!("delete t({a}, _). ?- far(A, B), n(K, C)."));
+                let _ = tx.run(&format!("-t({a}, _). ?- far(A, B), n(K, C)."));
                 stranger(tx.conn(), *a, *b)?;
                 // Or the SQL is the last thing in it.
                 if b % 3 != 1 {
@@ -1101,7 +1104,7 @@ fn check_shared(steps: &Shared, path: &str) -> Result<(), String> {
                 let rows = (100..1200).map(|i| vec![Value::Int(i), Value::Int(100 + b)]);
                 let db = &mut dbs[usize::from(*second)];
                 let _ = db.insert("t", rows);
-                "delete t(_, K) :- K >= 100.".into()
+                "-t(_, K) :- K >= 100.".into()
             }
         };
         // `t` may have three columns now, or there may be no `more`: any of them
@@ -1154,7 +1157,7 @@ type People = BTreeMap<i64, Option<i64>>;
 fn check_bosses(steps: &Bosses) -> Result<(), String> {
     let mut db = db();
     db.set_count_from(0);
-    db.run(".rel person(id: int, boss: person?) key id person(0, null).")
+    db.run(".rel person(id: int, boss: person?) key id unchecked person(0, null).")
         .unwrap();
     let mut now = People::from([(0, None)]);
     let mut past = vec![now.clone()];
@@ -1166,12 +1169,12 @@ fn check_bosses(steps: &Bosses) -> Result<(), String> {
                 let shown = boss.map_or("null".to_string(), |b| b.to_string());
                 match now.insert(*a, boss) {
                     None => format!("person({a}, {shown})."),
-                    Some(_) => format!("update person({a}, {shown})."),
+                    Some(_) => format!("person[{a}].boss := {shown}."),
                 }
             }
             _ => {
                 now.remove(a);
-                format!("delete person({a}, _).")
+                format!("-person({a}, _).")
             }
         };
         db.run(&src).map_err(|e| format!("{src}: {e}"))?;
@@ -1344,15 +1347,15 @@ fn check_totals(steps: &Totals) -> Result<(), String> {
             v => (i64::from(*v) - 5).to_string(),
         };
         match what {
-            0..=3 => format!("delete n({id}, _, _). n({id}, {k}, {int})."),
-            4 => format!("delete n({id}, _, _)."),
-            5 => format!("delete n(_, {k}, _)."),
+            0..=3 => format!("-n({id}, _, _). n({id}, {k}, {int})."),
+            4 => format!("-n({id}, _, _)."),
+            5 => format!("-n(_, {k}, _)."),
             6 => format!("ok({k})."),
-            7 => format!("delete ok({k})."),
+            7 => format!("-ok({k})."),
             8 => format!("t({k}, date(\"2020-01-0{}\"), {v}.1).", id + 1),
-            9 => format!("delete t({k}, _, _). delete w(\"x{v}\")."),
+            9 => format!("-t({k}, _, _). -w(\"x{v}\")."),
             10 => format!("w(\"x{v}\"). to({id}, {k})."),
-            _ => format!("delete to({id}, _)."),
+            _ => format!("-to({id}, _)."),
         }
     };
     let before = dbs[0].store_counts().0;

@@ -1,12 +1,12 @@
 # Turso backend: design notes
 
-Status: spike (`crates/turso`, `mentat_turso`). Task list: `TODO.md` §3.
+Status: spike (`crates/turso`, `mentat_turso`; the connection is in `crates/turso-conn`). Task list: `TODO.md` §3.
 Turso studied at `tursodatabase/turso@6f2c88f` (2026-12-10); crates pinned at
 `turso_core = "=0.9.0-pre.9"`, `turso_sqlite = "=0.9.0-pre.9"`.
 
 ## 1. What the spike established
 
-`crates/turso/tests/it/spike.rs` (run with `--nocapture` for the report):
+`crates/turso-conn/tests/it/spike.rs` and `crates/turso/tests/it/compiler.rs` (run with `--nocapture` for the report):
 
 | Question | Answer |
 |---|---|
@@ -115,7 +115,7 @@ ConjoiningClauses ──► planner IR ──┬──► SQL text ──► Tur
   query as its SQL text. Raw programs embed the schema cookie; when it is
   stale, Turso re-prepares the statement by parsing that SQL, so the query
   still returns correct rows from the SQL path (tested in
-  `crates/turso/tests/it/vdbe.rs`). Mentat caches programs by schema
+  `crates/turso-conn/tests/it/vdbe.rs`). Mentat caches programs by schema
   generation and recompiles on a change only to stay on bytecode.
 - Building programs needs turso_core's `bench` feature (it only makes
   `vdbe::*`, including `ProgramBuilderOpts` and `NullMatchingMask`, public).
@@ -126,7 +126,7 @@ ConjoiningClauses ──► planner IR ──┬──► SQL text ──► Tur
 ## 4. Schema changes for Turso
 
 1. **Fulltext** (decided: Turso's built-in index only; see `TODO.md` §3.6
-   and `crates/turso/tests/it/fts.rs`). Replace FTS4 + view + `INSTEAD OF` triggers with a plain
+   and `crates/turso-conn/tests/it/fts.rs`). Replace FTS4 + view + `INSTEAD OF` triggers with a plain
    `fulltext_values (rowid INTEGER PRIMARY KEY, text TEXT NOT NULL UNIQUE,
    searchid INT)`, upserted with `INSERT … ON CONFLICT(text) DO UPDATE`, and
    `CREATE INDEX fulltext_idx ON fulltext_values USING fts (text)`
@@ -168,7 +168,7 @@ transaction as its sources. Constraints that shape mentat's design
 - `crates/turso` is a workspace member but not a default member, so
   `cargo build`/`cargo test` at the root don't build it. `cargo test
   --workspace` and CI's `cargo clippy --workspace --exclude …` now compile
-  `turso_core` (exclude `mentat_turso` there, or accept the build time).
+  `turso_core` (exclude `mentat_turso_conn` and `mentat_turso` there, or accept the build time).
 - 76 new packages in `Cargo.lock`. All carry licences on `deny.toml`'s allow
   list except `cfg_block 0.1.1`, which is Apache-2.0 but declares it through
   `license-file` only; `cargo deny check` (not run: not installed) may need a

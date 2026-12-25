@@ -107,7 +107,7 @@ def replay(binary, lines):
 
 def statement(ids, n, delete=False):
     a, b = pair(n)
-    return ('delete ' if delete else '') + f'link({json.dumps(ids[a])}, {json.dumps(ids[b])}).'
+    return ('-' if delete else '') + f'link({json.dumps(ids[a])}, {json.dumps(ids[b])}).'
 
 
 def check_results(books, cases, answers, ids):

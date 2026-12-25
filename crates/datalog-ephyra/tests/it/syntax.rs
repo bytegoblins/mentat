@@ -15,11 +15,11 @@ use std::ops::ControlFlow;
 
 use ephyra::{classify, signature, Source, TestResult};
 use mentat_datalog::ast::{
-    Agg, Arg, Arith, Ask, Atom, Column, Func, Literal, Merge, Op, Path, Relation, Rule, Shape,
-    Sort, Statement, Term,
+    Agg, Arg, Arith, Ask, Assign, Atom, Column, Func, Gone, Group, Literal, Merge, Op, Path,
+    Relation, RowCheck, Rule, Shape, Sort, Statement, Term, Top,
 };
 use mentat_datalog::{parse, Db, Pos, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 
 /// Statements as tokens, and what stands between them. The spaces are used in
 /// turn, and only where the tokens would otherwise run together must there be
@@ -38,6 +38,11 @@ impl Written {
         let mut gaps = self.gaps.iter().cycle();
         for t in self.statements.iter().flat_map(|s| &s.1) {
             let gap = gaps.next().unwrap_or(&" ");
+            // `E.pay` has no space before its dot.
+            if t.len() > 1 && t.starts_with('.') {
+                out += t;
+                continue;
+            }
             if gap.is_empty() && !out.is_empty() && joins(&out, t) {
                 out.push(' ');
             }
@@ -55,14 +60,17 @@ fn joins(s: &str, t: &str) -> bool {
     let pair: String = [a, b].iter().collect();
     // `:-5` is allowed inside an atom.
     let number = t.len() > 1 && b == '-';
-    (word(a) && word(b)) || (["?-", "<=", ">=", "!=", "=<"].contains(&&*pair) && !number)
+    // `… X.` and `next(…)`.
+    let looks = s.strip_suffix('.').and_then(|s| s.chars().last());
+    let looks = looks.is_some_and(|c| word(c) || c == ']') && b.is_ascii_lowercase();
+    looks || (word(a) && word(b)) || (["?-", "<=", ">=", "!=", "=<"].contains(&&*pair) && !number)
 }
 
 fn word(g: &mut Source) -> String {
     // Also words that mean something elsewhere.
     let all = [
         "a", "b", "edge", "x1", "is_a", "of", "key", "min", "rel", "store", "frozen", "table",
-        "history", "sum", "avg", "count", "no", "offset",
+        "history", "sum", "avg", "count", "no", "offset", "or",
     ];
     all[g.index(all.len())].into()
 }
@@ -199,10 +207,141 @@ fn call(g: &mut Source, t: &mut Vec<String>, all: &[(Func, &str)]) -> Term {
     Term::Call(f, args)
 }
 
+/// `[7, X]`, or `[a: 7, b: X]`
+fn places(g: &mut Source, t: &mut Vec<String>, names: bool) -> Vec<Arg> {
+    t.push("[".into());
+    let named = names && g.bool_with(0.3);
+    let mut args = Vec::new();
+    for i in 0..g.int(1usize..=2) {
+        if i > 0 {
+            t.push(",".into());
+        }
+        let column = named.then(|| word(g));
+        if let Some(c) = &column {
+            t.extend([c.clone(), ":".into()]);
+        }
+        let start = t.len();
+        let mut term = expr(g, t, 1, 0);
+        if term == Term::Const(Value::Null) {
+            t.truncate(start);
+            t.push("X".into());
+            term = Term::Var("X".into());
+        }
+        args.push(Arg {
+            column,
+            agg: None,
+            term,
+            pos: Pos::default(),
+        });
+    }
+    t.push("]".into());
+    args
+}
+
+/// `.pay` or `.base[2]`
+fn column(g: &mut Source, t: &mut Vec<String>) -> Atom {
+    let name = word(g);
+    t.push(format!(".{name}"));
+    let args = match g.bool_with(0.2) {
+        true => places(g, t, true),
+        false => Vec::new(),
+    };
+    Atom {
+        name,
+        path: None,
+        args,
+        pos: Pos::default(),
+    }
+}
+
+/// `X.pay`, `emp[7]` or `emp[7].boss.pay`
+fn lookup(g: &mut Source, t: &mut Vec<String>) -> Term {
+    let row = g.bool_with(0.4);
+    let mut out = match row {
+        true => {
+            let name = word(g);
+            t.push(name.clone());
+            Term::At(Box::new(Atom {
+                name,
+                path: None,
+                args: places(g, t, true),
+                pos: Pos::default(),
+            }))
+        }
+        false => {
+            t.push("X".into());
+            Term::Var("X".into())
+        }
+    };
+    for _ in 0..g.int(usize::from(!row)..=2) {
+        out = Term::Dot(Box::new(out), Box::new(column(g, t)));
+    }
+    out
+}
+
+const AGGS: [(Agg, &str); 5] = [
+    (Agg::Count, "count"),
+    (Agg::Sum, "sum"),
+    (Agg::Avg, "avg"),
+    (Agg::Min, "min"),
+    (Agg::Max, "max"),
+];
+
+/// `X, Y`
+fn some_names(g: &mut Source, t: &mut Vec<String>) -> Vec<String> {
+    let all = ["X", "Y", "_a"].map(String::from);
+    let n = g.int(1usize..=3);
+    for (i, v) in all[..n].iter().enumerate() {
+        t.extend((i > 0).then(|| ",".to_string()));
+        t.push(v.clone());
+    }
+    all[..n].to_vec()
+}
+
+/// `count(X, Y | a(X, Y))`, or `count(X, Y) per V`
+fn group(g: &mut Source, t: &mut Vec<String>, per: bool) -> Term {
+    let (agg, name) = *g.pick(&AGGS);
+    t.extend([name.into(), "(".into()]);
+    let mut what = Vec::new();
+    for i in 0..2 {
+        t.extend((i > 0).then(|| ",".to_string()));
+        what.push(not_null(g, t, 1));
+        if !matches!(agg, Agg::Sum | Agg::Avg) && g.bool() {
+            break;
+        }
+    }
+    let mut out = Group {
+        agg,
+        what,
+        inside: Vec::new(),
+        per: Vec::new(),
+        shared: Default::default(),
+        pos: Pos::default(),
+    };
+    match per {
+        true => {
+            t.extend([")".into(), "per".into()]);
+            out.per = some_names(g, t);
+        }
+        false => {
+            t.push("|".into());
+            out.inside = literals(g, t, 0);
+            t.push(")".into());
+        }
+    }
+    Term::Of(Box::new(out))
+}
+
 /// `level` is that of what stands around it: a sum in a product needs brackets.
 fn expr(g: &mut Source, t: &mut Vec<String>, depth: usize, level: usize) -> Term {
+    if depth == 2 && g.bool_with(0.1) {
+        return group(g, t, false);
+    }
     if g.bool_with(0.1) {
         return call(g, t, &FUNCS);
+    }
+    if g.bool_with(0.08) {
+        return lookup(g, t);
     }
     if depth == 0 || g.bool_with(0.4) {
         let start = t.len();
@@ -237,6 +376,8 @@ fn expr(g: &mut Source, t: &mut Vec<String>, depth: usize, level: usize) -> Term
 
 fn atom(g: &mut Source, t: &mut Vec<String>, path: bool, head: bool) -> Atom {
     let name = word(g);
+    // Not in facts.
+    let path_allowed = path;
     let path = path
         .then(|| *g.pick(&[None, None, Some(Path::Plus), Some(Path::Star)]))
         .flatten();
@@ -275,6 +416,7 @@ fn atom(g: &mut Source, t: &mut Vec<String>, path: bool, head: bool) -> Atom {
             Some(Agg::Count) => Term::Any,
             Some(_) => expr(g, t, 1, 0),
             None if head => expr(g, t, 2, 0),
+            None if path_allowed && g.bool_with(0.1) => lookup(g, t),
             None => plain(g, t),
         };
         if agg.is_some() {
@@ -296,41 +438,176 @@ fn atom(g: &mut Source, t: &mut Vec<String>, path: bool, head: bool) -> Atom {
     }
 }
 
-fn literals(g: &mut Source, t: &mut Vec<String>) -> Vec<Literal> {
+/// Conditions with commas between them, and with brackets up to so many levels deep.
+fn literals(g: &mut Source, t: &mut Vec<String>, deep: usize) -> Vec<Literal> {
     let mut out = Vec::new();
     for i in 0..g.int(1usize..=3) {
         if i > 0 {
             t.push(",".into());
         }
-        out.push(match g.index(5) {
-            4 => {
-                let yes = g.bool();
-                if !yes {
-                    t.push("not".into());
-                }
-                let test = call(g, t, &FUNCS[..3]);
-                let yes = Term::Const(Value::Bool(yes));
-                Literal::Compare(Op::Eq, test, yes, Pos::default())
-            }
-            0 => {
+        out.append(&mut condition(g, t, deep));
+    }
+    out
+}
+
+/// Several, if it's a chain or if the brackets around them say nothing.
+fn condition(g: &mut Source, t: &mut Vec<String>, deep: usize) -> Vec<Literal> {
+    if deep > 0 && g.bool_with(0.3) {
+        let not = g.bool();
+        if not {
+            t.push("not".into());
+        }
+        t.push("(".into());
+        let inside = match g.bool() {
+            true => vec![Literal::Or(sides(g, t, deep - 1), Pos::default())],
+            false => literals(g, t, deep - 1),
+        };
+        t.push(")".into());
+        return match not {
+            true => vec![Literal::Without(inside, Pos::default())],
+            false => inside,
+        };
+    }
+    let pos = Pos::default();
+    // Not in brackets.
+    vec![match g.index(if deep == 2 { 9 } else { 8 }) {
+        8 => {
+            t.extend(["N".into(), "=".into()]);
+            let n = Term::Var("N".into());
+            Literal::Compare(Op::Eq, n, group(g, t, true), pos)
+        }
+        6 => {
+            let not = g.bool_with(0.3);
+            if not {
                 t.push("not".into());
-                Literal::Not(atom(g, t, true, false))
             }
-            1 => {
-                let (op, sign) = *g.pick(&[
-                    (Op::Eq, "="),
-                    (Op::Ne, "!="),
-                    (Op::Lt, "<"),
-                    (Op::Le, "<="),
-                    (Op::Gt, ">"),
-                    (Op::Ge, ">="),
-                ]);
-                let a = expr(g, t, 2, 0);
-                t.push(sign.into());
-                Literal::Compare(op, a, expr(g, t, 2, 0), Pos::default())
+            let l = match g.bool() {
+                true => {
+                    let of = lookup(g, t);
+                    let name = word(g);
+                    t.extend([":".into(), name.clone()]);
+                    Literal::Kind(of, name, pos)
+                }
+                false => Literal::There(lookup(g, t), pos),
+            };
+            match not {
+                true => Literal::Without(vec![l], pos),
+                false => l,
             }
-            _ => Literal::Is(atom(g, t, true, false)),
-        });
+        }
+        7 => {
+            let of = Term::Var("Y".into());
+            t.push("Y".into());
+            let of = Term::Dot(Box::new(of), Box::new(column(g, t)));
+            t.extend(["is".into(), "null".into()]);
+            Literal::Compare(Op::Eq, of, Term::Const(Value::Null), pos)
+        }
+        5 => return chain(g, t),
+        4 => {
+            let yes = g.bool();
+            if !yes {
+                t.push("not".into());
+            }
+            let test = call(g, t, &FUNCS[..3]);
+            let yes = Term::Const(Value::Bool(yes));
+            Literal::Compare(Op::Eq, test, yes, Pos::default())
+        }
+        0 => {
+            t.push("not".into());
+            Literal::Not(atom(g, t, true, false))
+        }
+        1 => {
+            let (op, sign) = *g.pick(&[
+                (Op::Eq, "="),
+                (Op::Ne, "!="),
+                (Op::Lt, "<"),
+                (Op::Le, "<="),
+                (Op::Gt, ">"),
+                (Op::Ge, ">="),
+            ]);
+            let a = not_null(g, t, 2);
+            t.push(sign.into());
+            Literal::Compare(op, a, not_null(g, t, 2), Pos::default())
+        }
+        _ => Literal::Is(atom(g, t, true, false)),
+    }]
+}
+
+/// `top 3 by X.pay per Y`, or nothing.
+fn top(g: &mut Source, t: &mut Vec<String>, inside: Vec<Literal>) -> Vec<Literal> {
+    if g.bool_with(0.8) {
+        return inside;
+    }
+    let n = g.int(1u32..=3);
+    t.extend(["top".into(), n.to_string(), "by".into()]);
+    let by = not_null(g, t, 2);
+    let per = match g.bool() {
+        true => {
+            t.push("per".into());
+            some_names(g, t)
+        }
+        false => Vec::new(),
+    };
+    vec![Literal::Top(Box::new(Top {
+        inside,
+        n,
+        by,
+        per,
+        pos: Pos::default(),
+    }))]
+}
+
+/// The sides of an `or`. One that is itself an `or` counts as more sides.
+fn sides(g: &mut Source, t: &mut Vec<String>, deep: usize) -> Vec<Vec<Literal>> {
+    let mut out = Vec::new();
+    for i in 0..g.int(2usize..=3) {
+        if i > 0 {
+            t.push("or".into());
+        }
+        // A comma next to an `or` needs brackets.
+        let mut side = match g.bool_with(0.3) {
+            true => {
+                t.push("(".into());
+                let side = literals(g, t, deep);
+                t.push(")".into());
+                side
+            }
+            false => condition(g, t, deep),
+        };
+        match side.as_mut_slice() {
+            [Literal::Or(more, _)] => out.append(more),
+            _ => out.push(side),
+        }
+    }
+    out
+}
+
+/// `X.pay = null` is refused at once.
+fn not_null(g: &mut Source, t: &mut Vec<String>, depth: usize) -> Term {
+    let start = t.len();
+    let term = expr(g, t, depth, 0);
+    if term != Term::Const(Value::Null) {
+        return term;
+    }
+    t.truncate(start);
+    t.push("7".into());
+    Term::Const(Value::Int(7))
+}
+
+/// `1 <= X < 5` is two comparisons.
+fn chain(g: &mut Source, t: &mut Vec<String>) -> Vec<Literal> {
+    let ways = match g.bool() {
+        true => [(Op::Lt, "<"), (Op::Le, "<=")],
+        false => [(Op::Gt, ">"), (Op::Ge, ">=")],
+    };
+    let mut out = Vec::new();
+    let mut a = not_null(g, t, 1);
+    for _ in 0..g.int(2usize..=3) {
+        let (op, sign) = *g.pick(&ways);
+        t.push(sign.into());
+        let b = not_null(g, t, 1);
+        out.push(Literal::Compare(op, a, b.clone(), Pos::default()));
+        a = b;
     }
     out
 }
@@ -349,6 +626,9 @@ fn relation(g: &mut Source, t: &mut Vec<String>, mut shape: Option<&mut Shape>) 
         search: Vec::new(),
         history: true,
         frozen: false,
+        unique: Vec::new(),
+        checks: Vec::new(),
+        checked: None,
         pos: Pos::default(),
     };
     for i in 0..g.int(1usize..=3) {
@@ -406,8 +686,9 @@ fn relation(g: &mut Source, t: &mut Vec<String>, mut shape: Option<&mut Shape>) 
     }
     t.push(")".into());
     // The options, in any order.
-    let mut options = vec![0, 1, 2, 3, 4, 5];
+    let mut options = vec![0, 1, 2, 3, 4, 5, 7, 8, 9];
     options.extend(shape.is_some().then_some(6));
+    let mut checked = None;
     while !options.is_empty() && g.bool_with(0.6) {
         match options.remove(g.index(options.len())) {
             6 => {
@@ -416,6 +697,28 @@ fn relation(g: &mut Source, t: &mut Vec<String>, mut shape: Option<&mut Shape>) 
                 if let Some(s) = &mut shape {
                     s.drop.push(c);
                 }
+            }
+            7 => {
+                for _ in 0..g.int(1usize..=2) {
+                    let (a, b) = (word(g), word(g));
+                    t.extend(["unique".into(), a.clone(), ",".into(), b.clone()]);
+                    r.unique.push(vec![a, b]);
+                }
+            }
+            8 => {
+                let on = g.bool();
+                t.push(if on { "checked" } else { "unchecked" }.into());
+                checked = Some(on);
+            }
+            9 => {
+                t.push("{".into());
+                let all = row_check(g, t, &r.columns, 2);
+                t.push("}".into());
+                r.checks.push(RowCheck {
+                    all,
+                    text: String::new(),
+                    pos: Pos::default(),
+                });
             }
             0 => {
                 t.push("key".into());
@@ -459,12 +762,75 @@ fn relation(g: &mut Source, t: &mut Vec<String>, mut shape: Option<&mut Shape>) 
             }
         }
     }
+    r.checked = checked;
     r
+}
+
+/// Conditions between braces, where a column stands by its name.
+fn row_check(g: &mut Source, t: &mut Vec<String>, cols: &[Column], depth: usize) -> Vec<Literal> {
+    let column = |g: &mut Source, t: &mut Vec<String>| {
+        let c = cols[g.index(cols.len())].name.clone();
+        t.push(c.clone());
+        Term::Var(c)
+    };
+    let mut out = Vec::new();
+    for i in 0..g.int(1usize..=2) {
+        if i > 0 {
+            t.push(",".into());
+        }
+        match g.index(if depth == 0 { 2 } else { 4 }) {
+            0 => {
+                let c = column(g, t);
+                t.extend(["is".into(), "null".into()]);
+                let null = Term::Const(Value::Null);
+                out.push(Literal::Compare(Op::Eq, c, null, Pos::default()));
+            }
+            1 => {
+                let a = column(g, t);
+                t.push("<=".into());
+                let b = match g.bool() {
+                    true => column(g, t),
+                    // A word that isn't a column, or a text in quotes.
+                    false => {
+                        let word = *g.pick(&["ann", "\"a\"", "\"edge\""]);
+                        t.push(word.into());
+                        Term::Const(Value::Text(word.trim_matches('"').into()))
+                    }
+                };
+                out.push(Literal::Compare(Op::Le, a, b, Pos::default()));
+            }
+            2 => {
+                t.extend(["not".into(), "(".into()]);
+                let inside = row_check(g, t, cols, depth - 1);
+                t.push(")".into());
+                out.push(Literal::Without(inside, Pos::default()));
+            }
+            _ => {
+                t.push("(".into());
+                let mut sides = Vec::new();
+                for i in 0..2 {
+                    if i > 0 {
+                        t.push("or".into());
+                    }
+                    t.push("(".into());
+                    let side = row_check(g, t, cols, depth - 1);
+                    t.push(")".into());
+                    match side.as_slice() {
+                        [Literal::Or(more, _)] => sides.extend(more.clone()),
+                        _ => sides.push(side),
+                    }
+                }
+                t.push(")".into());
+                out.push(Literal::Or(sides, Pos::default()));
+            }
+        }
+    }
+    out
 }
 
 fn statement(g: &mut Source) -> (Statement, Vec<String>) {
     let mut t = Vec::new();
-    let s = match g.index(8) {
+    let s = match g.index(10) {
         0 => Statement::Relation(relation(g, &mut t, None)),
         1 => {
             let mut shape = Shape::default();
@@ -480,11 +846,53 @@ fn statement(g: &mut Source) -> (Statement, Vec<String>) {
             Statement::Reshape(r, shape)
         }
         2 => Statement::Fact(atom(g, &mut t, false, false)),
+        3 if g.bool_with(0.3) => {
+            let arg = |term, agg| Arg {
+                column: None,
+                agg,
+                term,
+                pos: Pos::default(),
+            };
+            t.push("Xs".into());
+            let mut args = vec![arg(Term::Var("Xs".into()), None)];
+            let name = word(g);
+            t.push(format!(".{name}"));
+            if g.bool_with(0.3) {
+                args.extend(places(g, &mut t, false));
+            }
+            t.push("=".into());
+            args.push(match g.bool_with(0.3) {
+                true => {
+                    t.extend(["sum".into(), "(".into()]);
+                    let term = expr(g, &mut t, 1, 0);
+                    t.push(")".into());
+                    arg(term, Some(Agg::Sum))
+                }
+                false => arg(expr(g, &mut t, 1, 0), None),
+            });
+            t.push(":-".into());
+            let head = Atom {
+                name,
+                path: None,
+                args,
+                pos: Pos::default(),
+            };
+            Statement::Rule(Rule {
+                head,
+                body: literals(g, &mut t, 2),
+                property: true,
+            })
+        }
         3 => {
             let head = atom(g, &mut t, false, true);
             t.push(":-".into());
-            let body = literals(g, &mut t);
-            Statement::Rule(Rule { head, body })
+            let body = literals(g, &mut t, 2);
+            let body = top(g, &mut t, body);
+            Statement::Rule(Rule {
+                head,
+                body,
+                property: false,
+            })
         }
         4 => {
             let name = word(g);
@@ -493,26 +901,38 @@ fn statement(g: &mut Source) -> (Statement, Vec<String>) {
             t.extend(path.map(|p| if p == Path::Plus { "+" } else { "*" }.into()));
             return (Statement::Store(name, path, Pos::default()), t);
         }
+        7 | 8 => {
+            let s = written(g, &mut t);
+            t.push(".".into());
+            return (s, t);
+        }
         n @ (5 | 6) => {
-            t.push(if n == 5 { "delete" } else { "update" }.into());
-            let a = atom(g, &mut t, false, false);
-            let body = if g.bool() {
-                t.push(":-".into());
-                literals(g, &mut t)
-            } else {
-                Vec::new()
+            t.extend((n == 6).then(|| "-".into()));
+            t.push(":-".into());
+            // It is kept, so it can't use parameters.
+            let (body, tokens) = loop {
+                let mut tokens = Vec::new();
+                let body = literals(g, &mut tokens, 2);
+                if !tokens.iter().any(|t| t.starts_with('$')) {
+                    break (body, tokens);
+                }
             };
-            if n == 5 {
-                Statement::Delete(a, body)
-            } else {
-                Statement::Update(a, body)
+            t.extend(tokens);
+            match n {
+                5 => Statement::Deny(body, Pos::default()),
+                _ => Statement::Allow(body, Pos::default()),
             }
         }
         _ => {
             t.push("?-".into());
-            let body = literals(g, &mut t);
+            let body = literals(g, &mut t, 2);
+            let body = top(g, &mut t, body);
             let mut ask = Ask::default();
-            let mut parts = vec![0, 1, 2, 3];
+            // `limit` and `offset` don't go with `top`.
+            let mut parts = match body[..] {
+                [Literal::Top(_)] => vec![0, 3],
+                _ => vec![0, 1, 2, 3],
+            };
             while !parts.is_empty() {
                 let part = parts.remove(g.index(parts.len()));
                 if g.bool_with(0.7) {
@@ -556,6 +976,103 @@ fn statement(g: &mut Source) -> (Statement, Vec<String>) {
         t.push(".".into());
     }
     (s, t)
+}
+
+/// `X.a := …`, `emp[7] := (…)`, `-emp[7]` or `-emp(…)`
+fn written(g: &mut Source, t: &mut Vec<String>) -> Statement {
+    let what = g.int(0..4);
+    let pos = Pos::default();
+    let body = |g: &mut Source, t: &mut Vec<String>| match g.bool() {
+        true => {
+            t.push(":-".into());
+            literals(g, t, 2)
+        }
+        false => Vec::new(),
+    };
+    let row = |g: &mut Source, t: &mut Vec<String>| {
+        let name = word(g);
+        t.push(name.clone());
+        Atom {
+            name,
+            path: None,
+            args: places(g, t, true),
+            pos,
+        }
+    };
+    let new = |g: &mut Source, t: &mut Vec<String>| match g.int(0..4) {
+        0 => {
+            t.push("null".into());
+            Term::Const(Value::Null)
+        }
+        1 => lookup(g, t),
+        _ => loop {
+            let mut tokens = Vec::new();
+            let v = plain(g, &mut tokens);
+            // That is no value.
+            if v != Term::Any {
+                t.extend(tokens);
+                break v;
+            }
+        },
+    };
+    match what {
+        0 => {
+            let mut all = Vec::new();
+            for i in 0..g.int(1..=2) {
+                if i > 0 {
+                    t.push(",".into());
+                }
+                let place = loop {
+                    let mut tokens = Vec::new();
+                    let place = lookup(g, &mut tokens);
+                    if let Term::Dot(..) = place {
+                        t.extend(tokens);
+                        break place;
+                    }
+                };
+                t.push(":=".into());
+                let to = new(g, t);
+                all.push(Assign { place, to, pos });
+            }
+            Statement::Set(all, body(g, t), pos)
+        }
+        1 => {
+            let at = row(g, t);
+            t.extend([":=".into(), "(".into()]);
+            let mut values = Vec::new();
+            for i in 0..g.int(1..=3) {
+                if i > 0 {
+                    t.push(",".into());
+                }
+                let name = word(g);
+                t.extend([name.clone(), ":".into()]);
+                values.push(Arg {
+                    column: Some(name),
+                    agg: None,
+                    term: new(g, t),
+                    pos,
+                });
+            }
+            t.push(")".into());
+            Statement::Put(at, values, body(g, t))
+        }
+        2 => {
+            t.push("-".into());
+            let of = match g.bool() {
+                true => Term::At(Box::new(row(g, t))),
+                false => {
+                    t.push("X".into());
+                    Term::Var("X".into())
+                }
+            };
+            Statement::Remove(Gone::Thing(of), body(g, t), pos)
+        }
+        _ => {
+            t.push("-".into());
+            let a = atom(g, t, false, false);
+            Statement::Remove(Gone::Rows(a), body(g, t), pos)
+        }
+    }
 }
 
 pub fn source(g: &mut Source) -> Written {
@@ -608,7 +1125,7 @@ pub fn parses_back(s: Written) {
     }
 }
 
-const PIECES: [&str; 108] = [
+const PIECES: [&str; 147] = [
     "e",
     "k",
     "to",
@@ -717,6 +1234,45 @@ const PIECES: [&str; 108] = [
     "= 1",
     "drop b",
     ".change k(id: int, y was x: text) key id",
+    "or",
+    "not (",
+    "((",
+    "))",
+    "(e(X, Y) or f(X))",
+    "not (e(X, Y), Y > 1)",
+    "(X = 1 or not (to(X, Z)))",
+    "1 <= X <= 5",
+    "X: k",
+    "X.x",
+    "X.x = Y",
+    "k[1]",
+    "k[X].x > 0",
+    "k[id: Y]",
+    "X.x is null",
+    "not k[1]",
+    "X.up.x",
+    ".x",
+    "X.dbl = Y :- X: k, Y = X.x * 2",
+    ":=",
+    "k[1].x := 2",
+    "X.x := X.x + 1 :- X: k",
+    "k[X] := (x: Y) :- to(X, Y)",
+    "-k[1]",
+    "-e(X, Y) :- f(X)",
+    "-X :- X: k, X.x > 1",
+    "k[1].x := null",
+    "|",
+    "| e(X, Y))",
+    "count(X |",
+    "sum(Y, X |",
+    "max(X |",
+    "= count(X) per Y",
+    "N = sum(X, Y) per",
+    "per X",
+    "per X, Y",
+    "top 2 by X",
+    "top 1 by count(X | e(X, Y))",
+    "top",
 ];
 
 /// Pieces of programs, sometimes in an order that means something.

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use mentat_datalog::{Constraint, ConstraintState, Db, Value, Violation};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::SqlConn;
 
 fn db() -> Db<TursoConn> {
@@ -37,7 +37,7 @@ fn check_once_at_outer_commit() {
     db.run(GRAPH).unwrap();
     let mut tx = db.begin().unwrap();
     tx.run("edge(1,2). edge(2,1).").unwrap();
-    tx.run("delete edge(2,1).").unwrap();
+    tx.run("-edge(2,1).").unwrap();
     tx.commit().unwrap();
     let mut tx = db.begin().unwrap();
     tx.run("edge(2,3).").unwrap();
@@ -56,7 +56,7 @@ fn declarations_check_existing_rows_and_are_atomic() {
         .message
         .contains("constraint violated"));
     db.run("flag(2).").unwrap();
-    db.run("delete flag(1). :- flag(1).").unwrap();
+    db.run("-flag(1). :- flag(1).").unwrap();
     assert!(db.run("flag(1).").is_err());
     assert!(db.run(":- flag($n).").is_err());
     assert!(db.run(":- not flag(X).").is_err());
@@ -88,7 +88,7 @@ fn deletion_can_break_a_negative_condition() {
             job(1). done(1). :- job(I), not done(I).",
     )
     .unwrap();
-    assert!(db.run("delete done(1).").is_err());
+    assert!(db.run("-done(1).").is_err());
     assert_eq!(db.run("?- done(1).").unwrap()[0].rows.len(), 1);
 }
 
@@ -127,7 +127,7 @@ fn update_and_bulk_insert_follow_the_same_commit_path() {
         :- person+(id: N, boss: N).",
     )
     .unwrap();
-    assert!(db.run("update person(id: 1, boss: 3).").is_err());
+    assert!(db.run("person[1].boss := 3.").is_err());
     assert!(db
         .insert(
             "person",
@@ -167,7 +167,7 @@ fn a_dropped_index_is_made_again() {
         .unwrap();
     for i in 0..40 {
         db.run(&format!("edge({i}, {}).", i + 1)).unwrap();
-        db.run(&format!("delete edge({i}, _). edge({i}, {}).", i + 1))
+        db.run(&format!("-edge({i}, _). edge({i}, {}).", i + 1))
             .unwrap();
     }
     db.run("edge(40, 0).").unwrap();
@@ -337,27 +337,20 @@ fn only_what_can_break_a_constraint_is_checked() {
         ("other(1).", "none"),
         ("done(2).", "none"),
         ("job(2).", "short"),
-        ("delete job(2).", "none"),
-        ("delete done(2).", "short"),
+        ("-job(2).", "none"),
+        ("-done(2).", "short"),
         // Nothing is new.
         ("job(1).", "none"),
     ];
     let ok = |n| ok.iter().take(n).copied().collect::<Vec<_>>();
     // The last one writes nothing, so nobody looks at the constraints.
     breaks(jobs, &ok(5), ("job(3).", "short"));
-    breaks(jobs, &ok(5), ("delete done(1).", "short"));
+    breaks(jobs, &ok(5), ("-done(1).", "short"));
 
     let update = ".rel p(id: int, age: int, x: int) key id :- p(age: A), A < 0. p(1, 5, 5).";
-    let ok = [
-        ("update p(id: 1, x: 3).", "short"),
-        ("p(2, 1, 1).", "short"),
-    ];
-    breaks(update, &ok, ("update p(id: 1, age: -1).", "short"));
-    breaks(
-        update,
-        &ok,
-        ("update p(id: I, age: -1) :- p(id: I), I > 1.", "short"),
-    );
+    let ok = [("p[1].x := 3.", "short"), ("p(2, 1, 1).", "short")];
+    breaks(update, &ok, ("p[1].age := -1.", "short"));
+    breaks(update, &ok, ("p[I].age := -1 :- p(id: I), I > 1.", "short"));
 }
 
 #[test]
@@ -384,7 +377,7 @@ fn a_new_edge_is_looked_at_from_both_ends() {
     for (path, rules) in rules {
         let decl = format!(".rel edge(a: int, b: int) .rel bad(a: int, b: int) {rules}");
         let cycle = format!("{decl} :- {path}(N, N). edge(1, 2). edge(3, 4).");
-        let ok = [("edge(2, 3).", "short"), ("delete edge(2, 3).", "none")];
+        let ok = [("edge(2, 3).", "short"), ("-edge(2, 3).", "none")];
         breaks(&cycle, &ok, ("edge(2, 3). edge(4, 1).", "short"));
         breaks(&cycle, &ok, ("edge(7, 7).", "short"));
 
@@ -413,8 +406,27 @@ fn a_new_edge_is_looked_at_from_both_ends() {
     }
     let star = ".rel edge(a: int, b: int) :- edge*(5, 5). edge(1, 2).";
     breaks(star, &[("edge(2, 3).", "short")], ("edge(3, 5).", "short"));
-    let nodes = ".rel n(id: int) key id .rel edge(a: n, b: n) :- edge*(X, 5), X > 2. n(1).";
-    breaks(nodes, &[("n(2). edge(1, 2).", "short")], ("n(5).", "short"));
+    let nodes =
+        ".rel n(id: int) key id .rel edge(a: n, b: n) unchecked :- edge*(X, 5), X > 2. n(1).";
+    breaks(
+        nodes,
+        &[("n(2). edge(1, 2).", "short"), ("n(5).", "none")],
+        ("edge(5, 1).", "short"),
+    );
+    // One end may be empty.
+    let boss = ".rel p(id: int, boss: p?) key id unchecked :- p*(X, 5), X > 2. p(1, null).";
+    breaks(
+        boss,
+        &[("p(5, null).", "short"), ("p(2, 1).", "short")],
+        ("p[1] := (boss: 5).", "short"),
+    );
+    let not = ".rel p(id: int, boss: p?) key id unchecked .rel on(x: int) \
+               :- on(X), not p*(X, 1). p(1, 1). p(2, 1). on(2).";
+    breaks(
+        not,
+        &[("p(3, 2). on(3).", "short")],
+        ("p[2] := (boss: null).", "short"),
+    );
 }
 
 #[test]
@@ -423,11 +435,11 @@ fn other_rules_are_checked_in_full() {
     let deg = format!("{decl} deg(X, count(Y)) :- edge(X, Y). :- deg(X, 1), on(X). on(1).");
     let ok = [("edge(1, 2). edge(1, 3).", "full"), ("on(2).", "short")];
     // The count falls.
-    breaks(&deg, &ok, ("delete edge(1, 2).", "full"));
+    breaks(&deg, &ok, ("-edge(1, 2).", "full"));
 
     let cut = format!("{decl} :- on(X), not edge+(X, 4). edge(1, 2). edge(2, 4). on(1).");
-    let ok = [("edge(1, 5).", "none"), ("delete edge(1, 5).", "short")];
-    breaks(&cut, &ok, ("delete edge(2, 4).", "short"));
+    let ok = [("edge(1, 5).", "none"), ("-edge(1, 5).", "short")];
+    breaks(&cut, &ok, ("-edge(2, 4).", "short"));
     breaks(&cut, &ok, ("on(5).", "short"));
 
     // A count under `not`.
@@ -435,8 +447,8 @@ fn other_rules_are_checked_in_full() {
         "{decl} deg(X, count(Y)) :- edge(X, Y). two(X) :- deg(X, N), N > 1. :- on(X), not two(X).
          edge(1, 2). edge(1, 3). edge(1, 4). on(1)."
     );
-    let ok = [("delete edge(1, 4).", "full")];
-    breaks(&few, &ok, ("delete edge(1, 2).", "full"));
+    let ok = [("-edge(1, 4).", "full")];
+    breaks(&few, &ok, ("-edge(1, 2).", "full"));
 
     let mutual = format!(
         "{decl} odd(X, Y) :- edge(X, Y). odd(X, Z) :- even(X, Y), edge(Y, Z).
@@ -467,7 +479,7 @@ fn a_rule_that_goes_can_break_a_constraint() {
     assert!(e.contains("constraint violated"), "{e}");
     db.run("done(1).").unwrap();
     db.drop_rules("done").unwrap();
-    assert!(db.run("delete done(1).").is_err());
+    assert!(db.run("-done(1).").is_err());
 }
 
 #[test]
@@ -480,8 +492,7 @@ fn nothing_makes_a_transaction_forget_what_it_changed() {
         // Stored results take in the changes.
         |tx| assert_eq!(tx.run("?- far(1, X).").unwrap()[0].rows.len(), 2),
         |tx| {
-            tx.what_if(|tx| tx.run("edge(5, 6). delete edge(2, _)."))
-                .unwrap();
+            tx.what_if(|tx| tx.run("edge(5, 6). -edge(2, _).")).unwrap();
         },
         |tx| assert!(tx.run("edge(5, 6). other(1). other(\"x\").").is_err()),
         // They get other rowids in between.
@@ -492,7 +503,7 @@ fn nothing_makes_a_transaction_forget_what_it_changed() {
                 .unwrap();
         },
         |tx| {
-            tx.run("other(1). delete other(_).").unwrap();
+            tx.run("other(1). -other(_).").unwrap();
         },
     ];
     for (i, act) in acts.iter().enumerate() {
@@ -531,7 +542,7 @@ fn sql_in_a_transaction_leads_to_a_full_check() {
     .unwrap();
     assert!(db.run("t(7).").unwrap_err().message.contains(":- copy(X)"));
     assert!(db.run("t(10).").is_err());
-    db.run("t(1). delete t(1).").unwrap();
+    db.run("t(1). -t(1).").unwrap();
 
     let tx = db.begin().unwrap();
     tx.conn()
@@ -565,23 +576,19 @@ fn constraints_can_search_texts() {
         ("note(3, \"more ice\").", "full"),
         ("note(4, \"fire\").", "full"),
         ("on(3).", "short"),
-        ("update note(id: 3, body: \"water\").", "full"),
+        ("note[3].body := \"water\".", "full"),
     ];
     for n in 0..=ok.len() {
         let ok = &ok[..n];
         breaks(setup, ok, ("on(1).", "short"));
         breaks(setup, ok, ("note(5, \"the fire\"). on(5).", "full"));
-        breaks(
-            &setup,
-            ok,
-            ("update note(id: 2, body: \"on fire\").", "full"),
-        );
+        breaks(&setup, ok, ("note[2].body := \"on fire\".", "full"));
     }
 }
 
 #[test]
 fn constraints_like_those_of_sqlite() {
-    let decl = ".rel person(id: int, email: text, age: int?, boss: person?) key id
+    let decl = ".rel person(id: int, email: text, age: int?, boss: person?) key id unchecked
         person(1, \"ann@x\", 40, null). person(2, \"bob@x\", null, 1).\n";
     let with = |c: &str| format!("{decl} {c}");
     let more = ("person(3, \"cat@x\", null, 2).", "short");
@@ -592,23 +599,19 @@ fn constraints_like_those_of_sqlite() {
         &[more],
         ("person(4, \"bob@x\", 1, null).", "short"),
     );
-    breaks(
-        &unique,
-        &[more],
-        ("update person(id: 1, email: \"bob@x\").", "short"),
-    );
+    breaks(&unique, &[more], ("person[1].email := \"bob@x\".", "short"));
 
     let check = with(":- person(age: A), A < 0.");
-    let ok = [more, ("update person(id: 1, age: null).", "short")];
-    breaks(&check, &ok, ("update person(id: 2, age: -1).", "short"));
+    let ok = [more, ("person[1].age := null.", "short")];
+    breaks(&check, &ok, ("person[2].age := -1.", "short"));
 
     let key = with(":- person(boss: B), not person(id: B).");
-    let ok = [more, ("delete person(id: 3).", "short")];
-    breaks(&key, &ok, ("delete person(id: 1).", "short"));
+    let ok = [more, ("-person(id: 3).", "short")];
+    breaks(&key, &ok, ("-person(id: 1).", "short"));
     breaks(&key, &ok, ("person(4, \"dan@x\", null, 9).", "short"));
 
     let cycle = with(":- person+(id: N, boss: N).");
-    breaks(&cycle, &[more], ("update person(id: 1, boss: 3).", "short"));
+    breaks(&cycle, &[more], ("person[1].boss := 3.", "short"));
 }
 
 #[test]
@@ -648,12 +651,12 @@ fn constraints_on_every_type() {
             assert!(e.starts_with("constraint violated"), "{ty} {bad} {e}");
             assert_eq!(db.check_counts()[2], before[2], "{ty} {bad}");
         };
-        run(format!("delete ok({a})."));
-        run(format!("delete ok({b})."));
+        run(format!("-ok({a})."));
+        run(format!("-ok({b})."));
         run(format!("p(8, {b})."));
         run(format!("no({a})."));
-        run(format!("update p(id: 6, v: {b})."));
-        run(format!("update p(id: 7, v: {b})."));
+        run(format!("p[6].v := {b}."));
+        run(format!("p[7].v := {b}."));
     }
 }
 
@@ -681,7 +684,7 @@ fn constraints_on_an_existing_table_see_its_values_as_we_do() {
         "log(3, \"2025-12-01 10:00\", 1).",
         "closed(\"2025-12-01 10:00\").",
         "log(3, \"2025-12-01 12:00\", 9.5).",
-        "update log(id: 2, at: \"2025-12-01 10:00\").",
+        "log[2].at := \"2025-12-01 10:00\".",
     ] {
         let e = db.run(bad).unwrap_err().message;
         assert!(e.starts_with("constraint violated"), "{bad} {e}");
@@ -875,7 +878,7 @@ fn violations_change_nothing() {
     let mut tx = db.begin().unwrap();
     tx.run("e(1, 2). e(2, 1).").unwrap();
     tx.violations(1).unwrap();
-    tx.run("delete e(2, 1).").unwrap();
+    tx.run("-e(2, 1).").unwrap();
     assert_eq!(broken(&states(tx.violations(1))), [false, false]);
     tx.commit().unwrap();
     // In `what_if`, nothing is checked unless you ask.
@@ -897,10 +900,10 @@ fn a_program_removes_constraints() {
     )
     .unwrap();
     // Any names and spaces, but not another meaning.
-    db.run("delete :- t(X, X). delete :- t(X, Y), Y > X + 5. delete :- t(_, Y), Y > 1.")
+    db.run("- :- t(X, X). - :- t(X, Y), Y > X + 5. - :- t(_, Y), Y > 1.")
         .unwrap();
     assert_eq!(db.violations(1).unwrap().len(), 3);
-    db.run("delete :-  t+( M,M ) .").unwrap();
+    db.run("- :-  t+( M,M ) .").unwrap();
     assert_eq!(db.violations(1).unwrap().len(), 2);
     db.run("t(1, 2). t(2, 1).").unwrap();
     // The others are still checked, here and by others.
@@ -909,26 +912,23 @@ fn a_program_removes_constraints() {
     let mut other = Db::open(db.conn().reconnect().unwrap()).unwrap();
     assert!(other.run("u(-1).").is_err());
     // It comes first, wherever it stands.
-    db.run("t(10, 1). delete :- t(A, B), A > B + 5.").unwrap();
+    db.run("t(10, 1). - :- t(A, B), A > B + 5.").unwrap();
     other.run("t(11, 1).").unwrap();
     assert!(other.run("u(-1).").is_err());
 
     // Undone with the rest.
-    assert!(db.run("delete :- u(X), X < 0. u(-1). nope(1).").is_err());
+    assert!(db.run("- :- u(X), X < 0. u(-1). nope(1).").is_err());
     assert!(db.run("u(-1).").is_err());
-    let e = db
-        .run("delete :- u(Y), Y < 0. :- u(X), X < 0.")
-        .unwrap_err();
-    assert!(e.message.contains("both deletes and declares"), "{e}");
-    assert!(db.run("delete :- u($x).").is_err());
-    assert!(db.prepare("delete :- u(X), X < 0.").is_err());
+    let e = db.run("- :- u(Y), Y < 0. :- u(X), X < 0.").unwrap_err();
+    assert!(e.message.contains("both removes and declares"), "{e}");
+    assert!(db.run("- :- u($x).").is_err());
+    assert!(db.prepare("- :- u(X), X < 0.").is_err());
 
     // Two that are broken can go together.
     let raw = "INSERT INTO u (x) VALUES (-3)";
     db.run(":- u(X), X < -2.").unwrap();
     db.conn().execute_batch(raw).unwrap();
-    db.run("delete :- u(X), X < -2. delete :- u(X), X < 0.")
-        .unwrap();
+    db.run("- :- u(X), X < -2. - :- u(X), X < 0.").unwrap();
     db.run("u(-1).").unwrap();
 }
 
@@ -972,20 +972,20 @@ fn a_change_can_replace_a_constraint() {
     assert!(
         e.contains("the constraint :- p(age: A), A < 0. doesn't work any more")
             && e.contains("no column `age`")
-            && e.contains("delete :- p(age: A), A < 0."),
+            && e.contains("- :- p(age: A), A < 0."),
         "{e}"
     );
     // If the new one is wrong, that's another error.
     let e = db
         .run(&format!(
-            "{rename} delete :- p(age: A), A < 0. :- p(yeers: A), A < 0."
+            "{rename} - :- p(age: A), A < 0. :- p(yeers: A), A < 0."
         ))
         .unwrap_err();
     assert!(
         e.message.contains("no column `yeers`") && e.pos.is_some(),
         "{e}"
     );
-    let whole = format!("{rename} delete :- p(age: A), A < 0. :- p(years: A), A < 0.");
+    let whole = format!("{rename} - :- p(age: A), A < 0. :- p(years: A), A < 0.");
     db.run(&whole).unwrap();
     db.run(&whole).unwrap();
     assert!(db.run("p(2, -1).").is_err());
@@ -993,7 +993,7 @@ fn a_change_can_replace_a_constraint() {
     assert_eq!(db.violations(1).unwrap().len(), 2);
     // The new one is checked against the rows that are there.
     let e = db
-        .run("delete :- p(years: A), A < 0. :- p(years: A), A < 6.")
+        .run("- :- p(years: A), A < 0. :- p(years: A), A < 6.")
         .unwrap_err();
     assert!(e.message.contains("(A = 5)"), "{e}");
 
@@ -1003,9 +1003,9 @@ fn a_change_can_replace_a_constraint() {
         .unwrap();
     let swap = ".change q(id: int, b: int, a: int) key id";
     let e = db.run(swap).unwrap_err().message;
-    assert!(e.contains("delete :- q(_, A, _), A < 0."), "{e}");
+    assert!(e.contains("- :- q(_, A, _), A < 0."), "{e}");
     db.run(&format!(
-        "{swap} delete :- q(_, A, _), A < 0. :- q(_, _, A), A < 0."
+        "{swap} - :- q(_, A, _), A < 0. :- q(_, _, A), A < 0."
     ))
     .unwrap();
     db.run("q(2, -1, 1).").unwrap();
@@ -1024,20 +1024,20 @@ fn rows_that_go_under_not_lead_back_to_the_constraint() {
         book,
         &[
             // Another way is left.
-            ("delete link(2, 9).", "short"),
+            ("-link(2, 9).", "short"),
             ("link(2, 9).", "short"),
-            ("delete addr(8). link(3, 9).", "short"),
-            ("delete addr(77).", "short"),
+            ("-addr(8). link(3, 9).", "short"),
+            ("-addr(77).", "short"),
             ("off(8).", "short"),
-            ("delete off(8).", "none"),
+            ("-off(8).", "none"),
             ("addr(8).", "none"),
         ],
         // 1 and 2 have it only through 3.
-        ("delete link(2, 9). delete link(3, 9). off(8).", "short"),
+        ("-link(2, 9). -link(3, 9). off(8).", "short"),
     );
-    breaks(book, &[], ("delete link(3, 8). link(3, 7).", "short"));
+    breaks(book, &[], ("-link(3, 8). link(3, 7).", "short"));
     breaks(book, &[], ("off(8). off(9).", "short"));
-    breaks(book, &[], ("delete addr(8). delete addr(9).", "short"));
+    breaks(book, &[], ("-addr(8). -addr(9).", "short"));
 
     // Two rules, two `not`s and a calculation.
     let nested = ".rel on(x: int) .rel a(x: int) .rel b(x: int, y: int) .rel c(y: int)
@@ -1049,32 +1049,20 @@ fn rows_that_go_under_not_lead_back_to_the_constraint() {
         nested,
         &[
             ("c(4).", "short"),
-            ("delete a(2).", "short"),
+            ("-a(2).", "short"),
             ("a(3).", "none"),
-            ("delete c(4).", "none"),
+            ("-c(4).", "none"),
         ],
         ("c(3).", "short"),
     );
-    breaks(
-        nested,
-        &[],
-        ("c(5). b(1, 5). delete a(2). delete b(2, 5).", "short"),
-    );
+    breaks(nested, &[], ("c(5). b(1, 5). -a(2). -b(2, 5).", "short"));
     let next = ".rel n(x: int) .rel on(x: int) after(Y) :- n(X), Y = X + 1.
         :- on(Y), not after(Y). n(1). n(2). on(2). ";
-    breaks(
-        next,
-        &[("delete n(2).", "short")],
-        ("delete n(1).", "short"),
-    );
+    breaks(next, &[("-n(2).", "short")], ("-n(1).", "short"));
     // What goes says nothing about which rows it concerns.
     let any = ".rel on(x: int) .rel k(x: int, y: int) some(X) :- on(X), k(_, _).
         :- on(X), not some(X). k(1, 2). k(2, 2). on(3). ";
-    breaks(
-        any,
-        &[("delete k(1, _).", "full")],
-        ("delete k(2, _).", "full"),
-    );
+    breaks(any, &[("-k(1, _).", "full")], ("-k(2, _).", "full"));
     // Rules within rules that use the same names for different things.
     let names = ".rel on(x: int) .rel k(x: int, y: int) .rel b(x: int)
         bad(X) :- k(X, Y), b(Y). good(X) :- k(X, Y), not bad(Y). :- on(X), not good(X).
@@ -1083,8 +1071,8 @@ fn rows_that_go_under_not_lead_back_to_the_constraint() {
     // Not even if another rule does say so.
     let either = ".rel on(x: int) .rel k(x: int, y: int) some(X) :- k(X, _).
         some(X) :- on(X), k(_, _). :- on(X), not some(X). k(2, 5). k(3, 5). on(1). ";
-    let ok = [("delete k(3, _).", "full")];
-    breaks(either, &ok, ("delete k(2, _).", "full"));
+    let ok = [("-k(3, _).", "full")];
+    breaks(either, &ok, ("-k(2, _).", "full"));
 }
 
 #[test]
@@ -1092,20 +1080,16 @@ fn a_null_under_not_is_a_value_like_any_other() {
     let setup = ".rel on(x: int) .rel k(x: int, y: int?) key x .rel j(y: int)
         has(X) :- k(X, _). none(X) :- k(X, null). known(X) :- k(X, Y), j(Y).
         :- on(X), not has(X). k(1, null). k(2, 5). j(5). on(1). on(2). ";
-    breaks(
-        setup,
-        &[("update k(x: 1, y: 7).", "short")],
-        ("delete k(1, _).", "short"),
-    );
-    let none = format!("{setup} delete on(2). :- on(X), not none(X).");
+    breaks(setup, &[("k[1].y := 7.", "short")], ("-k(1, _).", "short"));
+    let none = format!("{setup} -on(2). :- on(X), not none(X).");
     let mut db = db();
     db.run(&none).unwrap();
-    assert!(db.run("update k(x: 1, y: 7).").is_err());
-    db.run("delete on(1). :- on(X), not known(X). delete :- on(X), not none(X). on(2).")
+    assert!(db.run("k[1].y := 7.").is_err());
+    db.run("-on(1). :- on(X), not known(X). - :- on(X), not none(X). on(2).")
         .unwrap();
-    assert!(db.run("update k(x: 2, y: 6).").is_err());
-    assert!(db.run("delete j(5).").is_err());
-    db.run("j(6). update k(x: 2, y: 6). delete j(5).").unwrap();
+    assert!(db.run("k[2].y := 6.").is_err());
+    assert!(db.run("-j(5).").is_err());
+    db.run("j(6). k[2].y := 6. -j(5).").unwrap();
 }
 
 /// Do many small changes. Each has to be accepted if the full check has nothing against it,
@@ -1129,7 +1113,7 @@ fn compare(program: &str, tables: &[(&str, usize)], steps: usize) -> [usize; 2] 
         for _ in 0..1 + next(2) {
             if next(10) < deletes && !then.is_empty() {
                 let row = then.iter().nth(next(then.len())).unwrap().clone();
-                text += &format!("delete {row}. ");
+                text += &format!("-{row}. ");
                 then.remove(&row);
             } else {
                 let (name, width) = tables[next(tables.len())];
@@ -1278,7 +1262,7 @@ fn a_number_that_gets_too_large_under_not_is_noticed() {
     assert!(e.contains("can't check") && e.contains("too large"), "{e}");
     // The same in a condition.
     db.run(
-        "delete :- on(X), not big(X). large(X) :- n(X), X * 5000000000000000000 > 0.
+        "- :- on(X), not big(X). large(X) :- n(X), X * 5000000000000000000 > 0.
          .rel other(x: int) other(1). :- other(X), not large(X).",
     )
     .unwrap();
@@ -1312,7 +1296,7 @@ fn constraints_differ_in_more_than_names() {
     assert_eq!(db.violations(1).unwrap().len(), bodies.len());
     for (n, b) in bodies.iter().enumerate() {
         let other = b.replace('X', "B").replace('Y', "A").replace('Z', "X");
-        db.run(&format!("delete :- {other}.")).unwrap();
+        db.run(&format!("- :- {other}.")).unwrap();
         assert_eq!(db.violations(1).unwrap().len(), bodies.len() - n - 1, "{b}");
     }
 }
@@ -1379,7 +1363,7 @@ fn a_path_with_only_one_end_that_matters() {
     breaks(
         least,
         &[("e(1, 2). e(2, 3).", "full")],
-        ("delete e(1, 2). e(1, 4). e(4, 3).", "full"),
+        ("-e(1, 2). e(1, 4). e(4, 3).", "full"),
     );
     // An edge that makes another one count.
     let counted = ".rel e(a: int, b: int) deg(X, count(Y)) :- e(X, Y).

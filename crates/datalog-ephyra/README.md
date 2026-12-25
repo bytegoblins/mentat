@@ -1,7 +1,7 @@
 # Property tests of `mentat_datalog`
 
 ```
-make test-ephyra                                             # about a minute
+make test-ephyra                                             # a few minutes
 make ephyra-campaign EPHYRA_SEED=7 EPHYRA_BUDGET_MS=3600000  # an hour
 ```
 

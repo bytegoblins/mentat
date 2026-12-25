@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Egglog papers tour</title>
+<meta name="claude:search" content="An interactive guide to the papers behind egglog, for programmers who know Datalog. It explains e-graphs, congruence, rebuilding, equality saturation, extraction, merge functions, rewrites that need proof, query plan search and finite functional programming. Readers step through a working e-graph and try exercises with hidden answers. Petrol and yolk-yellow page with diagrams. Also: egg tutorial, union-find, Cascades memo, reading guide.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#06181c);--ink:light-dark(#0b262b,#e9f3f2);--soft:light-dark(#47646a,#a3bfc1);--rule:light-dark(#cfdedf,#1f444b);--field:light-dark(#fff3cf,#0d2b32);--panel:light-dark(#fff,#06181c);--mar:#0c4a54;--yolk:#ffc62b;--hot:light-dark(#b3310b,#ff9a76);--link:light-dark(#0b5e6b,#8fdbe6);--node:light-dark(#0c4a54,#2f8491)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Barlow,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(32px,5vw,72px) max(5vw,16px)}.in{max-width:1180px;margin:auto}
+.mar{background:var(--mar);color:#fff}.field{background:var(--field)}
+h1,h2,h3{font-family:"Barlow Semi Condensed",Barlow,sans-serif;line-height:1.08;margin:0 0 .5em;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(32px,4vw,44px)}h3{font-size:25px}*+h3{margin-top:1.5em}article>h3:first-child,.two h3:first-child,.demo h3:first-child{margin-top:0}
+p{margin:0 0 1em;max-width:66ch}a{color:var(--link);text-underline-offset:3px}.mar a{color:#ffe08a}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);align-items:start}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:44px clamp(24px,4vw,56px);margin-top:44px}
+.grid>article{border-top:3px solid var(--node);padding-top:16px}
+pre{margin:0 0 1em;padding:16px;background:light-dark(#082d34,#020c0e);color:#e6f6f5;font:14px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;border-radius:4px;tab-size:2}
+code{font:.9em "JetBrains Mono",ui-monospace,monospace;overflow-wrap:anywhere}pre,code,input,.eg text{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.cap{margin:0 0 6px;font-weight:600}
+button,select,input[type=text]{font:600 16px Barlow,sans-serif;min-height:44px;padding:0 14px;border:2px solid currentColor;border-radius:4px;background:none;color:inherit;max-width:100%}
+input[type=text]{font:16px "JetBrains Mono",monospace;flex:1 1 150px;width:150px}select option{color:#0b262b;background:#fff}
+button{cursor:pointer}button.go,button.on{background:var(--mar);color:#fff;border-color:var(--mar)}:root[data-theme=dark] button.go,:root[data-theme=dark] button.on{background:var(--yolk);color:#0b262b;border-color:var(--yolk)}
+.mar button.go{background:var(--yolk);color:#0b262b;border-color:var(--yolk)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) button.go,:root:not([data-theme=light]) button.on{background:var(--yolk);color:#0b262b;border-color:var(--yolk)}}
+button:disabled{opacity:.45;cursor:default}:focus-visible{outline:3px solid var(--hot);outline-offset:2px}.mar :focus-visible{outline-color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 14px}
+.demo{background:var(--field);padding:20px;border-radius:4px}.field .demo{background:var(--panel)}.demo p:last-child{margin-bottom:0}
+nav{padding:0 max(5vw,16px);background:var(--bg);border-bottom:1px solid var(--rule)}@media(min-width:900px){nav{position:sticky;top:0;z-index:2}}
+nav div{display:flex;gap:22px;overflow-x:auto;max-width:1180px;margin:auto}nav a{flex:none;padding:12px 0;font-weight:600;text-decoration:none}
+svg{display:block;width:100%;height:auto}.eg{max-width:560px;margin:0 auto}
+.eg text{font:600 15px "JetBrains Mono",monospace;fill:#fff;text-anchor:middle}.eg .id{font:500 12.5px Barlow,sans-serif;fill:var(--gi,var(--soft));text-anchor:start}
+.eg .cl{fill:var(--gc,light-dark(#fff,#0d2b32));stroke:var(--gi,var(--soft));stroke-width:1.5;stroke-dasharray:5 4}.eg .nd{fill:var(--gn,var(--node))}.eg .ed{fill:none;stroke:var(--gi,var(--soft));stroke-width:1.7}
+.eg .new .nd{fill:var(--yolk)}.eg .new text{fill:#0b262b}.eg .bad .nd{fill:#b3310b}.mar .eg{--gc:#ffffff14;--gi:#bfe0e2;--gn:#02272d}
+.note{color:var(--soft);font-size:15px}.mar .note{color:#cfe6e7}
+.src{font-size:14px;white-space:nowrap;color:var(--soft)}.mar .src{color:#ffe08a}
+table{border-collapse:collapse;width:100%;margin:0 0 1em}th,td{text-align:left;vertical-align:top;padding:9px 16px 9px 0;border-top:1px solid var(--rule)}th{font-weight:600}
+.mono td{font:14px/1.5 "JetBrains Mono",ui-monospace,monospace;font-variant-ligatures:none}.bad td{color:var(--hot)}
+.facts{padding:0;margin:0 0 1em;list-style:none}.facts li{padding:12px 0;border-top:1px solid var(--rule)}.facts p{margin:2px 0 0}
+.big{font:700 34px/1.1 "Barlow Semi Condensed",sans-serif;margin:0 0 8px;overflow-wrap:anywhere}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;margin-bottom:10px}.bar i{grid-column:1/-1;height:12px;background:var(--node)}.bar.y i{background:var(--yolk)}
+label.ck{display:flex;gap:12px;align-items:center;min-height:44px;cursor:pointer}input[type=checkbox]{width:22px;height:22px;flex:none;accent-color:var(--node);margin:0}
+input[type=range]{width:100%;height:44px;accent-color:var(--node)}
+ol.st{padding-left:1.4em;margin:0 0 1em}ol.st li{padding:4px 0;max-width:66ch}
+details{border:2px solid var(--rule);border-radius:4px;padding:0 16px;margin:14px 0 0;background:var(--panel)}summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600;color:var(--link)}summary::before{content:"+";width:1.2em;font-size:22px}details[open] summary::before{content:"−"}details[open]{padding-bottom:12px}
+.ex{border-left:0;margin-top:44px;padding:22px;background:light-dark(#e6f1f1,#0d2b32);border-radius:4px}.field .ex{background:var(--panel)}.ex>h3{margin-top:0}
+figure{margin:0 0 1em}figcaption{color:var(--soft);font-size:15px;margin-top:10px}.mar figcaption{color:#cfe6e7}
+.dia line,.dia path{stroke:var(--soft);stroke-width:2;fill:none}.dia rect{stroke:var(--soft);stroke-width:1.8;fill:var(--panel)}.dia rect.m{fill:var(--node);stroke:var(--node)}.dia text{font:600 16px "Barlow Semi Condensed",sans-serif;fill:var(--ink)}.dia .l{font:500 14px Barlow,sans-serif;fill:var(--soft)}.dia text.m{fill:#fff}
+.say{min-height:3.1em}
+@media(max-width:820px){.two,.grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-top:1px solid var(--rule)}.stack td,.stack th{border:0;padding:3px 0}.stack td::before{content:attr(data-l);display:block;color:var(--soft);font-size:14px}.stack td:empty{display:none}.demo,.ex{padding:16px}.eg text{font-size:18px}.eg .id{font-size:16px}.dia text{font-size:18px}.dia .l{font-size:17px}}
+@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i++;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head><body>
+<header class="band mar"><div class="in two">
+<div>
+<h1>What if a rule could say that two things are the same?</h1>
+<p>Datalog adds facts. Your <code>merge min</code> goes one step further and replaces a value by a better one. Egglog adds one more kind of conclusion: <b>these two are equal</b>. That is enough to turn a Datalog engine into a program optimiser.</p>
+<p>The picture is a small e-graph, running in this page. It holds <code>(a × 2) / 2</code>. Apply one rule at a time. Each dashed shell holds expressions that are known to be equal, and nothing is ever thrown away.</p>
+<div class="row"><button class="go" id="hn">Apply the next rule</button><button id="hr">Start again</button></div>
+<p class="say" id="hs" aria-live="polite"></p>
+<p class="note">The example is Figure 2 of the egg paper, which is also in the egglog paper and the search-based one. The arithmetic is exact, not the kind that drops fractions. <a href="#sound">Why that matters</a></p>
+</div>
+<figure><svg id="hg" class="eg" role="img" aria-label="E-graph for (a times 2) divided by 2, updated after each rule"></svg>
+<figcaption>Yellow: added or moved by the last rule. An arrow goes from an operator to the shell of each operand, never to one particular expression.</figcaption></figure>
+</div></header>
+
+<nav aria-label="Sections"><div class="scroll"><a href="#order">The problem</a><a href="#egraph">Inside an e-graph</a><a href="#saturation">Saturation</a><a href="#merge">From merge to union</a><a href="#semi">Matching as a join</a><a href="#sound">Sound rules</a><a href="#plans">Query plans</a><a href="#finite">Finite functions</a><a href="#limits">Where it bites</a><a href="#engine">Your engine</a><a href="#papers">The papers</a></div></nav>
+
+<main>
+<section class="band" id="order"><div class="in">
+<h2>Replacing an expression throws away options</h2>
+<div class="two"><div>
+<p>Take four rules, all of them correct for exact numbers:</p>
+<pre>1.  x × 2        →  x ≪ 1      (shift left by one bit)
+2.  (x × y) / z  →  x × (y / z)
+3.  x / x        →  1          (if x isn’t 0)
+4.  x × 1        →  x</pre>
+<p>The usual rewriter finds a place where a left side fits, and puts the right side there. Starting from <code>(a × 2) / 2</code>, the result depends on which rule goes first:</p>
+<table class="stack"><thead><tr><th>Rule 1 first</th><th>Rule 2 first</th></tr></thead><tbody>
+<tr><td><code>(a × 2) / 2</code></td><td><code>(a × 2) / 2</code></td></tr>
+<tr><td><code>(a ≪ 1) / 2</code></td><td><code>a × (2 / 2)</code></td></tr>
+<tr><td>Stuck. Rule 2 needs a multiplication, and it is gone.</td><td><code>a × 1</code>, then <code>a</code></td></tr></tbody></table>
+<p>Rule 1 isn’t wrong. A shift is cheaper than a multiplication, so it is a sensible step on its own. It just destroys what the better step needed. Compiler writers call this the <b>phase-ordering problem</b>. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §2.2</a> <a class="src" href="https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ICDT.2025.34">search-based §1</a></p>
+</div><div>
+<h3>Why not try every order?</h3>
+<p>You could keep every expression ever seen in a set. That is Datalog’s own trick: store facts, not attempts. But whole expressions share almost everything with each other. If each of 20 independent places in an expression has 2 forms, there are 2²⁰ expressions, about a million, that differ in 20 small spots.</p>
+<p>An <b>e-graph</b> stores the 20 spots instead. Each has a shell with 2 entries, and whatever stands above refers to the shell. So 40 entries stand for the million expressions. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §2.2</a> says it in general: an e-graph can hold exponentially many terms compared with its own size.</p>
+<p class="note">The 20 spots are my example. If you want a comparison from the first tour: it is the split-and-rejoin railway line, where a million routes pass through a few dozen stations. <a href="https://claude.ai/artifact/LuaWoa5Wzt13QwuBJtPzC1#backtracking">Backtracking, in the logic programming tour</a></p>
+<h3>A rule becomes a fact</h3>
+<p>So the meaning of a rule changes. “Replace <code>x × 2</code> by <code>x ≪ 1</code>” becomes “<code>x × 2</code> and <code>x ≪ 1</code> are equal”. That only ever <b>adds</b> knowledge, and so the order of the rules stops mattering for what can be found, as it does in Datalog. It still matters for how soon you find it, and that comes back to bite <a href="#limits">later</a>.</p>
+</div></div>
+</div></section>
+
+<section class="band field" id="egraph"><div class="in">
+<h2>Inside an e-graph</h2>
+<div class="two"><div>
+<p>There are four parts, and a database person already knows most of them. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §2.1, definitions 2.1–2.7</a></p>
+<ul class="facts">
+<li><b>E-node</b><p>An operator with its operands, such as <code>f(3)</code> or <code>×(0, 1)</code>. The numbers are ids of <i>classes</i>, not of other nodes. In a table: one row of <code>f</code>.</p></li>
+<li><b>E-class</b><p>A set of e-nodes that are known to be equal. It has an id. The shells in the pictures.</p></li>
+<li><b>Union-find</b><p>Remembers which ids are the same. Each id points to another or to itself, and <code>find</code> follows the pointers to the root. Uniting two classes sets one pointer. There is no operation to undo it.</p></li>
+<li><b>Hash-cons</b><p>A hash table from e-node to class id. It makes sure that <code>f(3)</code> exists only once. In a table: the unique index on the operands. The name comes from Lisp, where a new pair was called a <i>cons</i>.</p></li></ul>
+</div><div>
+<h3>Congruence: equal inputs, equal outputs</h3>
+<p>If a ≡ b, then f(a) ≡ f(b). This property is called <b>congruence</b>. It is the functional dependency that you know from keys: the operands decide the result.</p>
+<p>It only goes in one direction. From f(a) ≡ f(b) nothing follows about a and b: two species can have the same speed.</p>
+<h3>Why a union leaves the index wrong</h3>
+<p>Let the ids be given out in this order, as in the workbench below: a = 0, f(a) = 1, g(f(a)) = 2, b = 3, f(b) = 4, g(f(b)) = 5. The hash-cons has these keys:</p>
+<table class="mono"><tbody><tr><td>f(0) → 1</td><td>g(1) → 2</td></tr><tr><td>f(3) → 4</td><td>g(4) → 5</td></tr></tbody></table>
+<p>Now unite a and b, and let the smaller id win: 3 points to 0. One pointer has changed, and three things are off:</p>
+<ol class="st"><li>The key <code>f(3)</code> is <b>stale</b>. Every lookup first replaces 3 by 0, so nobody will ever ask for <code>f(3)</code> again. The entry can’t be found.</li><li>A lookup of <code>f(b)</code> asks for <code>f(0)</code> and gets class 1. But whoever built <code>f(b)</code> earlier holds class 4. <code>find(1)</code> and <code>find(4)</code> differ, so the e-graph says that f(b) isn’t f(b).</li><li>g is wrong as well, one level up, though none of its operands was named in the union.</li></ol>
+<p><code>find</code> is right all along. That is the point of the exercise: the union-find knows about ids, and the keys of the hash table are <b>copies</b> of ids. It is a denormalised database after an update.</p>
+</div></div>
+
+<div class="demo" style="margin-top:36px"><h3>Workbench: a real e-graph, one step at a time</h3>
+<p>Press <b>Merge</b>, look at the red key, then repair class by class. You can add your own terms, such as <code>f(f(a))</code> or <code>(a * 2) / 2</code>.</p>
+<div class="row" id="wp"></div>
+<div class="two"><div>
+<svg id="wg" class="eg" role="img" aria-label="The e-graph on the workbench"></svg>
+<p class="say" id="ws" aria-live="polite" style="margin-top:12px"></p>
+</div><div>
+<div class="row"><select id="wa" aria-label="First class"></select><select id="wb" aria-label="Second class"></select><button class="go" id="wm">Merge</button></div>
+<div class="row"><button class="go" id="wst">Repair one class</button><button id="wre">Rebuild all</button><button id="wu">Undo</button></div>
+<form class="row" id="wf"><input type="text" id="wt" value="f(b)" aria-label="A term" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="submit">Add</button><button type="button" id="wl">Look up</button></form>
+<table class="mono" id="wh"></table>
+</div></div>
+<div class="scroll" style="overflow-x:auto"><table class="mono" id="wc"></table></div></div>
+
+<div class="grid">
+<article><h3>Rebuilding, step by step</h3>
+<p>Each class also keeps a list of its <b>parents</b>: the e-nodes that have it as an operand. After a union, only those can have a stale key. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §3.1–3.2, figure 4</a></p>
+<pre>merge(a, b):
+  point one root to the other
+  join their nodes and their parents
+  put the root on the worklist
+
+repair(c):
+  for each parent p of c:
+    take its old key out of the hash-cons
+    replace its operands by their roots
+    if that key is there already, for another class:
+      merge the two classes        ← new work
+    put the new key in
+
+rebuild:  repair until the worklist is empty</pre>
+<p>On the workbench: repairing 0 turns <code>f(3)</code> into <code>f(0)</code>, which exists, so 1 and 4 unite. Repairing 1 turns <code>g(4)</code> into <code>g(1)</code>, so 2 and 5 unite. Class 2 has no parents, and the work is done. Three classes are left.</p>
+<p>It always ends, because each union leaves one class fewer. <a class="src" href="https://arxiv.org/abs/2004.03082">egg, theorem 3.1</a></p>
+<p class="note">Figure 4 of the paper leaves out the line “join their nodes and their parents”. The text of §2.1.3 has it for the nodes. If you build one, you need both, or congruences get lost.</p></article>
+
+<article><h3>When a lookup finds nothing at all</h3>
+<p>Two equal terms give two entries. With only one of them, it is worse: the entry seems to have vanished. Choose “A vanished entry” on the workbench, unite a and b, and look up <code>f(b)</code>.</p>
+<p>There, a = 0, b = 1 and <code>f(1) → 2</code>. After the union, everyone asks for <code>f(0)</code>, and there is no such key. An <code>Add</code> would now create a second class for a term that is already there. Rebuilding finds the duplicate later and unites the two.</p>
+<h3>Repair late, and repair less</h3>
+<p>Theorem provers repair after every union, because they need right answers at any moment. Equality saturation does all its reading first and all its writing after. So egg waits, and repairs once per round. Equal entries on the worklist collapse. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §3.2.1</a></p>
+<div class="demo"><p>Towers <code>f₁(f₂(…(x₁)))</code> whose bottoms are all united:</p>
+<label for="tw">Towers: <b id="twv"></b></label><input type="range" id="tw" min="2" max="24"><label for="td">Height: <b id="tdv"></b></label><input type="range" id="td" min="1" max="12"><div id="to"></div><p class="note">Calls to <code>repair</code>, counted while this page’s e-graph does the work.</p></div>
+<p style="margin-top:14px">In egg’s own test suite this made the upkeep of congruence 88 times faster, and the whole run 21 times. <a href="#measured">What was compared</a></p></article>
+</div>
+
+<div class="ex"><h3>Exercise 2 from the reading list</h3>
+<p>Draw <code>g(f(a))</code> and <code>g(f(b))</code>. Merge a with b. Show why a lookup can remain stale even after union-find returns the correct representative.</p>
+<details><summary>Show an answer</summary><p>After the merge, <code>find(b) = 0</code> is right. But the hash-cons still has the key <code>f(3)</code>, written when b was its own root. A lookup of <code>f(b)</code> builds the key <code>f(0)</code> and reaches class 1, while the e-node for f(b) sits in class 4. Nothing has united 1 and 4 yet, so two lookups for the same term can disagree with an id handed out earlier.</p><p>Union-find answers “which id stands for this id?”. It can’t answer “which rows were written with the old id?”. That needs the parent lists, or an index on the operand columns.</p></details>
+<details><summary>A harder one: how many repairs does a chain of 5 operators need?</summary><p>For <code>f₅(…f₁(a))</code> and the same over b: one for the class of a and b, and one for each of the five levels, so 6. The last one finds no parents. Set the sliders above to two towers of height 5 to check. A single pass over a table, however, that reads the old ids and writes the new ones, needs five passes and a sixth to notice that nothing changes.</p></details></div>
+</div></section>
+<section class="band" id="saturation"><div class="in">
+<h2>Equality saturation: run the rules, then choose</h2>
+<div class="two"><div>
+<p>The loop is one that you have written before. Match all rules against what is there, add what follows, stop when nothing is new. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §3.3, figure 5b</a></p>
+<pre>put the expression into an e-graph
+repeat until nothing changes, or a limit is hit:
+    found = all matches of all left sides     ← only reads
+    for each match:                           ← only writes
+        add the right side
+        merge it with the class that matched
+    rebuild
+return the cheapest expression in the first class</pre>
+<p>If nothing changes any more, the e-graph is <b>saturated</b>: it holds every equality that these rules can give for these terms. Reading first and writing after also means that the order in which the rules are listed has no effect on a round.</p>
+</div><div>
+<h3>Choosing the cheapest is a shortest-path problem</h3>
+<p>Give each operator a cost, here always 1. A class costs as much as its cheapest node, and a node costs its own cost plus that of its operands:</p>
+<pre>cost(class) = min over its nodes of
+              1 + sum of cost(operand)</pre>
+<p>That is <code>merge min</code>, with a sum over several children instead of one road. Start all classes at infinity and improve until nothing changes. The egg paper makes the same point in its own words: with such a cost, choosing can be written as an analysis whose merge takes the cheaper of two. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §4.3</a></p>
+<p>Loops do no harm. At the end of the picture at the top, the class of a also contains <code>a × 1</code>, which refers to that same class. It stands for a, a × 1, a × 1 × 1 and so on for ever. The minimum never goes round the loop, because each turn costs more. You know this from roads with positive lengths.</p>
+</div></div>
+
+<div class="demo" style="margin-top:36px"><h3>Try it: does it ever end?</h3>
+<p>Run it with the first four rules. Then switch on the last one, <code>x × y → y × x</code>, which is harmless on its own.</p>
+<div class="two"><div>
+<div class="row" id="sp"></div><div id="sr"></div>
+<div class="row" style="margin-top:12px"><button class="go" id="s1">One round</button><button id="sa">Run to the end or the limit</button><button id="s0">Start again</button></div>
+<label for="sl">Stop after this many e-nodes: <b id="slv"></b></label><input type="range" id="sl" min="50" max="400" step="50" value="200">
+</div><div><p class="big" id="sv"></p><p id="sw" aria-live="polite"></p><div id="sb"></div></div></div></div>
+
+<div class="grid">
+<article><h3>Why it may never end</h3>
+<p>Four rules, and it stops after four rounds with 8 e-nodes. Add the swap, and it grows until the limit. The reason: once the root is equal to a, the e-graph contains 2 × (a / 2) ≡ a. Wherever a stands, 2 × (a / 2) can stand too, and rule 2 then makes (a / 2) / 2, a <i>new</i> value. The next round makes a quarter of that.</p>
+<p>In Datalog terms, the rule makes values that weren’t in the input. Plain Datalog can’t, and that is why it always ends. Your <code>D = E + F</code> can, and only the merge stops it.</p>
+<p>The authors are frank about it: when egglog has to stop is “quite open”, and “nearly all instantiations of equality saturation in practice will diverge”. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §7</a></p></article>
+<article><h3>What is done about it</h3>
+<ul class="facts"><li><b>Limits</b><p>On rounds, nodes and time. Then take the best one found so far. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §5.1</a></p></li>
+<li><b>A back-off scheduler</b><p>A rule that matches at exponentially many places is banned for a while. It is egg’s default. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §5.2</a></p></li>
+<li><b>Schedules in the language</b><p>Run one group of rules once, another to the end, and repeat. <a class="src" href="https://effect.systems/doc/egraphs-2023-egglog/paper.pdf">Herbie tutorial §2.3</a></p></li>
+<li><b>Learning which rule to apply</b><p>Aurora trains a model to pick rules for SQL queries, under a limit of 1,000 nodes. <a class="src" href="https://arxiv.org/abs/2407.12794">Aurora §5, §7.2</a></p></li></ul>
+<p>With any limit, two promises go. “Not found equal” no longer means “doesn’t follow from the rules”. And “cheapest” means cheapest of what was explored.</p></article>
+<article><h3>Cheapest as a tree, or with sharing?</h3>
+<p>For <code>(a + 1) × (a + 1)</code> the cost above counts a + 1 twice: 7. A computer would work out a + 1 once, so 4 operators and values do. The simple method finds the best <i>tree</i>. As soon as shared parts count once, the best choice in one class depends on choices elsewhere, and working from the bottom up is no longer exact.</p>
+<p>The paper calls a cost <b>local</b> if it needs only the operator and its operands’ costs, and promises the optimum just for those. <a class="src" href="https://arxiv.org/abs/2004.03082">egg §4.3</a> Aurora uses integer programming instead, and that has its price: <a href="#plans">see below</a>.</p></article>
+<article><h3>It can prove as well as improve</h3>
+<p>Choose “2 × (x + 3) and 6 + 2 × x” above. Both go in, and after two rounds they are in one class. That is Figure 4b of the egglog paper, with rules for swapping, multiplying out and working out numbers.</p>
+<p>The reverse doesn’t hold. Two classes that stay apart may still be equal by a rule that you didn’t give.</p></article>
+</div>
+</div></section>
+
+<section class="band field" id="merge"><div class="in">
+<h2>From a relation to a function to a union</h2>
+<p>This is the heart of the egglog paper, in §3. Each step changes one thing, and you have already taken the first two and a half.</p>
+<div class="grid" style="margin-top:28px">
+<article><h3>A relation holds or doesn’t</h3>
+<pre>.rel edge(a: int, b: int)
+path(X, Y) :- edge(X, Y).
+path(X, Z) :- path(X, Y), edge(Y, Z).</pre>
+<p>In egglog, by Figure 3a:</p>
+<pre>(relation edge (i64 i64))
+(relation path (i64 i64))
+(rule ((edge x y)) ((path x y)))
+(rule ((path x y) (edge y z)) ((path x z)))</pre>
+<p>The conditions come first, then what to do. Inside, a relation is a function whose value is always the same, <code>()</code>. Two derivations of one fact agree, so there is nothing to settle.</p></article>
+<article><h3>A function has one value for each key</h3>
+<pre>.rel emp(id: int, pay: int) key id
+emp(7, 50).
+emp(7, 60).      % an error</pre>
+<p>Now two derivations can disagree. The key says that there may be only one value, and doesn’t say which. Your engine refuses, unless the change is explicit: <code>emp[7].pay := 60.</code></p>
+<p>That’s a merge too: “there is no answer, stop”.</p></article>
+<article><h3>A merge settles the disagreement</h3>
+<pre>.rel dist(a: int, b: int, km: int) key a, b merge min(km)
+dist(A, B, D) :- road(A, B, D).
+dist(A, C, D) :- dist(A, B, E), road(B, C, F), D = E + F.</pre>
+<pre>(function edge (i64 i64) i64)
+(function path (i64 i64) i64 :merge (min old new))
+(rule ((= (edge x y) len))
+      ((set (path x y) len)))
+(rule ((= (path x y) xy) (= (edge y z) yz))
+      ((set (path x z) (+ xy yz))))</pre>
+<p>That is Figure 3b. With 1→2 and 2→3 of length 10 each and 1→3 of length 30, the check prints 20.</p>
+<p><code>:merge</code> takes an expression over <code>old</code> and <code>new</code>. Yours takes a name, <code>min</code> or <code>max</code>, and that is why your engine can check that a rule uses it safely.</p></article>
+<article><h3>A merge that unites</h3>
+<pre>(sort Node)
+(function mk (i64) Node)
+(relation edge (Node Node))
+(relation path (Node Node))
+; … the two rules for path, as before …
+(edge (mk 1) (mk 2))
+(edge (mk 2) (mk 3))
+(edge (mk 5) (mk 6))
+(union (mk 3) (mk 5))
+(run)
+(check (path (mk 1) (mk 6)))</pre>
+<p>That is Figure 4a. A <b>sort</b> is a type whose values are bare ids. They mean nothing except “same” or “not known to be the same”, so there is a third way to settle two values: declare them equal. For a function that returns such an id, that is what happens unless you say otherwise. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §3.3–3.4</a></p>
+<p>No edge goes from 3 to 5, and yet there is a path from 1 to 6.</p></article></div>
+
+<div class="two" style="margin-top:52px"><div>
+<h3 style="margin-top:0">You can almost do this today</h3>
+<p>Your documentation finds the parts of a graph that hang together:</p>
+<pre>.rel part(n: text, first: text) key n merge min(first)
+part(A, A) :- road(a: A).
+part(B, B) :- road(b: B).
+part(B, F) :- part(A, F), road(A, B, _).
+part(A, F) :- part(B, F), road(A, B, _).</pre>
+<p><code>first</code> is <code>find</code>: the smallest name represents its group. The union-find is there, only slower and in a table. What is missing is that <b>no other table hears about it</b>. To follow edges between groups, each rule has to go through <code>part</code> twice:</p>
+<pre>path(X, Z) :- path(X, Y), part(Y, F),
+              part(W, F), road(W, Z, _).</pre>
+<p>The egglog paper calls this a <b>join modulo equivalence</b>, and names it as the reason why such analyses were slow in Soufflé. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §6.1</a> Egglog instead rewrites the ids in all tables to their representative. After that, a plain join is enough.</p>
+</div><div>
+<h3>What rewriting the ids sets off</h3>
+<p>Rewriting keys can make two keys equal. Then the merge of that table decides, and if it unites, more ids change:</p>
+<figure><svg class="dia" viewBox="0 0 420 268" role="img" aria-label="Loop: union, rewrite ids in all tables, two rows have one key, merge. A union merge goes back to the start; min or strict ends."><defs><marker id="da" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="context-stroke" stroke="none"/></marker></defs>
+<rect class="m" x="10" y="8" width="150" height="44" rx="22"/><text class="m" x="85" y="36" text-anchor="middle">a ≡ b</text>
+<rect x="250" y="8" width="160" height="44" rx="4"/><text x="330" y="36" text-anchor="middle">rewrite ids in rows</text>
+<rect x="250" y="112" width="160" height="44" rx="4"/><text x="330" y="140" text-anchor="middle">two rows, one key</text>
+<rect x="10" y="112" width="150" height="44" rx="4"/><text x="85" y="140" text-anchor="middle">the table’s merge</text>
+<line x1="160" y1="30" x2="246" y2="30" marker-end="url(#da)"/><line x1="330" y1="52" x2="330" y2="108" marker-end="url(#da)"/><line x1="250" y1="134" x2="164" y2="134" marker-end="url(#da)"/>
+<line x1="85" y1="112" x2="85" y2="56" marker-end="url(#da)"/><text class="l" x="95" y="90">union: x ≡ y</text>
+<line x1="60" y1="156" x2="60" y2="212" marker-end="url(#da)"/><text class="l" x="10" y="234">min: one number,</text><text class="l" x="10" y="253">done here</text>
+<line x1="135" y1="156" x2="200" y2="212" marker-end="url(#da)"/><text class="l" x="176" y="234">no merge: an error</text></svg>
+<figcaption>With union, this loop <i>is</i> the rebuilding from the last section. With any other merge, it is what egg calls an analysis. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §5.1</a></figcaption></figure>
+<p>So in egglog, congruence isn’t built in as a special algorithm. It is the key constraint of a table, repaired by a merge that says “then they are equal”. <a class="src" href="https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ICDT.2025.34">search-based §2</a> puts it in one line: functions are relations with a functional dependency.</p>
+</div></div>
+
+<div class="ex"><h3>Exercise 1 from the reading list</h3>
+<p>Trace <code>f(a) = x</code>, <code>f(b) = y</code> and a ≡ b. Compare a strict conflict, a minimum over numbers, and a union of ids. Which choice can create another collision?</p>
+<div class="demo"><p>To see “another collision”, there is a second table: g(x) = p and g(y) = q. For the minimum, x = 9 and y = 5.</p><div class="row" id="cp"></div><ol class="st" id="cs" aria-live="polite"></ol><table class="mono" id="cr"></table></div>
+<details><summary>Show an answer</summary><p><b>Strict:</b> f(a) would have to be both x and y. An error, and nothing else happens.</p><p><b>Minimum:</b> f(a) = 5. A value got better, so rules that read f have something new to do. But 5 is a number, and numbers are never united. No key changes, so this can’t cause a second collision by itself.</p><p><b>Union:</b> x ≡ y. Now each table that has x or y in its key can collide in turn: g(x) and g(y), then whatever uses p and q. <b>Only the union can set off another collision</b>, and the chain ends because each union leaves one id fewer.</p></details></div>
+
+<div class="grid"><article><h3>Which merges are safe?</h3>
+<p>Rows arrive in any order, and the same one may arrive twice. So the merge must not care about order, grouping or repeats:</p>
+<pre>merge(x, y) = merge(y, x)
+merge(merge(x, y), z) = merge(x, merge(y, z))
+merge(x, x) = x</pre>
+<p>Such a merge gives an order: x ⊑ y if merge(x, y) = y. For <code>min</code>, “higher” means smaller. The order must also have no endless climb, or the loop runs for ever.</p>
+<p><b>The laws don’t say that it is the right merge.</b> Give read, write and execute the bits 1, 2 and 4. Then <code>max(1, 2) = 2</code> obeys all three laws and loses the right to read. Only <code>1 | 2 = 3</code> keeps both. Your notes checked this one in Alloy.</p>
+<p>And egglog itself doesn’t check. The core language in §4 assumes a proper merge, but the tool takes any expression. The <a href="#sound">Herbie tutorial</a> even uses <code>:merge new</code>, “take the latest”, and argues separately why that is all right there. <a class="src" href="https://effect.systems/doc/egraphs-2023-egglog/paper.pdf">Herbie tutorial §3.2</a></p></article>
+<article><h3>And when does the loop end?</h3>
+<p>There is theory for rules of the form “take the best over all ways, where each way combines its steps”. The two operations are ⊕ and ⊗. For distances they are min and +. The question is what a loop can still add. Going round once with value u gives 1 ⊕ u, twice 1 ⊕ u ⊕ u², and so on. If that stops changing after p turns, for every u, the pair is called <b>p-stable</b>. <a class="src" href="https://drops.dagstuhl.de/storage/00lipics/lipics-vol290-icdt2024/LIPIcs.ICDT.2024.11/LIPIcs.ICDT.2024.11.pdf">stable semirings §1.1</a></p>
+<table class="stack"><thead><tr><th>Merge and step</th><th>One turn</th><th>So</th></tr></thead><tbody>
+<tr><td>min and +, lengths ≥ 0</td><td>min(0, u) = 0</td><td>p = 0. At most n rounds, for n keys. <a class="src" href="https://drops.dagstuhl.de/storage/00lipics/lipics-vol290-icdt2024/LIPIcs.ICDT.2024.11/LIPIcs.ICDT.2024.11.pdf">stable semirings, theorem 3</a></td></tr>
+<tr><td>the best p + 1 lengths</td><td>new until p turns</td><td>p-stable. For linear rules at most in the order of p·n³ rounds. <a class="src" href="https://drops.dagstuhl.de/storage/00lipics/lipics-vol290-icdt2024/LIPIcs.ICDT.2024.11/LIPIcs.ICDT.2024.11.pdf">stable semirings, theorem 5</a></td></tr>
+<tr><td>min and +, with a length below 0</td><td>u, 2u, 3u, … falls for ever</td><td>Not stable, no bound</td></tr></tbody></table>
+<p>Before you use the p·n³ result for a merge of your own, check what it assumes: ⊕ and ⊗ form a commutative semiring, so ⊗ distributes over ⊕; it is p-stable; and each rule reads the recursion only once. A union of ids doesn’t fit: it makes and joins keys while it runs, so there is no fixed n.</p></article></div>
+
+<div class="ex"><h3>Route A from the reading list: judge a merge</h3>
+<p>For minimum distance, union of permissions, and intersection of intervals, give an order, an argument that it ends, and one rule that must be refused inside the recursion.</p>
+<details><summary>Show an answer</summary><table class="stack"><thead><tr><th>Merge</th><th>“Knows more” means</th><th>Ends because</th><th>Refuse inside the recursion</th></tr></thead><tbody>
+<tr><td>min of distances</td><td>smaller</td><td>lengths aren’t below 0, so no way needs a loop</td><td><code>D &gt; 100</code>: a shorter way could still make it false</td></tr>
+<tr><td>union of 3 rights</td><td>has more bits</td><td>a key can improve at most three times, counting its first value</td><td>“is exactly read”, or “has no write”</td></tr>
+<tr><td>intersection of intervals</td><td>narrower</td><td>only with limits: whole numbers in a finite range, for instance. [0, 1], [0, ½], [0, ¼] … never ends</td><td>“is wider than 10”, or “contains 0”</td></tr></tbody></table>
+<p>The shape is the same each time: a test is fine if more knowledge can’t make it false. For min and max, your engine checks exactly this.</p></details></div>
+
+<div class="grid"><article><h3>Two uses that aren’t about arithmetic</h3>
+<p><b>Which memory can a pointer reach?</b> In one classic analysis, if p may point to two places, the two are treated as one. That is a function from pointer to place, whose merge unites. In Soufflé, doing that correctly and fast took three of its newest features together, and the authors found two bugs in the tool that they compared with. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §6.1</a></p>
+<p><b>Why is this true?</b> Let <code>path(x, y)</code> return a <i>proof</i> instead of a number, with constructors for “by this edge” and “through this node”. All proofs of a fact land in one class, and the cheapest one is a short explanation. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog, appendix A.4, figure 18</a></p></article>
+<article><h3>When the same thing isn’t the same thing</h3>
+<p>Pichu evolves into Pikachu, and Pikachu into Raichu. “Belongs to the same family” is an equivalence, so <code>part</code> or a union can represent it.</p>
+<p>“Shares an egg group” isn’t one. In your Pokédex, Eevee and Pikachu share <i>ground</i>, Pikachu and Clefairy share <i>fairy</i>, and Eevee and Clefairy share nothing. A rule that unites whoever shares a group would unite Eevee and Clefairy through Pikachu.</p>
+<p>Unite two things only if one can replace the other <b>everywhere</b>. Even for a family that is too much if a table gives each member its speed: then Pichu and Raichu would share a key.</p>
+<p class="note">The egg groups are from your lab notes. The rest is my example.</p></article></div>
+<p class="note" style="margin-top:36px"><b>If you try the released tool:</b> the code here is the 2023 paper’s. By its <a href="https://github.com/egraphs-good/egglog/blob/main/CHANGELOG.md">changelog</a>, since version 0.4 functions that make new ids are declared with <code>constructor</code>, a <code>function</code> without a merge has to say <code>:no-merge</code>, and <code>:default</code> is gone. Since 2.0, global names start with <code>$</code>. The <a href="https://egraphs-good.github.io/egglog-tutorial/02-datalog.html">tutorial</a> gives <code>run</code> a number of rounds, as in <code>(run 10)</code>. I haven’t run any egglog program for this page.</p>
+</div></section>
+<section class="band" id="semi"><div class="in">
+<h2>Matching is a join, and an equality is news</h2>
+<div class="two"><div>
+<h3>A pattern becomes a query</h3>
+<p>Store each operator as a table: operands first, then the id of the result. The left side <code>(x × y) / z</code> is then a join of two rows, in your engine’s notation:</p>
+<pre>?- mul(X, Y, T), div(T, Z, R).</pre>
+<p>T is the class in between. It has no name in the pattern, but every nested pattern has such joins. And <code>x / x</code> is a repeated variable:</p>
+<pre>?- div(X, X, R).</pre>
+<p>Finding these is called <b>e-matching</b>, “matching up to equality”. Older engines walk the graph from the outside in, operator by operator. A repeated variable, or two patterns that share one, is then checked late. As a query, it can be planned like any other join. Egglog uses a join method that looks at all tables for one variable at a time, called Generic Join. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §5.1</a> <a class="src" href="https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ICDT.2025.34">search-based §2</a></p>
+<p>This works only on canonical ids. In a table with stale ones, equal things don’t compare equal, and rows are missing from the result. So rebuilding comes first, once per round.</p>
+</div><div>
+<h3>Semi-naive, with one surprise</h3>
+<p>You know the scheme: a match is new only if it uses at least one new row. For a rule with m conditions, egglog runs m versions, each with one condition reading only what changed. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §4.3</a></p>
+<p>The surprise is what counts as changed. Take this rule and two facts, a small example of mine:</p>
+<pre>hit(X) :- p(X), q(X).
+p(a).  q(b).</pre>
+<p>Nothing matches. Now learn a ≡ b. <b>No row was added</b> to p or q, and yet the rule must fire. If you only watch for inserts, you miss it.</p>
+<p>In the paper’s algorithm this works without a special case. The order is: apply the rules, rebuild, and <i>then</i> take the difference from the round before. Rebuilding turns <code>q(b)</code> into <code>q(a)</code>. That row wasn’t there before, so it is in the difference, and the version of the rule that reads new rows of q finds the match. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog, algorithm 1</a></p>
+<p>The authors prove that semi-naive and naive evaluation give the same database for the core language. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog, theorem 4.1 and appendix B</a></p>
+</div></div>
+
+<div class="grid"><article><h3>The same thing in your engine</h3>
+<p>Your <code>merge</code> tables change rows in place. So the round that wrote a row is kept beside it, in a column <code>r</code>, and the next round reads only <code>r = $round</code>. A shorter distance is news although the key is old. That is the same insight, one size smaller: a <b>changed value</b> is a delta. For egglog, a <b>changed key</b> is one, too.</p>
+<p>It costs something. For tables that only grow, you also stop a pair of new rows from being found twice, by letting the conditions before the new one read old rows only. With rows that change in place, there is no cheap “as it was before”, so a pair may be found twice. The paper’s versions of a rule read everything in the other conditions, so they can find a pair twice as well.</p></article>
+<article><h3>How much is found again?</h3>
+<p>Look back at the runs in <a href="#saturation">Try it</a>. With the swap switched on, the 12th round finds 206 matches, and 21 of them change anything. The page’s e-graph matches naively, as egg does. Semi-naive evaluation leaves out those that use only old rows. The paper calls it incremental e-matching, and says that egg and similar tools hadn’t had it. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §1</a></p></article></div>
+
+<h3 id="measured" style="margin-top:56px;font-size:32px">What the papers measured</h3>
+<p>Speed-ups mean little without what stood on the other side:</p>
+<table class="stack"><thead><tr><th>Result</th><th>Of what</th><th>Against what</th><th>Mind that</th></tr></thead><tbody>
+<tr><td><b>88×</b> for congruence, <b>21×</b> for the whole run</td><td>egg, repairing once per round <a class="src" href="https://arxiv.org/abs/2004.03082">egg §3.4, figure 6</a></td><td>The same egg, repairing after every merge</td><td>Its own 32 tests, summed up by a geometric mean. It says nothing about other tools.</td></tr>
+<tr><td><b>3.34×</b></td><td>egglog without semi-naive evaluation <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §5.3, figure 7</a></td><td>egg</td><td>Same e-graph in each round, so this is matching as a join. After 100 rounds of one set of maths rules, without those that need an analysis.</td></tr>
+<tr><td><b>9.27×</b></td><td>egglog as it is <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §5.3, figure 7</a></td><td>egg</td><td>Same test. Egglog’s e-graph is slightly larger at the end, so it isn’t quite the same work.</td></tr>
+<tr><td><b>4.96×</b></td><td>egglog, pointer analysis <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §6.1, figure 8</a></td><td>The fastest <i>correct</i> Soufflé version, which the authors made by repairing cclyzer++</td><td>PostgreSQL programs, 20 seconds each at most. Those that ran out of time are left out of the average.</td></tr>
+<tr><td><b>1.94×</b> and <b>1.59×</b></td><td>The same</td><td>The original cclyzer++, which has bugs, and egglog without semi-naive evaluation</td><td>The caption says that cclyzer++ ran out of time on three programs. The text and the bars say that it was the repaired version.</td></tr></tbody></table>
+<p>All egglog numbers are from one laptop, by the authors of the tool. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §5.3, footnote 8</a></p>
+</div></section>
+
+<section class="band field" id="sound"><div class="in">
+<h2>A wrong rule makes a wrong answer, quietly</h2>
+<div class="two"><div>
+<p>An e-graph believes whatever it is told. If <code>x / x → 1</code> also fires for an x that can be 0, then <code>0 / 0</code> joins the class of 1. By congruence, everything built on it follows, and the cheapest expression may be one that gives a different answer. There is no error, and no union can be taken back.</p>
+<p>So a rule needs a <b>condition</b>, and somebody has to prove it. In egglog that is another table, with a merge:</p>
+<pre>(function lo (Math) Rational :merge (max old new))
+(function hi (Math) Rational :merge (min old new))</pre>
+<p>These two lines are from <a class="src" href="https://arxiv.org/abs/2304.04332">egglog, figure 10</a>. For each class they hold the best known lower and upper limit. Two limits for the same class are both true, so the tighter one wins. The tutorial paper uses one table of intervals, whose merge is the intersection. <a class="src" href="https://effect.systems/doc/egraphs-2023-egglog/paper.pdf">Herbie tutorial §2.2</a></p>
+<p><b>Equality makes the analysis better.</b> If one expression says [−2, 5] and another says [1, 7], and they turn out to be equal, both limits hold and the value is in [1, 5]. <a class="src" href="https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ICDT.2025.34">search-based §1</a> And a better analysis lets more rules fire. In egg an e-graph has one analysis, which only goes from operands to results. In egglog it is ordinary rules, as many as you like, in any direction. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §2.2, §5.2</a></p>
+</div>
+<div class="demo"><h3>May (x + 1) / (x + 1) become 1?</h3>
+<p>The tutorial’s example. Set what is known about x.</p>
+<label for="il">x is at least <b id="ilv"></b></label><input type="range" id="il" min="-4" max="4"><label for="ih">x is at most <b id="ihv"></b></label><input type="range" id="ih" min="-4" max="4" value="1">
+<table><tbody><tr><th>x + 1 lies in</th><td id="ir"></td></tr><tr><th>Could it be 0?</th><td id="iz"></td></tr><tr><th>Cheapest expression</th><td id="ic"></td></tr></tbody></table>
+<p id="iw" aria-live="polite" class="say"></p></div></div>
+
+<div class="grid"><article><h3>Alternate the two kinds of rules</h3>
+<p>Each new expression needs its interval before a guarded rule can use it. So the tutorial runs them in turns: rewriting rules once, then interval rules until nothing changes, three times over.</p>
+<pre>(define-schedule main-schedule (seq
+    (run 1)
+    (saturate interval)))
+(run main-schedule 3)</pre>
+<p><a class="src" href="https://effect.systems/doc/egraphs-2023-egglog/paper.pdf">Herbie tutorial §2.3</a> The interval rules may run to the end if they only narrow what is known about terms that are there, and stop making new ones. The rewriting rules get no such trust.</p></article>
+<article><h3>“Nonzero” needs three checks</h3>
+<ul class="facts"><li><b>Is the interval on one side of 0?</b><p>[−1, 1] has ends that aren’t 0, and contains 0. The tutorial tests lo &gt; 0 or hi &lt; 0.</p></li>
+<li><b>Is there a value at all?</b><p>[2, 1] is empty: the assumptions contradict each other. By the same test, it would pass as nonzero. Your notes make this an error, and so does the slider.</p></li>
+<li><b>Is it known, or only seen?</b><p>The smallest value in today’s table isn’t a limit for tomorrow’s. A constraint such as <code>50 &lt;= pay &lt;= 100</code> is one, for the values that aren’t null.</p></li></ul></article>
+<article><h3>The rules at the top are wrong for your integers</h3>
+<p>Between two ints, your <code>/</code> drops the fraction. So rule 2, <code>(x × y) / z → x × (y / z)</code>, fails at once:</p>
+<pre>(3 × 1) / 2  =  1
+3 × (1 / 2)  =  0</pre>
+<p>It needs the condition “z divides y”. That holds for 2 / 2, so the result <code>a</code> is right if the left side has a value. But for a very large a, <code>a × 2</code> is too large, which is an error in your engine, and plain <code>a</code> isn’t. An error is a behaviour, too. You have to decide whether a rule may remove one.</p></article>
+<article><h3>Herbie: what soundness gained and lost</h3>
+<p>Herbie rearranges formulas so that they lose less precision. It had been using rules like x / x → 1 without proof, and then checked the results and threw bad ones away. With egglog’s intervals and a “not equal” analysis, each rule is applied only where it is right. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §6.2, figures 11–12</a></p>
+<div class="bar"><span>Better result with the sound rules</span><b>104</b><i style="width:36%"></i></div><div class="bar"><span>In neither group</span><b>50</b><i style="width:17.3%"></i></div><div class="bar"><span>Better result with the unsound rules</span><b>135</b><i style="width:46.7%"></i></div>
+<p>Of 289 test formulas. The whole suite took 73.9 minutes instead of 81.9. The authors explain the time by the wrong candidates that Herbie no longer has to check. Sound rules cost something, too: they lost more tests than they won.</p>
+<p class="note">The 50 are what remains of 289. The paper doesn’t say what happened to them.</p></article></div>
+
+<div class="ex"><h3>Exercise 3 from the reading list</h3>
+<p>Find the value that tells <code>not (1 / A &gt; 0)</code> from <code>1 / A &lt;= 0</code>. Then write down the evidence you need before replacing one by the other.</p>
+<details><summary>Show an answer</summary>
+<div class="scroll" style="overflow-x:auto"><table class="mono"><thead><tr><th>A</th><th>1 / A</th><th>not (1/A &gt; 0)</th><th>1/A &lt;= 0</th></tr></thead><tbody id="nt"></tbody></table></div>
+<p>Only 0. Your engine says that dividing by zero gives no value, and that a comparison without a value isn’t true. So <code>1 / 0 &gt; 0</code> isn’t true and its <code>not</code> holds, while <code>1 / 0 &lt;= 0</code> isn’t true either.</p>
+<p><b>The evidence:</b> for every A that can reach this condition, both sides have a value. Here: A isn’t null, and A isn’t 0. Either a constraint or an interval has to prove that, for all rows and not just for today’s.</p>
+<p>In general, <code>not (x &gt; y)</code> and <code>x &lt;= y</code> are the same only where both x and y have a value. A column that may be null is the everyday case: <code>not (E.pay &gt; 50)</code> holds for somebody without a pay.</p>
+<p class="note">Ints, with the fraction dropped. For A = 2, the value is 0, and both forms hold. For reals it’s 0.5 and neither holds. The forms agree in both cases.</p></details>
+<details><summary>Route B: the same expression with and without the proof, in three rounds</summary><p>Take <code>((x + 1) / (x + 1)) × 1</code>, knowing that x is in [0, 1].</p><table class="stack"><thead><tr><th>Round</th><th>With the interval</th><th>Without</th></tr></thead><tbody><tr><td>1</td><td>Rule 4: the root ≡ <code>(x + 1) / (x + 1)</code>. The intervals say x + 1 is in [1, 2].</td><td>Rule 4 fires as well. x + 1 can be anything.</td></tr><tr><td>2</td><td>Not 0, so <code>(x + 1) / (x + 1)</code> ≡ 1, and the root with it.</td><td>The rule doesn’t fire.</td></tr><tr><td>3</td><td>Nothing new. The cheapest is <code>1</code>.</td><td>Nothing new. The cheapest is <code>(x + 1) / (x + 1)</code>.</td></tr></tbody></table><p>Each union has its reason beside it. That is worth keeping in a real system, since a wrong result can then be traced to the rule and the fact behind it.</p></details></div>
+</div></section>
+
+<section class="band" id="plans"><div class="in">
+<h2>A query plan is an expression, too</h2>
+<div class="two"><div>
+<p>Join is commutative and associative, just like multiplication. So a query planner has the same problem as the compiler at the top: many equal expressions, and one of them is cheap.</p>
+<p>The Volcano and Cascades planners behind many databases have solved it since the 1990s with a <b>memo</b>. It holds <i>groups</i> of equal plans, and the inputs of each plan are groups again. The search-based paper points out that this is an e-graph under another name. <a class="src" href="https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ICDT.2025.34">search-based §3</a></p>
+<table class="stack"><thead><tr><th>In a planner</th><th>In an e-graph</th></tr></thead><tbody>
+<tr><td>Memo</td><td>E-graph</td></tr><tr><td>Group</td><td>E-class</td></tr><tr><td>Group expression, <code>Join(G4, G3)</code></td><td>E-node</td></tr><tr><td>Transformation rule</td><td>Rewrite rule</td></tr><tr><td>Choosing the best plan</td><td>Extraction, with estimated row counts as the cost</td></tr></tbody></table>
+</div><div>
+<h3>Two real differences</h3>
+<ul class="facts"><li><b>Congruence</b><p>If two groups turn out to be the same, an e-graph notices that the plans above them are the same, too. The paper says that Cascades doesn’t compute this closure, so equal work can stay in two groups.</p></li>
+<li><b>Direction</b><p>Cascades searches from the top. It knows that it has a plan for 100 already, and so gives up on any part that costs more by itself. Equality saturation works from the bottom and finds everything first.</p></li></ul>
+<p>The paper’s bridge is one that you know as <b>magic sets</b>: ask for a value before it is known. In egglog, the term <code>f(a)</code> can simply be created. It gets its own class, without a value, and that class is united with the answer when one turns up. The bare term is the demand. <a class="src" href="https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ICDT.2025.34">search-based §3</a> <a class="src" href="https://arxiv.org/abs/2304.04332">egglog, appendix A.1</a></p></div></div>
+
+<div class="demo" style="margin-top:28px"><h3>Exercise 4: the same equations, another winner</h3>
+<p>The rule is <code>out(X, Y, Z) :- frontier(X), road(X, Y), tag(X, Z).</code> The frontier is the single value 1, and both other tables have 1,000 rows. This does what <code>join_memo.py</code> in your lab does.</p>
+<div class="row" id="jp"></div>
+<div class="two"><div>
+<svg class="dia" viewBox="0 0 440 262" role="img" aria-label="Memo: group 6 holds two joins, one of G4 and tag, one of G5 and road. G4 is frontier with road, G5 is frontier with tag.">
+<rect x="70" y="4" width="300" height="66" rx="22" stroke-dasharray="5 4"/><text class="l" x="220" y="22" text-anchor="middle">group 6: all three tables</text><rect class="m" x="88" y="28" width="126" height="32" rx="4"/><text class="m" x="151" y="50" text-anchor="middle">G4 ⋈ tag</text><rect class="m" x="226" y="28" width="126" height="32" rx="4"/><text class="m" x="289" y="50" text-anchor="middle">G5 ⋈ road</text>
+<path d="M140 60 110 106M165 60 382 208M275 60 250 208M300 60 330 106"/>
+<rect x="16" y="106" width="180" height="58" rx="22" stroke-dasharray="5 4"/><text class="l" x="106" y="122" text-anchor="middle">group 4</text><rect class="m" x="32" y="127" width="148" height="30" rx="4"/><text class="m" x="106" y="148" text-anchor="middle">frontier ⋈ road</text>
+<rect x="244" y="106" width="180" height="58" rx="22" stroke-dasharray="5 4"/><text class="l" x="334" y="122" text-anchor="middle">group 5</text><rect class="m" x="260" y="127" width="148" height="30" rx="4"/><text class="m" x="334" y="148" text-anchor="middle">frontier ⋈ tag</text>
+<path d="M80 157 60 208M140 157 210 208M300 157 90 208M365 157 385 208"/>
+<rect x="6" y="208" width="104" height="36" rx="4"/><text x="58" y="231" text-anchor="middle">frontier</text><rect x="180" y="208" width="90" height="36" rx="4"/><text x="225" y="231" text-anchor="middle">road</text><rect x="344" y="208" width="90" height="36" rx="4"/><text x="389" y="231" text-anchor="middle">tag</text></svg>
+</div><div id="jo" aria-live="polite"></div></div>
+<details><summary>Why does changing the data change the plan, but not the equations?</summary><p>Both orders give the same rows for <b>any</b> contents of the tables. That is what makes them equal, and it doesn’t mention the data. So group 6 always has both.</p><p>The cost counts rows, and rows are data. With 1,000 roads out of 1, joining road first gives 1,000 rows in between. With 1,000 tags, it gives one. Legality lives in the e-graph, and preference in the extraction.</p><p>It also shows the weak spot. The script <i>counts</i> the rows to get its costs, which takes as long as running the query. A real planner estimates, and picks the wrong plan when the estimate is wrong, no matter how complete its memo is.</p></details>
+<details><summary>When may two joins be put into one group?</summary><p>If they are equal wherever they are used. For joins that means inner joins without <code>not</code> between them, the same output columns, and no column dropped that is needed later. If something counts rows, duplicates matter as well. And a plan that is only right for a known outer value, such as one inside a <code>not (…)</code> that uses a name from outside, belongs in a group for that value, not with the general one.</p></details></div>
+
+<div class="two" style="margin-top:44px"><div><h3 style="margin-top:0">Does it work for SQL?</h3>
+<p>Aurora is one attempt, a preprint from 2024. It uses egg on SQL plans and measures what happens without guidance, on six queries of the TPC-H benchmark. <a class="src" href="https://arxiv.org/abs/2407.12794">Aurora §7.2–7.3, figures 9 and 12</a></p>
+<ul class="facts"><li><b>Execution</b><p>For 4 of the 6 queries, the plan that egg found under the node limit didn’t finish within 350 seconds.</p></li><li><b>Planning</b><p>For query 5, an e-graph of 7,300 nodes took 78 seconds to plan, and a large part of that was choosing the best plan. With Aurora’s plan, the query itself ran for about 20.</p></li></ul></div><div>
+<h3 style="margin-top:0">What to take from it</h3>
+<p>For query 5, searching without guidance took longer than running the query. Aurora learns which rule to apply next, and so stays within 1,000 nodes and some milliseconds.</p>
+<p>The numbers are the authors’ own. The choice of plan was exact (integer programming) and the costs came from a simple model that assumes, for example, that every filter keeps half of the rows. Another planner on egg may do better or worse. The separation is what to remember: <b>rules decide what is allowed, and something else decides what is worth trying.</b></p></div></div>
+</div></section>
+<section class="band field" id="finite"><div class="in">
+<h2>Tables are functions that are mostly zero</h2>
+<p>The fifth paper isn’t about e-graphs. One of its two authors is also behind egg and egglog, and it takes the same first step: a relation is a function. It asks when you can <b>list</b> a function, and not just call it. <a class="src" href="https://arxiv.org/abs/2604.26161">finite functions §1–2</a></p>
+<div class="two" style="margin-top:28px"><div>
+<p><code>friend(ann, X)</code> can be read two ways. Give it an X, and it says yes or no. Ask it for all X, and it lists them. A function in Rust can only do the first. A table can do both, because it stores the few inputs for which the answer is <i>interesting</i>.</p>
+<p>So pick one boring value for each type, called <b>nil</b>. The inputs with any other value are the <b>support</b>. If the support is finite, the function fits in a table, and whatever isn’t in the table is nil.</p>
+<table class="stack"><thead><tr><th>Type</th><th>nil</th><th>As a table</th><th>Folding it up</th></tr></thead><tbody><tr><td>true or false</td><td>false</td><td>a relation</td><td><code>exists</code></td></tr><tr><td>numbers from 0</td><td>0</td><td>how often each thing occurs</td><td><code>sum</code></td></tr><tr><td>a value or nothing</td><td>nothing</td><td>a relation with a key</td><td></td></tr></tbody></table>
+<p class="note"><a class="src" href="https://arxiv.org/abs/2604.26161">finite functions, figures 1 and 3</a>, shortened.</p>
+</div><div>
+<h3 style="margin-top:0">What keeps a table finite?</h3>
+<p>Any step that turns nil into nil. If the input isn’t in the table, the result isn’t either, so the support can only shrink.</p>
+<ul class="facts"><li><b>and: fine</b><p>One side false makes the result false. So one side with finitely many answers is enough: a table filtered by any test at all is still a finite table.</p></li><li><b>or: both sides</b><p>False only if both are false. So both have to be finite, in the same names.</p></li><li><b>not: never</b><p>It turns false into true. “Not a friend of ann” holds for all texts in the world but a few. <a class="src" href="https://arxiv.org/abs/2604.26161">finite functions §2</a></p></li></ul>
+<p>These are the rules behind “<code>X</code> has no value”, and the reason why <code>not</code> needs its names from elsewhere. The paper gets them from one idea, as a type system, instead of a list of special cases.</p></div></div>
+
+<div class="grid"><article><h3>One trap: values going in circles</h3>
+<p><code>X = Y</code> gives X a value if Y has one, and the other way round. So does <code>X = Y, Y = X</code> have finitely many answers? If each half may rely on the other, a careless check says yes. Of course there are infinitely many. <a class="src" href="https://arxiv.org/abs/2604.26161">finite functions §5, page 11</a></p>
+<p>There must be some <b>order</b> in which each name gets its value from what came before. The paper’s rules go strictly from left to right and call that arbitrary. Your engine looks for any order that works, which the paper lists as future work. <a class="src" href="https://arxiv.org/abs/2604.26161">finite functions §7</a></p></article>
+<article><h3>Zero for somebody you know</h3>
+<p>The paper’s example counts films per actor: add up 1 for each film they star in. <a class="src" href="https://arxiv.org/abs/2604.26161">finite functions §3</a> It is a function from people to numbers, with 0 as nil. Called with an actor without films, it says 0. Listed, it leaves that actor out, along with every other person, stone and planet without a film.</p>
+<p>In your engine:</p>
+<pre>?- P: emp, N = count(F | friend(P, F)).</pre>
+<p><code>P: emp</code> provides the list, and <code>count</code> the function. Without <code>P: emp</code>, P has no value.</p></article></div>
+
+<div class="ex"><h3>Exercise 5 from the reading list</h3>
+<p>Explain why <code>count</code> can return zero for a supplied employee key but can’t list every possible employee. Then give a recursive program whose rounds are all finite while the set of terms keeps growing.</p>
+<details><summary>Show an answer</summary><p>“Employees with a count of 0” is exactly what is <b>not</b> in the table of counts, so the table can’t list it. For a supplied key, one lookup is enough: not there, so 0. To get a list, take the keys from a finite table, <code>emp</code>.</p><p>There are two different counts, then. The older form in your engine, <code>n(P, count()) :- friend(P, F).</code>, groups the rows that exist, so a person without friends has no row, not a row with 0.</p>
+<p>The recursion (mine, the paper has none):</p><pre>.rel n(x: int)
+n(1).
+n(Y) :- n(X), Y = X + 1.</pre><p>Each round reads a finite table and adds one row. The union of all rounds is infinite. In an e-graph, <code>x → s(x)</code> with a new node for each application does the same, or the swap rule in <a href="#saturation">Try it</a>.</p><p>So <b>finite in each step</b> and <b>finite in the end</b> are two separate promises. This paper gives the first one only. It says that recursion is left for later, and that keeping it finite “will be even more difficult”. <a class="src" href="https://arxiv.org/abs/2604.26161">finite functions §3, page 7</a></p></details></div>
+
+<div class="two" style="margin-top:44px"><div><h3 style="margin-top:0">If a test can fail or never end</h3>
+<p>Then the order of the conditions shows. One of the authors has an essay on <code>R(x) and test(x) and S(x)</code>, where <code>test</code> never ends for some x that S would have excluded. There are three possible answers: <a href="https://www.rntz.net/post/2026-06-11-datalog-nontermination.html">Evaluation order and nontermination in query languages</a></p>
+<ol class="st"><li><b>Left to right.</b> Easy to predict, but a planner can’t choose.</li><li><b>Any order.</b> Fast, and whether it ends can be “maybe”.</li><li><b>Both sides at once</b>, and one false is enough. The best meaning, but it is unclear how to make it fast.</li></ol></div><div>
+<h3 style="margin-top:0">Yours is the second</h3><p>A number that gets too large is an error, and another condition that would have excluded the row may not prevent it. The promise in your documentation is that an answer that is given is never wrong.</p><p>An optimiser with e-graphs would add to this. It picks among orders on purpose, so two plans in one group could differ in whether they fail. Your rule has to say that this is allowed, or the group has to keep them apart.</p></div></div>
+</div></section>
+
+<section class="band" id="limits"><div class="in">
+<h2>Where it bites</h2>
+<p>What the papers leave open, and what follows from the design.</p>
+<div class="two" style="margin-top:28px"><div>
+<h3 style="margin-top:0">Nothing can be un-united</h3>
+<p>Egglog is efficient partly because its union-find never goes back. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §7</a> So what if a fact behind a union is deleted?</p>
+<p>A union-find keeps only <b>enough</b> links to connect a group. A link between two things that were connected already leaves no trace. If you cut a link that it did keep, it can’t know that another way exists.</p>
+<p>Congruence makes it worse. f(a) ≡ f(b) was concluded from a ≡ b, and lives on in every table where ids were rewritten. And the merge has dropped the losing values, as with <code>merge min</code>: when the shortest road is closed, the second shortest has to be found again from the facts.</p>
+<p>The papers here offer no way to delete. Copying the whole state before trying something is possible, and is called expensive. <a class="src" href="https://effect.systems/doc/egraphs-2023-egglog/paper.pdf">Herbie tutorial §2.1, footnote 1</a> Keeping the reasons for each union is a research topic of its own. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §7</a></p>
+</div><div class="demo"><h3>Cut a link</h3><p>Four contacts, and links that say “the same person”. They were added in this order. Untick one to delete it.</p><div id="ll"></div><table><tbody><tr><th>Worked out again</th><td id="l1"></td></tr><tr><th>By cutting the union-find</th><td id="l2"></td></tr></tbody></table><p id="lw" class="say" aria-live="polite"></p></div></div>
+<div class="grid">
+<article><h3>It needn’t end, and you can’t tell why it stopped</h3><p>Database theory has conditions under which such rules must stop, for “the chase”, a close relative. The authors hope to transfer them. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §7</a> Until then there are limits, and a limit gives three outcomes: equal, not derivable, and <b>don’t know</b>. A constraint check must never read the third as the second.</p></article>
+<article><h3>With a limit, order is back</h3><p>Saturation solves the ordering problem only if it ends. If it doesn’t, the rules that went first have used up the room. Schedules, bans and learned policies are all ways to choose an order. Aurora makes this its starting point. <a class="src" href="https://arxiv.org/abs/2407.12794">Aurora §7.3</a></p></article>
+<article><h3>A rule can cost more than the data</h3><p>An industrial user of egglog, who reads optimisation models with it, had a rule whose condition was one gigantic term. Egglog got stuck on the rule before matching anything: about 3 minutes for a shortened version, and no end within an hour for the real one. Its own statistics showed 0.1 seconds. Split into small conditions, detection was done within 3 seconds. The paper doesn’t say clearly for which of the two versions. <a class="src" href="https://arxiv.org/abs/2605.17884">Ishii §4.1</a></p><p>It is one case, but a useful warning: planning a rule has a price as well, and the counters may not show it.</p></article>
+<article><h3>Names are hard</h3><p>In <code>map(λx. x + 1)</code>, the name x doesn’t matter, but to an e-graph <code>λx</code> and <code>λy</code> are different. Substituting into a shared class would change it for everybody. The same user gives each bound name an extra position and a random number, and says that the trick isn’t proven yet. <a class="src" href="https://arxiv.org/abs/2605.17884">Ishii §2.1, §5</a> Datalog rules have the same problem when one is copied into another: is this <code>X</code> that <code>X</code>?</p></article>
+<article><h3>Equality is global</h3><p>“x is 5 <i>in this branch</i>” can’t be a union, since x ≡ 5 would then hold everywhere. For rules, the same goes for what is true only under one <code>not (…)</code>, or only for the caller’s value.</p><p class="note">A consequence of the design, not something the papers discuss.</p></article>
+<article><h3>Rules that can be overtaken</h3><p>A rule may fire because the lower limit of e <i>is</i> 5. Later the limit rises to 6. The conclusion stays, though its reason is gone. Egglog allows it, so that existing uses of egg keep working, and only ever adds to what it knows. The outcome can then depend on the schedule. <a class="src" href="https://arxiv.org/abs/2304.04332">egglog §4.2, footnote 4</a> Your check for <code>merge</code> refuses such a rule.</p></article></div>
+<div class="ex"><h3>Route E: what would deletion need?</h3><p>Take the links above, plus <code>f(A) = x</code> and <code>f(C) = y</code> with a merge that unites. Which of the usual methods for deleting derived facts carries over?</p><details><summary>Show an answer</summary><p><b>Counting derivations</b> fails for the same reason as with recursion: in a loop of links, facts support each other. A–B, B–C, A–D and D–C is such a loop.</p><p><b>Delete too much, then derive again</b> works for the facts “A ≡ C” and “x ≡ y”, if they are rows. But they aren’t rows. They are pointers, and the rows of f have been rewritten to one id. To split them, you need the original ids, and which rule united what.</p><p><b>Starting again from the facts</b> always works, and is the honest baseline. It suggests to keep an e-graph for one question, and to throw it away afterwards.</p></details></div>
+</div></section>
+
+<section class="band field" id="engine"><div class="in">
+<h2>What this means for your engine</h2>
+<p>Taken from its documentation and code, and from your notes, on 25 December 2026. Whatever isn’t there yet is called a proposal.</p>
+<div class="grid" style="margin-top:28px">
+<article><h3>What it has</h3>
+<ul class="facts"><li><b>Functions with a key, and two merges</b><p>Without a merge, two values are an error. With one, <code>min</code> or <code>max</code>.</p></li>
+<li><b>A check that egglog doesn’t have</b><p>Inside its own recursion, the value of a <code>min</code> may be passed on, grow, or be tested with <code>&lt;</code> and <code>&lt;=</code>. <code>N &gt; 3</code> is refused. The paper’s own remark on such rules is the footnote above.</p></li>
+<li><b>Semi-naive evaluation</b><p>Also for values that got better.</p></li>
+<li><b>Ways to stop</b><p>10,000 rounds for a recursion that calculates, unless you set another number, plus a stopper and a deadline that work in the middle of a statement.</p></li>
+<li><b>Careful comparisons</b><p>One without a value isn’t true. That is just the kind of rule which a rewrite has to respect.</p></li></ul></article>
+<article><h3>What would be small</h3>
+<ul class="facts"><li><b>Union of bits</b> <span class="src">proposal</span><p>For permissions, say. Today’s statement keeps the better of two values:</p></li></ul>
+<pre>ON CONFLICT (key) DO UPDATE SET n = excluded.n
+  WHERE excluded.n &lt; t.n</pre>
+<p>A union has to work out a value that neither side had:</p>
+<pre>ON CONFLICT (key) DO UPDATE SET bits = t.bits | excluded.bits
+  WHERE t.bits | excluded.bits &lt;&gt; t.bits</pre>
+<p>Two more things follow. Several rows for one key in the same round must be combined first, and SQLite has no built-in total for “bit or”. And the check has to learn a new order: <code>bits = 1</code> is refused, “has bit 1” is fine. The plain relation <code>right(user, right)</code> does the same today, so measure first.</p>
+<ul class="facts"><li><b>Intervals</b> <span class="src">works today</span><p>Figure 10 needs only a <code>max</code> for the lower limit and a <code>min</code> for the upper one:</p></li></ul>
+<pre>.rel low(e: int, n: int) key e merge max(n)
+low(E, N) :- num(E, N).
+low(E, N) :- add(E, A, B), low(A, X), low(B, Y), N = X + Y.</pre>
+<p>With 5 and 7 as the lower limits of a and b, it gives 12 for a + b.</p>
+<p>Subtraction is harder: the lower limit of a − b needs the <i>upper</i> limit of b, so <code>low</code> and <code>high</code> would depend on each other. Your check refuses that, because it lets a <code>min</code> flow only into a <code>min</code>. It is sound, but stricter than the maths. And no rule can act on the result: “so these two are equal”.</p></article>
+<article><h3>What your lab has</h3>
+<p>There is a separate experiment in Rust, outside the engine: union-find, a hash-cons, parent lists, a queue of keys to repair, and one fixed rule, <code>X ≡ K :- p(X), q(X)</code>. It agreed with Alloy on 44 chosen cases and on all 576 inputs of a two-term model.</p>
+<p>It also counted. With two chains of depth 2 and 100 unrelated rows, repairing by parent lists visits 2 rows. Rebuilding the whole table visits 312. These are visits, not time.</p></article>
+<article><h3>What would be another engine</h3>
+<ul class="facts"><li><b>Rewriting ids in every table</b><p>After each round, wherever an id stands, in keys too. That is work for each index.</p></li>
+<li><b>Making terms</b><p>Rules that create ids. The promise that a recursion without calculation ends would go.</p></li>
+<li><b>Everything that relies on rows staying what they are</b><p>After a ≡ b, the row <code>friend(a, b)</code> is a loop, and <code>:- friend(X, X).</code> is broken by a union, though nobody touched <code>friend</code>. <code>as of</code>, <code>.store</code>, watchers, references and undo each need an answer, too. And <code style="white-space:nowrap">-friend(1, 2).</code> would have to know which unions depended on that row.</p></li>
+<li><b>Choosing the cheapest</b><p>The part that is nearly free: it is a <code>merge min</code> over the nodes.</p></li></ul></article></div>
+
+<div class="two" style="margin-top:52px"><div><h3 style="margin-top:0">How rebuilding would look in SQL</h3>
+<p>To judge the cost, here it is on plain tables: <code>uf(id, root)</code> with the root of each id, and <code>f(x, r)</code> for <code>f(x) = r</code>.</p>
+<pre>-- for f, g and so on, until no pair is found
+UPDATE f SET x = (SELECT root FROM uf WHERE id = x),
+             r = (SELECT root FROM uf WHERE id = r);
+
+SELECT min(r), max(r) FROM f
+GROUP BY x HAVING min(r) &lt; max(r);
+
+-- for each pair (lo, hi) that it finds
+UPDATE uf SET root = :lo WHERE root = :hi;</pre></div><div>
+<h3 style="margin-top:0">What it shows</h3><p>I ran it in SQLite on <code>g(f(a))</code> and <code>g(f(b))</code>. The first pass finds (1, 4), the second (2, 5) and the third nothing, as on the workbench.</p><p>It is short, and it touches <b>every row in every pass</b>. A chain of depth 50 needs 51. With an index on each operand and a <code>WHERE</code> for the ids that changed, it becomes the parent list from egg. That is the point where a table of rows starts to be an e-graph.</p><p class="note">A sketch of mine, for this page. The rows stay double until the end, so <code>f</code> can’t have a unique index on x meanwhile.</p></div></div>
+
+<div style="margin-top:52px"><h3 style="margin-top:0">Two questions that decide it</h3>
+<div class="two"><p><b>Do you want equality in the language, or in the planner?</b> They share the data structure and nothing else. In the planner, the terms are plans. They live for one query, nothing is deleted, and stopping early is fine because the original plan is still there. In the language, users see it, and all of the list above applies.</p><p><b>For the planner, is a memo enough?</b> For join orders of one rule, a table from “set of conditions” to “best plan” does the job, as in <code>join_memo.py</code>. An e-graph pays off if different rules can discover that two <i>different-looking</i> parts are equal. Your notes propose to compare a greedy choice, a memo and a limited e-graph on 3 to 6 conditions before deciding.</p></div></div>
+</div></section>
+
+<section class="band" id="papers"><div class="in">
+<h2>The papers</h2>
+<p>In the order that I would read them after this page. Page numbers are those of the PDF.</p>
+<div class="grid" id="pp" style="margin-top:28px">
+<article><h3><a href="https://arxiv.org/abs/2304.04332">Better Together: Unifying Datalog and Equality Saturation</a></h3><p class="note">Zhang, Wang, Flatt, Cao, Zucker, Rosenthal, Tatlock, Willsey. PLDI 2023, 33 pages. Here: “egglog”.</p><ul class="facts"><li><b>It asks</b><p>Can one language do what Datalog and equality saturation do separately?</p></li><li><b>Read</b><p>§2 and §3 first, with the code in Figures 3 and 4. Then §4.2–4.3 for rebuilding inside the evaluation, §5.1 for matching as a join, and §6 for the two applications.</p></li><li><b>Skip</b><p>§4.1 at first (formal syntax), and appendix B unless you want the proof. Appendix A is a collection of small programs and worth an evening of its own.</p></li><li><b>Mind</b><p>The caption of Figure 8 and the text disagree on which program ran out of time. Figure 10 writes zero as <code>(rational 0 0)</code>. And §3.5 means Figure 4a where it says 3a.</p></li></ul></article>
+<article><h3><a href="https://arxiv.org/abs/2004.03082">egg: Fast and Extensible Equality Saturation</a></h3><p class="note">Willsey, Nandi, Wang, Flatt, Tatlock, Panchekha. POPL 2021, 28 pages. Here: “egg”.</p><ul class="facts"><li><b>It asks</b><p>How do you make an e-graph fast and useful for more than one project?</p></li><li><b>Read</b><p>§2.1–2.2 for the definitions, §3.1–3.3 with Figure 4 for rebuilding, §4.1–4.3 for analyses, conditions and extraction.</p></li><li><b>Skip</b><p>§5.1–5.2 unless you use the Rust library. §6 has three uses. The first is the best one: the simplifier in Herbie went from 5,022 minutes to 1.4 on about 500 tests. Batching and rebuilding alone, in the old code, had brought it to 22.4.</p></li><li><b>Mind</b><p>The caption of Figure 2 lists <code>1 × x → x</code>, but the picture needs <code>x × 1 → x</code>. This page uses the latter.</p></li></ul></article>
+<article><h3><a href="https://effect.systems/doc/egraphs-2023-egglog/paper.pdf">Egglog in Practice: Automatically Improving Floating-point Error</a></h3><p class="note">Flatt, Zhang. EGRAPHS workshop 2023, 6 pages. Here: “Herbie tutorial”.</p><ul class="facts"><li><b>It asks</b><p>What does a small, real egglog program look like, from rules to intervals to schedules?</p></li><li><b>Read</b><p>All of it. §2.2–2.3 is the guarded division from above.</p></li><li><b>Skip</b><p>Nothing.</p></li><li><b>Mind</b><p>The first rule for x / x is there to be wrong. The paper says so right after it. For the released tool, the syntax has changed.</p></li></ul></article>
+<article><h3><a href="https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ICDT.2025.34">Database Theory in Action: Search-Based Program Optimization</a></h3><p class="note">Zhang, Suciu, Wang, Willsey. ICDT 2025, 6 pages. Here: “search-based”.</p><ul class="facts"><li><b>It asks</b><p>What do query planners, equality saturation and Datalog have in common, and what could each take from the others?</p></li><li><b>Read</b><p>All of it, twice. It is short and dense. §2 has the tables for terms, §3 the comparison with Cascades.</p></li><li><b>Skip</b><p>Nothing, but it measures nothing either. It is a map with open questions.</p></li><li><b>Mind</b><p>§1 once says <code>x / x → 0</code>. It should be 1.</p></li></ul></article>
+<article><h3><a href="https://arxiv.org/abs/2604.26161">Finite Functional Programming</a></h3><p class="note">Arntzenius, Willsey. Preprint 2026, 18 pages. Here: “finite functions”.</p><ul class="facts"><li><b>It asks</b><p>Can a functional language tell which functions are tables?</p></li><li><b>Read</b><p>§1–3 with Figure 3, and §7 for what is missing.</p></li><li><b>Skip</b><p>§4–6 unless you like typing rules. Page 11, on <code>x = y and y = x</code>, is worth it anyway.</p></li><li><b>Mind</b><p>No recursion, only a prototype, and its theorems about the type system aren’t proven yet. It says so.</p></li></ul></article>
+<article><h3><a href="https://arxiv.org/abs/2605.17884">Optimizing Optimizations, Declaratively</a></h3><p class="note">Ishii. 2026, 6 pages. Here: “Ishii”.</p><ul class="facts"><li><b>It asks</b><p>What goes wrong when egglog is used for a real product?</p></li><li><b>Read</b><p>§3 for a costly but readable result by extraction in stages, §4.1 for the slow rule.</p></li><li><b>Skip</b><p>§4 in detail, unless bound names are your problem.</p></li><li><b>Mind</b><p>One company and one use. The trick for bound names has no proof.</p></li></ul></article>
+<article><h3><a href="https://arxiv.org/abs/2407.12794">Learned Graph Rewriting with Equality Saturation (Aurora)</a></h3><p class="note">Bărbulescu and others. Preprint 2024, 12 pages. Here: “Aurora”.</p><ul class="facts"><li><b>It asks</b><p>Can a trained model decide which rewrite to try next, for SQL?</p></li><li><b>Read</b><p>§3.2 for the explosion, §7.2–7.3 for the measurements.</p></li><li><b>Skip</b><p>§4–5, unless you know reinforcement learning.</p></li><li><b>Mind</b><p>Six queries, and training for each kind of query. That learning is <i>necessary</i> is their conclusion, not a result.</p></li></ul></article>
+<article><h3><a href="https://drops.dagstuhl.de/storage/00lipics/lipics-vol290-icdt2024/LIPIcs.ICDT.2024.11/LIPIcs.ICDT.2024.11.pdf">On the Convergence Rate of Linear Datalog° over Stable Semirings</a></h3><p class="note">Im, Moseley, Ngo, Pruhs. ICDT 2024, 20 pages. Here: “stable semirings”.</p><ul class="facts"><li><b>It asks</b><p>How many rounds can a recursion with a merge take?</p></li><li><b>Read</b><p>§1 up to Theorem 5, and Example 4 in §2.</p></li><li><b>Skip</b><p>The proofs from §3 on.</p></li><li><b>Mind</b><p>Theorem 5 is only for rules that read the recursion once.</p></li></ul></article>
+</div>
+<h3 style="margin-top:56px">If you have one evening</h3>
+<ol class="st"><li>Do the workbench until you can predict each repair.</li><li>Read egglog §3. It is mostly code, and you have seen all of it here.</li><li>Read the Herbie tutorial, all six pages.</li><li>Close everything, and explain to somebody why learning a ≡ b must wake up a rule although no row was added.</li></ol>
+<p class="note">For the basics of Datalog, semi-naive evaluation, magic sets and SMT, see the <a href="https://claude.ai/artifact/LuaWoa5Wzt13QwuBJtPzC1">logic programming tour</a>.</p>
+</div></section>
+</main>
+<footer class="band mar"><div class="in"><h2>What this page is based on</h2><div class="two"><p>The small notes name the paper and the place. Examples without one are mine, and so are the Datalog versions, the SQL sketch and the interactive parts. The e-graph in this page follows Figure 4 of the egg paper and was tested against a brute-force version on 4,000 random graphs. It is slow, and only meant to be looked at.</p><p>Not checked: no egglog program was run, and no Datalog snippet on this page either. They use only forms found in your documentation. No measurement from the papers was repeated. The essay on evaluation order was read as a summary, not word for word. The stable-semirings paper was read up to its theorem 8, and Aurora without its training details.</p></div></div></footer>
+<script>
+{
+/*CORE*/
+/* ---------- a small e-graph, after egg's Figure 4. The smaller id stays the root. ---------- */
+class EGraph {
+  constructor(){this.uf=[];this.classes=new Map();this.hash=new Map();this.work=[];this.todo=[];this.unions=0;this.repairs=0}
+  find(i){while(this.uf[i]!==i)i=this.uf[i];return i}
+  canon(n){return{op:n.op,ch:n.ch.map(c=>this.find(c))}}
+  key(n){return n.op+(n.ch.length?'('+n.ch.join(',')+')':'')}
+  lookup(n){const h=this.hash.get(this.key(this.canon(n)));return h?this.find(h.id):null}
+  add(n){
+    n=this.canon(n);const old=this.lookup(n);if(old!==null)return old;
+    const id=this.uf.length;this.uf.push(id);
+    this.classes.set(id,{nodes:[n],parents:[]});
+    const p={n,id};/* one record, shared by all children, so that a key is moved from where it really is */
+    for(const c of new Set(n.ch))this.classes.get(c).parents.push(p);
+    this.hash.set(this.key(n),{n,id});return id}
+  addTerm(t){return this.add({op:t.op,ch:t.ch.map(c=>this.addTerm(c))})}
+  /* like addTerm, but never creates anything */
+  lookupTerm(t){const ch=[];for(const c of t.ch){const i=this.lookupTerm(c);if(i===null)return null;ch.push(i)}return this.lookup({op:t.op,ch})}
+  merge(a,b){
+    a=this.find(a);b=this.find(b);if(a===b)return a;
+    const [r,l]=a<b?[a,b]:[b,a];
+    this.uf[l]=r;this.unions++;
+    const R=this.classes.get(r),L=this.classes.get(l);
+    R.nodes.push(...L.nodes);R.parents.push(...L.parents);this.classes.delete(l);
+    this.work.push(r);return r}
+  pending(){return this.todo.length+this.work.length>0}
+  /* repair one class from the worklist, and say what happened */
+  step(){
+    if(!this.todo.length){this.todo=[...new Set(this.work.map(i=>this.find(i)))];this.work=[]}
+    if(!this.todo.length)return null;
+    const id=this.find(this.todo.shift());return this.repair(id)}
+  repair(id){
+    this.repairs++;const log={id,moved:[],merged:[]},cls=this.classes.get(id),fresh=new Map();
+    for(const p of cls.parents){const old=this.key(p.n);this.hash.delete(old);const n=this.canon(p.n),k=this.key(n);
+      if(k!==old)log.moved.push([old,k]);p.n=n}
+    cls.parents.forEach(p=>{const k=this.key(p.n),q=fresh.get(k);
+      if(q){const a=this.find(p.id),b=this.find(q.id);if(a!==b){log.merged.push([k,Math.min(a,b),Math.max(a,b)]);this.merge(a,b)}}
+      else{const h=this.hash.get(k);if(h&&this.find(h.id)!==this.find(p.id)){log.merged.push([k,this.find(h.id),this.find(p.id)]);this.merge(h.id,p.id)}fresh.set(k,p)}
+      this.hash.set(k,{n:p.n,id:this.find(p.id)})});
+    /* egg also drops equal parents here. We keep them, so that every old key gets removed. */
+    cls.parents=[...new Set(cls.parents)];
+    return log}
+  rebuild(){const logs=[];while(this.pending()){const l=this.step();if(l)logs.push(l)}
+    for(const c of this.classes.values()){const m=new Map();for(const n of c.nodes){const k=this.canon(n);m.set(this.key(k),k)}c.nodes=[...m.values()]}
+    return logs}
+  size(){let n=0;for(const c of this.classes.values())n+=c.nodes.length;return n}
+  stale(){return[...this.hash].filter(([k,h])=>k!==this.key(this.canon(h.n))).map(x=>x[0])}
+  /* e-matching: a pattern is a variable '?x' or {op,ch} */
+  match(p,id,s){
+    id=this.find(id);
+    if(typeof p==='string'){if(p in s)return this.find(s[p])===id?[s]:[];return[{...s,[p]:id}]}
+    const out=[];
+    for(const n of this.classes.get(id).nodes){if(n.op!==p.op||n.ch.length!==p.ch.length)continue;
+      let ss=[s];p.ch.forEach((q,i)=>{ss=ss.flatMap(t=>this.match(q,n.ch[i],t))});out.push(...ss)}
+    return out}
+  build(p,s){return typeof p==='string'?this.find(s[p]):this.add({op:p.op,ch:p.ch.map(q=>this.build(q,s))})}
+  /* read everything first, then write, then rebuild once */
+  round(rules){
+    const found=[];for(const r of rules)for(const id of [...this.classes.keys()])for(const s of this.match(r.l,id,{}))found.push([r,id,s]);
+    const n0=this.uf.length;let useful=0;
+    for(const [r,id,s] of found){const before=this.unions,ids=this.uf.length,to=r.f?r.f(this,s,id):this.build(r.r,s);
+      if(to===null)continue;this.merge(id,to);if(this.unions>before||this.uf.length>ids)useful++}
+    this.rebuild();return{found:found.length,useful,changed:useful>0||this.uf.length>n0}}
+  run(rules,{rounds=30,nodes=1000}={}){const log=[];for(let i=0;i<rounds;i++){const r=this.round(rules);log.push({...r,nodes:this.size(),classes:this.classes.size});
+      if(!r.changed)return{why:'saturated',log};if(this.size()>nodes)return{why:'nodes',log}}return{why:'rounds',log}}
+  /* cheapest tree of every class: start at infinity, improve until nothing changes */
+  costs(cost=()=>1){const best=new Map([...this.classes.keys()].map(i=>[i,{c:Infinity,n:null}]));let ch=true;
+    while(ch){ch=false;for(const [id,cl] of this.classes)for(const n of cl.nodes){const c=n.ch.reduce((a,x)=>a+best.get(this.find(x)).c,cost(n.op));if(c<best.get(id).c){best.set(id,{c,n});ch=true}}}return best}
+  extract(id,cost){const best=this.costs(cost),go=i=>{const b=best.get(this.find(i));return{op:b.n.op,ch:b.n.ch.map(go)}};const b=best.get(this.find(id));return b.n?{cost:b.c,term:go(id)}:null}
+}
+/* ---------- terms ---------- */
+const T=(op,...ch)=>({op:String(op),ch});
+const PREC={'+':1,'-':1,'×':2,'/':2,'≪':0};
+/* reads g(f(a)), 2 * (x + 3), (a * 2) / 2 and a << 1. Same precedence groups to the left. */
+function parse(src){
+  const tok=src.replace(/<</g,'≪').replace(/\*/g,'×').match(/[A-Za-z_]\w*|\d+|[-+×/≪(),]|\S/g)||[];let i=0;
+  const bad=m=>{throw Error(m)};
+  const atom=()=>{const t=tok[i++];if(t===undefined)bad('The term stops too early.');
+    if(t==='('){const e=expr(0);if(tok[i++]!==')')bad('A bracket is missing.');return e}
+    if(!/^\w+$/.test(t))bad(`Didn’t expect “${t}”.`);
+    if(tok[i]==='('&&!/^\d/.test(t)){i++;const ch=[expr(0)];while(tok[i]===','){i++;ch.push(expr(0))}if(tok[i++]!==')')bad('A bracket is missing.');return T(t,...ch)}
+    return T(t)};
+  const expr=min=>{let l=atom();while(tok[i]in PREC&&PREC[tok[i]]>=min){const o=tok[i++];l=T(o,l,expr(PREC[o]+1))}return l};
+  const e=expr(0);if(i<tok.length)bad(`Didn’t expect “${tok[i]}”.`);return e}
+function show(t,top=true){
+  if(!t.ch.length)return t.op;
+  if(t.op in PREC&&t.ch.length===2){const s=show(t.ch[0],false)+' '+t.op+' '+show(t.ch[1],false);return top?s:'('+s+')'}
+  return t.op+'('+t.ch.map(c=>show(c)).join(', ')+')'}
+const num=s=>/^\d+$/.test(s)?+s:null;
+/* ---------- rewrite rules ---------- */
+const P=s=>{const go=t=>t.ch.length||!/^[xyz]$/.test(t.op)?{op:t.op,ch:t.ch.map(go)}:'?'+t.op;return go(parse(s))};
+const rule=(l,r)=>({name:show(parse(l))+' → '+show(parse(r)),l:P(l),r:P(r)});
+const constOf=(g,id)=>{for(const n of g.classes.get(g.find(id)).nodes){const v=num(n.op);if(v!==null&&!n.ch.length)return v}return null};
+const fold=(op,f)=>({name:`work out ${op} of two numbers`,l:{op,ch:['?x','?y']},f:(g,s)=>{const a=constOf(g,s['?x']),b=constOf(g,s['?y']);return a===null||b===null?null:g.add(T(f(a,b)))}});
+const R={shift:rule('x * 2','x << 1'),assoc:rule('(x * y) / z','x * (y / z)'),self:rule('x / x','1'),one:rule('x * 1','x'),comm:rule('x * y','y * x'),
+  addc:rule('x + y','y + x'),dist:rule('x * (y + z)','(x * y) + (x * z)'),fadd:fold('+',(a,b)=>a+b),fmul:fold('×',(a,b)=>a*b)};
+/* the usual rewriter: replaces the first place that fits, and forgets what was there */
+function replaceOnce(t,r){
+  const m=(p,t,s)=>typeof p==='string'?(p in s?(show(s[p])===show(t)?s:null):{...s,[p]:t}):p.op!==t.op||p.ch.length!==t.ch.length?null:p.ch.reduce((a,q,i)=>a&&m(q,t.ch[i],a),s);
+  const b=(p,s)=>typeof p==='string'?s[p]:{op:p.op,ch:p.ch.map(q=>b(q,s))};
+  const s=m(r.l,t,{});if(s)return b(r.r,s);
+  for(let i=0;i<t.ch.length;i++){const c=replaceOnce(t.ch[i],r);if(c){const ch=t.ch.slice();ch[i]=c;return{op:t.op,ch}}}return null}
+/* ---------- a function table with a merge, after egglog section 4.2 ---------- */
+/* rows: [fn, key, value]. Equal ids meet; what happens to two values under one key is the policy. */
+function collide(rows,links,policy){
+  const uf={},find=x=>{while(x in uf&&uf[x]!==x)x=uf[x];return x},unite=(a,b)=>{a=find(a);b=find(b);if(a===b)return 0;const[r,l]=a<b?[a,b]:[b,a];uf[l]=r;return 1};
+  links.forEach(([a,b])=>unite(a,b));let cur=rows,steps=[],n=0;
+  for(;;){n++;const by=new Map(),said=[];let united=0,conflict=null;
+    for(const[f,k,v]of cur){const key=f+'|'+find(k),val=typeof v==='string'?find(v):v;(by.get(key)||by.set(key,new Set()).get(key)).add(val)}
+    const next=[];
+    for(const[key,vals]of by){const[f,k]=key.split('|'),v=[...vals];
+      if(v.length===1){next.push([f,k,v[0]]);continue}
+      if(policy==='strict'){conflict=`${f}(${k}) would be both ${v.join(' and ')}`;continue}
+      if(policy==='min'){const m=Math.min(...v);said.push(`${f}(${k}): min(${v.join(', ')}) = ${m}`);next.push([f,k,m]);continue}
+      v.slice(1).forEach(x=>united+=unite(v[0],x));said.push(`${f}(${k}) has two values, so ${v.join(' ≡ ')}`);next.push([f,k,find(v[0])])}
+    if(conflict)return{steps,conflict,rows:cur,find};
+    cur=next.map(([f,k,v])=>[f,find(k),typeof v==='string'?find(v):v]);if(said.length)steps.push({said,rows:cur});
+    if(!said.length)return{steps,conflict:null,rows:cur,find}}}
+/* ---------- intervals on the classes ---------- */
+const INF=Infinity,meet=([a,b],[c,d])=>[Math.max(a,c),Math.min(b,d)],mul0=(a,b)=>a===0||b===0?0:a*b;
+function intervals(g,known){const iv=new Map([...g.classes.keys()].map(i=>[i,[-INF,INF]]));
+  for(let k=0;k<50;k++){let ch=false;for(const[id,c]of g.classes)for(const n of c.nodes){const v=num(n.op),a=n.ch.map(x=>iv.get(g.find(x)));let r=null;
+      if(v!==null)r=[v,v];else if(!n.ch.length&&known[n.op])r=known[n.op];else if(n.op==='+')r=[a[0][0]+a[1][0],a[0][1]+a[1][1]];
+      else if(n.op==='×'){const p=[mul0(a[0][0],a[1][0]),mul0(a[0][0],a[1][1]),mul0(a[0][1],a[1][0]),mul0(a[0][1],a[1][1])];r=[Math.min(...p),Math.max(...p)]}
+      if(!r)continue;const old=iv.get(id),m=meet(old,r);if(m[0]!==old[0]||m[1]!==old[1]){iv.set(id,m);ch=true}}
+    if(!ch)break}return iv}
+/* certified only if there is a possible value, and zero isn't one */
+const nonzero=([a,b])=>a<=b&&(a>0||b<0);
+function guarded(src,known){const g=new EGraph(),root=g.addTerm(parse(src)),iv=intervals(g,known),
+    r={l:{op:'/',ch:['?x','?x']},f:(g,s)=>nonzero(iv.get(g.find(s['?x']))||[-INF,INF])?g.add(T(1)):null};
+  const div=g.lookupTerm(parse(src).ch[0]);const range=iv.get(g.find(div));g.round([r]);return{range,fires:nonzero(range),best:g.extract(root)}}
+/* ---------- join orders, after join_memo.py ---------- */
+function joins(hot,n=1000){const road=[],tag=[];for(let i=1;i<=n;i++){road.push([hot==='road'?1:i,i]);tag.push([hot==='tag'?1:i,i])}
+  const rel={road,tag},step=(rows,r)=>rows.flatMap(t=>rel[r].filter(u=>u[0]===t[0]).map(u=>[...t,u[1]]));
+  return[['road','tag'],['tag','road']].map(o=>{const mid=step([[1]],o[0]),out=step(mid,o[1]);return{order:o,mid:mid.length,out:out.length,cost:mid.length+out.length}})}
+/* ---------- classes from links ---------- */
+function groups(items,links){const uf=Object.fromEntries(items.map(x=>[x,x])),f=x=>uf[x]===x?x:f(uf[x]);links.forEach(([a,b])=>{a=f(a);b=f(b);if(a!==b)uf[a<b?b:a]=a<b?a:b});
+  const m={};items.forEach(x=>(m[f(x)]??=[]).push(x));return Object.values(m)}
+/* repairs needed to join w towers of height d, at once or after each merge */
+function towers(w,d){const go=each=>{const g=new EGraph(),x=[];for(let i=0;i<w;i++){let t=T('x'+i);x.push(g.addTerm(t));for(let k=0;k<d;k++)t=T('f'+k,t);g.addTerm(t)}
+    for(let i=1;i<w;i++){g.merge(x[0],x[i]);if(each)g.rebuild()}g.rebuild();return g.repairs};return{each:go(true),once:go(false)}}
+
+/*CORE*/
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const S={h:0,w:{p:0,ops:[],t:'f(b)'}};
+/* ---------- drawing ---------- */
+function name(g,id,best){const go=i=>{const b=best.get(g.find(i));return b&&b.n?{op:b.n.op,ch:b.n.ch.map(go)}:T('?')};return show(go(id))}
+function levels(g){const L=new Map([...g.classes.keys()].map(i=>[i,Infinity]));let ch=true;while(ch){ch=false;for(const[id,c]of g.classes)for(const n of c.nodes){const v=n.ch.length?1+Math.max(...n.ch.map(x=>L.get(g.find(x)))):0;if(v<L.get(id)){L.set(id,v);ch=true}}}return L}
+/* pos: optional fixed centres {id:[x,y]}. mark(id,node) gives a class name. */
+function draw(svg,g,{pos,W,H,mark=()=>'',bad=new Set}={}){
+  const nw=n=>Math.max(38,n.op.length*10+22),box=new Map(),GAP=8,PAD=12;
+  const width=c=>c.nodes.reduce((a,n)=>a+nw(n)+GAP,-GAP)+2*PAD;
+  if(!pos){const L=levels(g),rows=[];for(const id of g.classes.keys())(rows[L.get(id)]??=[]).push(id);
+    const rw=rows.map(r=>r.reduce((a,id)=>a+width(g.classes.get(id))+30,-30));W=Math.max(360,...rw)+40;H=rows.length*112+10;pos={};
+    rows.forEach((r,l)=>{let x=(W-rw[l])/2;for(const id of r){const w=width(g.classes.get(id));pos[id]=[x+w/2,H-55-l*112];x+=w+30}})}
+  for(const[id,c]of g.classes){const w=width(c);box.set(id,{x:pos[id][0]-w/2,y:pos[id][1]-33,w,h:66,c})}
+  let shells='',nodes='',edges='';
+  for(const[id,b]of box){shells+=`<rect class="cl" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="22"/><text class="id" x="${b.x+PAD+4}" y="${b.y+17}">${id}</text>`;
+    let x=b.x+PAD;for(const n of b.c.nodes){const w=nw(n),cx=x+w/2,y=b.y+23,m=mark(id,n)||(bad.has(n)?'bad':'');
+      nodes+=`<g class="${m}"><rect class="nd" x="${x}" y="${y}" width="${w}" height="32" rx="16"/><text x="${cx}" y="${y+21}">${esc(n.op)}</text></g>`;
+      n.ch.forEach((q,i)=>{const t=box.get(g.find(q)),sx=cx+(n.ch.length>1?(i/(n.ch.length-1)-.5)*16:0),tx=Math.min(t.x+t.w-20,Math.max(t.x+20,t.x+t.w/2+(sx-t.x-t.w/2)*.25));
+        if(t===b){const s=i?1:-1;edges+=`<path class="ed" d="M${sx} ${y+32}C${sx+s*4} ${b.y+b.h+34} ${sx+s*52} ${b.y+b.h+34} ${sx+s*40} ${b.y+b.h+4}" marker-end="url(#eg)"/>`}
+        else if(t.y>b.y+20)edges+=`<path class="ed" d="M${sx} ${y+32}C${sx} ${y+62} ${tx} ${t.y-34} ${tx} ${t.y-4}" marker-end="url(#eg)"/>`;
+        else if(t.y<b.y-20)edges+=`<path class="ed" d="M${sx} ${y}C${sx} ${y-30} ${tx} ${t.y+t.h+34} ${tx} ${t.y+t.h+4}" marker-end="url(#eg)"/>`;
+        else{const r=t.x>b.x,ex=r?t.x+20:t.x+t.w-20;edges+=`<path class="ed" d="M${sx} ${y+32}C${sx} ${b.y+b.h+40} ${ex} ${b.y+b.h+40} ${ex} ${t.y+t.h+4}" marker-end="url(#eg)"/>`}});
+      x+=w+GAP}}
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  svg.innerHTML=`<defs><marker id="eg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="context-stroke"/></marker></defs>${shells}${edges}${nodes}`}
+/* ---------- the first screen ---------- */
+const HR=['shift','assoc','self','one'],HT=['Four classes with one entry each. The top one, 3, is the whole expression.','<b>x × 2 → x ≪ 1.</b> The shift joins the shell of a × 2. The multiplication is still there.','<b>(x × y) / z → x × (y / z).</b> It still fits, since a × 2 wasn’t replaced. The top now also contains a × (2 / 2).','<b>x / x → 1.</b> 2 / 2 and 1 share a shell. The top gains a × 1 without being touched.','<b>x × 1 → x.</b> The top and a are one class, so the whole expression is just <b>a</b>. The arrows that return to their own shell are fine: a = a × 1.'];
+const HP=[{0:[95,335],1:[245,335],2:[140,195],3:[260,60],4:[430,335],6:[385,195]}];
+function hero(){const g=new EGraph();const root=g.addTerm(parse('(a*2)/2'));let was=null;
+  for(let i=0;i<S.h;i++){if(i===S.h-1)was=new Map([...g.classes].flatMap(([id,c])=>c.nodes.map(n=>[n.op+'|'+n.ch.join(),[id,n]])));g.round([R[HR[i]]])}
+  const old=was&&new Map([...was.values()].map(([id,n])=>[g.key(g.canon(n)),id]));
+  const pos={...HP[0]};if(S.h>=3)pos[4]=HP[0][6];if(S.h>=4)pos[0]=HP[0][3];
+  draw($('hg'),g,{pos,W:520,H:400,mark:(id,n)=>was&&(!old.has(g.key(n))||old.get(g.key(n))!==id)?'new':''});
+  const e=g.extract(root);$('hs').innerHTML=HT[S.h]+`<br>Cheapest so far: <code>${esc(show(e.term))}</code>`;$('hn').disabled=S.h===4;$('hn').textContent=S.h===4?'No rule left':'Apply the next rule'}
+$('hn').onclick=()=>{S.h=Math.min(4,S.h+1);hero()};$('hr').onclick=()=>{S.h=0;hero()};
+/* ---------- workbench ---------- */
+const WP=[['g(f(a)) and g(f(b))',['g(f(a))','g(f(b))'],[0,3],'f(b)'],['A vanished entry',['a','f(b)'],[0,1],'f(b)'],['Two operands',['h(a, b)','h(c, d)'],[0,3],'h(c, d)']];
+let W;
+function replay(){W={g:new EGraph(),log:null,say:''};const g=W.g;for(const t of WP[S.w.p][1])g.addTerm(parse(t));for(const o of S.w.ops)act(o)}
+function act(o){const g=W.g;W.say='';
+  if(o[0]==='m'){const a=g.find(o[1]),b=g.find(o[2]);if(a===b){W.say='They are one class already.';return}const r=g.merge(a,b),st=g.stale();W.say=`${Math.max(a,b)} now points to ${r}. `+(st.length?`Nothing else has changed, so ${st.map(k=>`<code>${esc(k)}</code>`).join(', ')} ${st.length>1?'are':'is'} stale.`:'No key used the old id, so nothing is stale.')}
+  if(o[0]==='a'){const n=g.uf.length,id=g.addTerm(parse(o[1]));W.say=g.uf.length>n?`Added. The term is in class ${g.find(id)}.`:`Nothing to add. The term is in class ${g.find(id)} already.`}
+  if(o[0]==='s'){const l=g.step();if(l)W.say=tell(l);if(!g.pending())g.rebuild()}
+  if(o[0]==='r'){const l=g.rebuild();W.say=l.length?`${l.length} ${l.length>1?'repairs':'repair'}. `+l.map(tell).join(' '):'Nothing to repair.'}}
+const tell=l=>`Repaired ${l.id}: `+(l.moved.length?l.moved.map(m=>`<code>${esc(m[0])}</code> became <code>${esc(m[1])}</code>`).join(', '):'no key had to change')+(l.merged.length?l.merged.map(m=>`. The key <code>${esc(m[0])}</code> was in classes ${m[1]} and ${m[2]}, so they are united`).join(''):'')+'.';
+function bench(){const g=W.g,best=g.costs(),stale=new Set(g.stale());
+  const badN=new Set();for(const c of g.classes.values())for(const n of c.nodes)if(n.ch.some(x=>g.find(x)!==x))badN.add(n);
+  draw($('wg'),g,{bad:badN});
+  $('wh').innerHTML='<thead><tr><th>Key</th><th>Class</th><th></th></tr></thead><tbody>'+[...g.hash].map(([k,h])=>{const s=stale.has(k),r=g.find(h.id);return`<tr class="${s?'bad':''}"><td>${esc(k)}</td><td>${h.id}${r!==h.id?' → '+r:''}</td><td>${s?'stale: lookups ask for '+esc(g.key(g.canon(h.n))):''}</td></tr>`}).join('')+'</tbody>';
+  const todo=[...new Set([...g.todo,...g.work].map(i=>g.find(i)))],links=g.uf.map((r,i)=>[i,r]).filter(x=>x[0]!==x[1]);
+  $('wc').innerHTML=`<tbody><tr><th>Union-find</th><td>${links.length?links.map(x=>x.join(' → ')).join(', '):'every id is its own root'}</td></tr><tr><th>Worklist</th><td>${todo.length?todo.join(', '):'empty'}</td></tr></tbody>`;
+  for(const[i,el]of[$('wa'),$('wb')].entries()){const keep=el.value;el.innerHTML=[...g.classes.keys()].map(id=>`<option value="${id}">${id}: ${esc(name(g,id,best))}</option>`).join('');const want=W.pick?String(W.pick[i]):keep;if([...el.options].some(o=>o.value===want))el.value=want}
+  W.pick=null;if($('wa').value===$('wb').value&&$('wb').options.length>1)$('wb').selectedIndex=$('wa').selectedIndex?0:1;
+  $('ws').innerHTML=W.say||'Unite the two classes that are chosen.';
+  $('wst').disabled=$('wre').disabled=!g.pending();$('wu').disabled=!S.w.ops.length;$('wm').disabled=g.classes.size<2;
+  [...$('wp').children].forEach((b,i)=>b.className=i===S.w.p?'on':'')}
+const doit=o=>{S.w.ops.push(o);act(o);bench()};
+function preset(i){S.w={p:i,ops:[],t:WP[i][3]};$('wt').value=S.w.t;replay();W.pick=WP[i][2];bench()}
+WP.forEach((p,i)=>{const b=document.createElement('button');b.id='wp'+i;b.type='button';b.textContent=p[0];b.onclick=()=>preset(i);$('wp').append(b)});
+$('wm').onclick=()=>doit(['m',+$('wa').value,+$('wb').value]);$('wst').onclick=()=>doit(['s']);$('wre').onclick=()=>doit(['r']);
+$('wu').onclick=()=>{S.w.ops.pop();replay();bench()};$('wt').oninput=()=>S.w.t=$('wt').value;
+const typed=()=>{try{const t=parse($('wt').value.slice(0,80));return t}catch(e){$('ws').textContent=e.message;return null}};
+$('wf').onsubmit=e=>{e.preventDefault();const t=typed();if(!t)return;if(W.g.size()>40){$('ws').textContent='Enough for one picture. Undo something, or start with another example.';return}doit(['a',show(t)])};
+function look(g,t){const log=[],go=t=>{const ch=[];for(const c of t.ch){const i=go(c);if(i===null)return null;ch.push(i)}const n={op:t.op,ch},k=g.key(g.canon(n)),id=g.lookup(n);log.push(`<code>${esc(k)}</code> ${id===null?'isn’t there':'is in class '+id}`);
+    if(id===null){for(const c of g.classes.values())for(const m of c.nodes)if(g.key(g.canon(m))===k)return log.push(`and yet there is such an e-node, under the stale key <code>${esc(g.key(m))}</code>`),null;return null}return id};
+  const id=go(t);let twin='';if(id!==null){const k=g.key(g.canon({op:t.op,ch:t.ch.map(c=>g.lookupTerm(c))}));for(const[j,c]of g.classes)if(j!==id&&c.nodes.some(m=>g.key(g.canon(m))===k))twin=` But class ${j} has the same e-node, under an old key.`}
+  return log.join(', ')+'.'+twin}
+$('wl').onclick=()=>{const t=typed();if(t)$('ws').innerHTML='Asked step by step: '+look(W.g,t)};
+/* ---------- towers ---------- */
+function tow(){const w=+$('tw').value,d=+$('td').value,r=towers(w,d);$('twv').textContent=w;$('tdv').textContent=d;$('to').innerHTML=[['After every union',r.each,''],['Once at the end',r.once,' y']].map(x=>`<div class="bar${x[2]}"><span>${x[0]}</span><b>${x[1]}</b><i style="width:${Math.max(1,100*x[1]/r.each)}%"></i></div>`).join('')}
+$('tw').oninput=$('td').oninput=tow;
+/* ---------- saturation ---------- */
+const SP=[['(a × 2) / 2',['(a*2)/2'],['shift','assoc','self','one','comm'],['shift','assoc','self','one']],['2 × (x + 3) and 6 + 2 × x',['2*(x+3)','6+2*x'],['addc','dist','fadd','fmul'],['addc','dist','fadd','fmul']]];
+let Q;
+function satReset(i,on){Q={i,on:new Set(on||SP[i][3]),g:new EGraph(),log:[],why:null};Q.roots=SP[i][1].map(t=>Q.g.addTerm(parse(t)));satShow()}
+function satRound(){if(Q.why)return;const r=Q.g.round([...Q.on].map(k=>R[k]));Q.log.push({...r,nodes:Q.g.size()});if(!r.changed)Q.why='sat';else if(Q.g.size()>=+$('sl').value)Q.why='lim'}
+function satShow(){const g=Q.g,n=Q.log.length,e=g.extract(Q.roots[0]),same=Q.roots.length>1&&g.find(Q.roots[0])===g.find(Q.roots[1]);
+  [...$('sp').children].forEach((b,i)=>b.className=i===Q.i?'on':'');$('slv').textContent=$('sl').value;
+  $('sr').innerHTML=SP[Q.i][2].map(k=>`<label class="ck"><input type="checkbox" id="r-${k}" ${Q.on.has(k)?'checked':''}><span>${R[k].r?`<code>${esc(R[k].name)}</code>`:esc(R[k].name)}</span></label>`).join('');
+  $('sr').querySelectorAll('input').forEach(c=>c.onchange=()=>{const k=c.id.slice(2);const on=new Set(Q.on);c.checked?on.add(k):on.delete(k);satReset(Q.i,on);$('r-'+k).focus()});
+  $('sv').textContent=`${n} ${n===1?'round':'rounds'}, ${g.size()} e-nodes`;const l=Q.log.at(-1);
+  $('sw').innerHTML=(Q.why==='sat'?'<b>Saturated.</b> The last round found nothing new.':Q.why==='lim'?'<b>Stopped by the limit</b>, not finished. There would be more.':n?'Not finished.':'Ready.')+(l?` It found ${l.found} matches, and ${l.useful} of them changed something.`:'')+(Q.roots.length>1?` The two expressions are ${same?'<b>in one class</b>':'in two classes'}.`:'')+` Cheapest: <code>${esc(show(e.term))}</code>`;
+  const max=Math.max(1,...Q.log.map(x=>x.nodes));$('sb').innerHTML=Q.log.slice(-14).map((x,i)=>`<div class="bar"><span>Round ${Math.max(0,n-14)+i+1}</span><b>${x.nodes}</b><i style="width:${100*x.nodes/max}%"></i></div>`).join('');
+  $('s1').disabled=$('sa').disabled=!!Q.why}
+SP.forEach((p,i)=>{const b=document.createElement('button');b.id='sp'+i;b.textContent=p[0];b.onclick=()=>satReset(i);$('sp').append(b)});
+$('s1').onclick=()=>{satRound();satShow()};$('sa').onclick=()=>{for(let i=0;i<40&&!Q.why;i++)satRound();satShow()};$('s0').onclick=()=>satReset(Q.i,Q.on);
+$('sl').oninput=()=>satReset(Q.i,Q.on);
+/* ---------- collisions ---------- */
+const CP=[['strict','Strict'],['min','Minimum'],['union','Union']];
+function coll(p){[...$('cp').children].forEach((b,i)=>b.className=CP[i][0]===p?'on':'');
+  const rows=p==='min'?[['f','a',9],['f','b',5],['g',9,'p'],['g',5,'q']]:[['f','a','x'],['f','b','y'],['g','x','p'],['g','y','q']];
+  const r=p==='min'?{...collide(rows.slice(0,2),[['a','b']],p)}:collide(rows,[['a','b']],p),li=['a ≡ b. The id b is replaced by a, so f has two rows with the key a.'];
+  if(p==='min')r.rows=[...r.rows,...rows.slice(2)];
+  r.steps.forEach(s=>s.said.forEach(x=>li.push(x+'.')));
+  li.push(r.conflict?`<b>Error:</b> ${r.conflict}. Nothing is stored.`:p==='min'?'9 and 5 stay two different numbers, so g keeps both rows. <b>Done after one collision.</b>':'No two rows share a key any more. <b>One union has set off a second one.</b>');
+  $('cs').innerHTML=li.map(x=>`<li>${x}</li>`).join('');$('cr').innerHTML=r.conflict?'':'<thead><tr><th>Rows at the end</th></tr></thead><tbody>'+r.rows.map(([f,k,v])=>`<tr><td>${f}(${k}) = ${v}</td></tr>`).join('')+'</tbody>'}
+CP.forEach(([k,t])=>{const b=document.createElement('button');b.id='c-'+k;b.textContent=t;b.onclick=()=>coll(k);$('cp').append(b)});
+/* ---------- intervals ---------- */
+function ival(){const a=+$('il').value,b=+$('ih').value,r=guarded('(x+1)/(x+1)',{x:[a,b]}),[lo,hi]=r.range,m=v=>String(v).replace('-','−'),empty=lo>hi;$('ilv').textContent=m(a);$('ihv').textContent=m(b);
+  $('ir').textContent=empty?'nothing, the limits contradict each other':`[${m(lo)}, ${m(hi)}]`;$('iz').textContent=empty?'No value is possible at all':r.fires?'No':'Yes, for x = −1';$('ic').innerHTML=`<code>${esc(show(r.best.term))}</code>, cost ${r.best.cost}`;
+  $('iw').textContent=empty?'An empty interval proves anything, so it must not count as a proof. The rule stays off, and this should be reported.':r.fires?'Proven for every value in the interval, so the rule may fire.':'The rule stays off. The expression remains as it is, and that is a correct result.'}
+$('il').oninput=$('ih').oninput=ival;
+$('nt').innerHTML=[-2,-1,0,1,2].map(a=>{const v=a?Math.trunc(1/a)+0:null,y=x=>x?'yes':'no';return`<tr class="${a?'':'bad'}"><td>${a}</td><td>${v===null?'no value':v}</td><td>${y(!(v!==null&&v>0))}</td><td>${y(v!==null&&v<=0)}</td></tr>`}).join('').replace(/>-/g,'>−');
+/* ---------- plans ---------- */
+function plan(h){[...$('jp').children].forEach(b=>b.className=b.id==='j-'+h?'on':'');const r=joins(h),m=Math.min(...r.map(x=>x.cost)),f=n=>n.toLocaleString('en');
+  $('jo').innerHTML=r.map(x=>`<div class="bar${x.cost===m?' y':''}"><span>frontier, ${x.order.join(', ')}${x.cost===m?' <b>(chosen)</b>':''}</span><b>${f(x.cost)}</b><i style="width:${Math.max(1,x.cost/20)}%"></i></div><p class="note">${f(x.mid)} ${x.mid===1?'row':'rows'} in between, ${f(x.out)} at the end</p>`).join('')}
+[['road','All roads start at 1'],['tag','All tags belong to 1']].forEach(([k,t])=>{const b=document.createElement('button');b.id='j-'+k;b.textContent=t;b.onclick=()=>plan(k);$('jp').append(b)});
+/* ---------- links ---------- */
+const LK=[['A','B'],['B','C'],['A','D'],['D','C']];
+function links(){const it=['A','B','C','D'],on=LK.filter((_,i)=>$('lk'+i).checked),kept=[];for(const l of LK)if(groups(it,kept).length>groups(it,[...kept,l]).length)kept.push(l);
+  const t=groups(it,on),u=groups(it,kept.filter(l=>on.includes(l))),f=g=>g.map(x=>'{'+x.join(', ')+'}').join(' '),same=f(t)===f(u);$('l1').textContent=f(t);$('l2').textContent=f(u);
+  $('lw').innerHTML=(same?'Both agree here.':'<b>The union-find is wrong.</b> There is still another way, but it never wrote that down.')+' It had kept '+kept.map(l=>l.join('–')).join(', ')+'. D–C was left out, because D and C were connected already.'}
+$('ll').innerHTML=LK.map((l,i)=>`<label class="ck"><input type="checkbox" id="lk${i}" ${i===1?'':'checked'}><span>${l.join(' ≡ ')}</span></label>`).join('');$('ll').onchange=links;
+/* ---------- start ---------- */
+function start(d){if(d&&d.w&&WP[d.w.p]){S.h=d.h||0;S.w=d.w}hero();if(S.w.ops.length||d){$('wt').value=S.w.t;try{replay();W.pick=WP[S.w.p][2];bench()}catch(e){preset(0)}}else preset(0)}
+tow();satReset(0,['shift','assoc','self','one']);satRound();satRound();satShow();coll('strict');ival();plan('road');links();S.h=1;
+const hot=window.claude?.hot;hot?.snapshot?.(()=>S);if(hot?.ready)hot.ready(start);else start(hot?.data);
+}
+</script></body></html>

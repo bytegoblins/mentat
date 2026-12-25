@@ -1,6 +1,6 @@
 [package]
 name = "mentat_wasm"
-description = "Mentat in the browser: the Turso store compiled to wasm32-unknown-unknown"
+description = "mentat_datalog in the browser, on Turso, compiled to wasm32-unknown-unknown"
 publish = false
 version.workspace = true
 edition = "2021"
@@ -12,22 +12,16 @@ authors.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
-edn = { package = "mentat_edn", path = "../edn", version = "=1.22.0" }
-mentat_turso = { path = "../turso", version = "=1.22.0" }
-mentat_core = { path = "../core", version = "=1.22.0" }
-core_traits = { package = "mentat_core_traits", path = "../core-traits", version = "=1.22.0" }
-mentat_query_projector = { path = "../sqlite/query-projector", version = "=1.22.0", default-features = false }
-mentat_transaction = { path = "../sqlite/transaction", version = "=1.22.0", default-features = false }
+# There is nothing in this crate for other targets.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+mentat_datalog = { path = "../datalog" }
+mentat_turso_conn = { path = "../turso-conn", version = "=1.22.0" }
 serde_json.workspace = true
-# Jiff reads the clock through JavaScript in the browser; without this,
-# taking the current time (every transaction does) panics.
-jiff = { workspace = true, features = ["js"] }
 # Pinned: the wasm-bindgen CLI that generates the JS glue must be this exact
 # version (`cargo install wasm-bindgen-cli --version 0.2.130`).
 wasm-bindgen = "=0.2.130"
 
-[dev-dependencies]
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 wasm-bindgen-test = "0.3"
 
 [lints]

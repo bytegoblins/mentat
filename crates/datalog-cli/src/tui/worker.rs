@@ -19,8 +19,8 @@ use mentat_datalog::{parse, Answer, Error};
 
 use super::block::Block;
 use crate::batch::located;
-use crate::conn::Stopper;
 use crate::session::{Out, Session};
+use mentat_datalog::Stopper;
 
 #[derive(Debug, PartialEq)]
 pub enum Task {
@@ -118,6 +118,8 @@ fn first(session: &mut Session) -> Reply {
             "The tables in this database have no declarations yet: `:propose` writes some.",
         ));
     }
+    let all = session.db.warnings();
+    add(&mut r, all.into_iter().map(Out::Warning).collect());
     r
 }
 
@@ -139,6 +141,7 @@ fn reply(session: &mut Session, task: Task) -> Reply {
                     message: e.to_string(),
                     pos: None,
                     violated: None,
+                    stopped: false,
                 }),
             }
         }
@@ -185,6 +188,7 @@ fn add(r: &mut Reply, all: Vec<Out>) {
             Out::Rows(a) => table(a),
             Out::Text(t) => Block::text(&t),
             Out::Note(t) => Block::note(&format!("({t})")),
+            Out::Warning(w) => Block::warning(&format!("warning: {w}")),
         });
     }
 }

@@ -85,8 +85,9 @@ crates/
 │   ├── query-projector{,-traits}/    rows → results
 │   ├── query-pull{,-traits}/         pull
 │   └── cli/             REPL and batch CLI (mentat_cli)
-├── turso/               the store on Turso (mentat_turso)
-└── wasm/                the Turso store for the browser (mentat_wasm)
+├── turso-conn/          the connection to Turso (mentat_turso_conn), for both engines
+├── turso/               the old store on Turso (mentat_turso)
+└── wasm/                crates/datalog for the browser (mentat_wasm)
 ```
 
 The `crates/sqlite` crates other than `db`, `sql` and the binaries are not

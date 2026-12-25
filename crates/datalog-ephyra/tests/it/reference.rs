@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{
     day_of, each_var, Agg, Arith, AsOf, Atom, Case, Change, Decl, End, Expr, Func, Kind, Lit, Op,
-    Part, Query, Rel, Row, Rows, Rule, Step, Steps, Term, When, BASE, DAY, EDGE, NODE, V, VARS,
+    Part, Query, Rel, Row, Rows, Rule, Step, Steps, Term, When, BASE, DAY, V, VARS,
 };
 
 /// Why a program is refused.
@@ -330,11 +330,7 @@ impl<'a> View<'a> {
             }
         }
         if steps == Steps::Star {
-            let mut points: BTreeSet<&V> = edges.iter().flat_map(|e| [e.0, e.1]).collect();
-            // Both columns of `e` refer to `node`.
-            if r == Rel::Base(EDGE) {
-                points.extend(self.base[NODE].iter().map(|n| &n[0]));
-            }
+            let points: BTreeSet<&V> = edges.iter().flat_map(|e| [e.0, e.1]).collect();
             out.extend(points.into_iter().map(|p| vec![p.clone(), p.clone()]));
         }
         if back {
@@ -580,31 +576,25 @@ impl World {
         }
     }
 
-    fn reads(body: &[Lit]) -> impl Iterator<Item = (Rel, bool)> + '_ {
+    fn reads(body: &[Lit]) -> impl Iterator<Item = Rel> + '_ {
         body.iter().filter_map(|l| match l {
-            Lit::Is(a) | Lit::Not(a) => {
-                let star = matches!(a.path, Some((Steps::Star, _)));
-                Some((a.rel, star))
-            }
+            Lit::Is(a) | Lit::Not(a) => Some(a.rel),
             _ => None,
         })
     }
 
     fn known(&self, case: &Case, body: &[Lit]) -> bool {
-        Self::reads(body).all(|(r, _)| self.exists(case, r))
+        Self::reads(body).all(|r| self.exists(case, r))
     }
 
     /// The stored relations that `from` depends on.
-    fn sources(&self, from: impl Iterator<Item = (Rel, bool)>) -> BTreeSet<usize> {
-        let mut open: Vec<(Rel, bool)> = from.collect();
+    fn sources(&self, from: impl Iterator<Item = Rel>) -> BTreeSet<usize> {
+        let mut open: Vec<Rel> = from.collect();
         let (mut out, mut seen) = (BTreeSet::new(), BTreeSet::new());
-        while let Some((r, star)) = open.pop() {
+        while let Some(r) = open.pop() {
             match r {
                 Rel::Base(i) => {
                     out.insert(i);
-                    if star && i == EDGE {
-                        out.insert(NODE);
-                    }
                 }
                 Rel::Def(i) if seen.insert(i) => {
                     open.extend(self.rules[i].iter().flat_map(|r| Self::reads(&r.body)));

@@ -1,0 +1,22 @@
+% Append to pokedex_tables.dl on a disposable copy of pokedex-lite.sqlite.
+% Keep the method that Q3 projects away.
+pikachu_move(N,H,L) :-
+    pokemon(id: I, name: pikachu), version(id: V, name: "scarlet-violet"),
+    learns(pokemon: I, move: M, version: V, method: K, level: L),
+    move(id: M, name: N), method(id: K, name: H).
+
+.rel earliest(n: text, level: int) key n merge min(level)
+earliest(N,L) :- pikachu_move(N, "level-up", L).
+both(N) :- pikachu_move(N,"level-up",_), pikachu_move(N,machine,_).
+
+shares(A,B,G) :-
+    pokemon(id: I, name: A), pokemon(id: J, name: B),
+    group(I,E), group(J,E), egg_group(E,G).
+
+?- q3(thunderbolt,L).
+?- pikachu_move(thunderbolt,H,L).
+?- earliest(thunderbolt,L).
+?- both(N).
+?- shares(eevee,pikachu,G).
+?- shares(pikachu,clefairy,G).
+?- shares(eevee,clefairy,G).

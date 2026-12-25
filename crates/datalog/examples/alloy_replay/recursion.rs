@@ -2,7 +2,7 @@
 //! counters are checked independently by tools/datalog-alloy/recursion.py.
 use super::{memory, query, Result};
 use mentat_datalog::Db;
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use std::collections::BTreeSet;
 
 fn observe(db: &mut Db<TursoConn>, rel: &str, nodes: usize) -> Result<Vec<Vec<Vec<i64>>>> {
@@ -68,7 +68,7 @@ pub fn run(line: &str) -> Result<String> {
             db.run(&format!("{rules} {} {wrapper} .store {rel}", facts(&edges)))?;
             let initial = query(&mut db, &format!("?- {rel}(X,Y)."))?;
             let before = db.store_counts();
-            let op = if remove { "delete " } else { "" };
+            let op = if remove { "-" } else { "" };
             db.run(&format!("{op}edge({src},{dst})."))?;
             (initial, before)
         }

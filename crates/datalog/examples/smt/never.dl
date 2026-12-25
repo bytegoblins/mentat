@@ -1,0 +1,24 @@
+% None of these can ever have a match. See docs/research_notes/smt-trial.md.
+.rel emp(id: int, name: text, pay: int, boss: int?) key id
+.rel p(x: int, y: int)
+.rel road(a: text, b: text)
+.rel dat(d: date, r: real)
+two(P) :- p(P, Q), P < Q, Q < P.
+calc(P) :- p(P, _), P + 1 < 5, P > 100.
+low(E, P) :- emp(id: E, pay: P), P < 50.
+viarule(E) :- low(E, P), P > 100.
+n(E, count(F)) :- p(E, F).
+m(E, N) :- n(E, N).
+nocount(E) :- m(E, N), N < 1.
+bycount(E) :- emp(id: E), count(F | p(E, F)) < 0.
+twocounts(E) :- emp(id: E), N = count(F | p(E, F)), N > 3, N < 3.
+notboth(E) :- E: emp, E.pay > 80, not (E.pay > 70).
+half(X) :- p(X, _), X / 2 = 3, X > 8.
+minus(X) :- p(X, _), X / 2 = 0, X < -1.
+odd(X) :- p(X, _), 2 * X = 7.
+texts(X) :- road(X, Y), X > "b", X < Y, Y < "a".
+orr(X) :- p(X, Y), (X < Y or X = Y), Y < X.
+days(D) :- dat(D, R), D > date("2026-01-02"), D < date("2026-01-01").
+same(D) :- dat(D, R), R * 2.0 > 5.0, not (R * 2.0 > 5.0).
+nul(E) :- emp(id: E, boss: null), emp(id: E, boss: B), B > 0.
+:- emp(id: E, name: N), emp(id: E, name: M), N != M.

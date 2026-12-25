@@ -12,7 +12,7 @@
 
 use std::io::{self, Write};
 
-use mentat_datalog::{Answer, Error};
+use mentat_datalog::{Answer, Error, Warning};
 
 use crate::session::{Out, Session};
 
@@ -54,10 +54,20 @@ pub fn run(
     files: &[(String, String)],
     out: &mut dyn Write,
 ) -> Result<(), Failed> {
+    // What opening it had to change. The rest is for `:review`.
+    if let Some((name, _)) = files.first() {
+        let known = session.db.review().unwrap_or_default();
+        let all = session.db.warnings();
+        let new = all.iter().filter(|w| !known.contains(w));
+        new.for_each(|w| warn(name, w));
+    }
     for (name, src) in files {
         let done = session.file(src, |all| {
             for o in &all {
-                print(o, out)?;
+                match o {
+                    Out::Warning(w) => warn(name, w),
+                    o => print(o, out)?,
+                }
             }
             // So that answers are there while the next part still runs.
             out.flush().map_err(Either::Print)
@@ -70,11 +80,27 @@ pub fn run(
     Ok(())
 }
 
+/// Apart from the answers, which may go to another program. It is no error.
+fn warn(name: &str, w: &Warning) {
+    // If that fails, there is nobody left to tell.
+    let _ = match w.pos {
+        Some(p) => writeln!(
+            io::stderr(),
+            "{name}:{}:{}: warning: {}",
+            p.line,
+            p.col,
+            w.message
+        ),
+        None => writeln!(io::stderr(), "{name}: warning: {w}"),
+    };
+}
+
 fn print(o: &Out, out: &mut dyn Write) -> io::Result<()> {
     match o {
         Out::Rows(a) => rows(a, out),
         Out::Text(t) => writeln!(out, "{t}"),
         Out::Note(t) => writeln!(out, "({t})"),
+        Out::Warning(_) => Ok(()),
     }
 }
 

@@ -15,7 +15,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver};
 
 use mentat_datalog::{Changes, Db, Error, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::SqlConn;
 
 use crate::{db, show};
@@ -44,7 +44,7 @@ fn several_calls_are_one_transaction() {
     let Value::Int(n) = found[0].rows[0][0] else {
         panic!("{found:?}")
     };
-    tx.run_with("update item(id: 1, n: $n).", &[("n", Value::Int(n - 4))])
+    tx.run_with("item[1].n := $n.", &[("n", Value::Int(n - 4))])
         .unwrap();
     tx.insert("item", [vec![4.into(), "jug".into(), 9.into()]])
         .unwrap();
@@ -69,7 +69,7 @@ fn several_calls_are_one_transaction() {
 #[test]
 fn undone_unless_committed() {
     let mut db = with(STOCK);
-    let change = ".rel gone(a: int) gone(1). few(X) :- low(X). delete item(id: 1).";
+    let change = ".rel gone(a: int) gone(1). few(X) :- low(X). -item(id: 1).";
     db.begin().unwrap().run(change).unwrap();
     let mut tx = db.begin().unwrap();
     tx.run(change).unwrap();
@@ -149,18 +149,18 @@ fn frozen_until_the_end_of_the_first_load() {
 #[test]
 fn trying_things_out() {
     let mut db = with(STOCK);
-    let try_it = "update item(id: 1, n: 0). ?- low(X).";
+    let try_it = "item[1].n := 0. ?- low(X).";
     let found = db.what_if(|tx| tx.run(try_it)).unwrap();
     assert_eq!(show(&found[0].rows), ["cup", "pot", "tea"]);
     assert_eq!(ask(&mut db, "?- low(X)."), ["cup", "pot"]);
 
     // Inside a transaction, only its own part is undone.
     let mut tx = db.begin().unwrap();
-    tx.run("delete item(id: 2).").unwrap();
+    tx.run("-item(id: 2).").unwrap();
     let found = tx
         .what_if(|tx| {
-            tx.run("delete item(id: 3).")?;
-            tx.what_if(|tx| tx.run("delete item(id: 1)."))?;
+            tx.run("-item(id: 3).")?;
+            tx.what_if(|tx| tx.run("-item(id: 1)."))?;
             tx.run("?- item(X, _, _).")
         })
         .unwrap();
@@ -201,7 +201,7 @@ fn panics_undo_too() {
     assert!(inserted.is_err());
     let tried = catch_unwind(AssertUnwindSafe(|| {
         db.what_if(|tx| -> Result<(), Error> {
-            tx.run("delete item(id: 1).")?;
+            tx.run("-item(id: 1).")?;
             panic!("enough")
         })
     }));
@@ -250,26 +250,23 @@ fn watching() {
     check("?- item(X, _, _).", &[]);
     check("item(1, tea, 5).", &[]);
     check("item(4, jug, 7).", &["Some(2): item +4|jug|7"]);
-    check("update item(id: 4, n: 7).", &[]);
+    check("item[4].n := 7.", &[]);
+    check("item[4].n := 8.", &["Some(3): item +4|jug|8 -4|jug|7"]);
     check(
-        "update item(id: 4, n: 8).",
-        &["Some(3): item +4|jug|8 -4|jug|7"],
-    );
-    check(
-        "update item(id: I, n: M) :- item(id: I, n: N), N < 2, M = N + 1.",
+        "item[I].n := M :- item(id: I, n: N), N < 2, M = N + 1.",
         &["Some(4): item +2|pot|2 +3|cup|1 -2|pot|1 -3|cup|0"],
     );
     check(
-        "delete item(id: 3). seen(a, null). seen(b, true).",
+        "-item(id: 3). seen(a, null). seen(b, true).",
         &["Some(5): item -3|cup|1 seen +a|null +b|true"],
     );
-    check("delete seen(url: a).", &["None: seen -a|null"]);
+    check("-seen(url: a).", &["None: seen -a|null"]);
     // The steps in between don't count.
     check(
-        "item(5, x, 1). update item(id: 5, n: 2). update item(id: 5, n: 3).",
+        "item(5, x, 1). item[5].n := 2. item[5].n := 3.",
         &["Some(6): item +5|x|3"],
     );
-    check("delete item(id: 5). item(5, x, 3).", &[]);
+    check("-item(id: 5). item(5, x, 3).", &[]);
     assert_eq!(
         news(&other),
         ["Some(5): seen +a|null +b|true", "None: seen -a|null"]
@@ -277,15 +274,15 @@ fn watching() {
 
     // One message for a transaction, and none for what was undone.
     let mut tx = db.begin().unwrap();
-    tx.run("delete item(id: 4).").unwrap();
+    tx.run("-item(id: 4).").unwrap();
     tx.run("item(6, y, 1). ?- nosuch(X).").unwrap_err();
-    tx.what_if(|tx| tx.run("delete item(id: 1).")).unwrap();
+    tx.what_if(|tx| tx.run("-item(id: 1).")).unwrap();
     tx.insert("seen", [vec!["c".into(), Value::Null]]).unwrap();
     assert!(news(&told).is_empty());
     tx.commit().unwrap();
     let want = ["Some(8): item -4|jug|8 seen +c|null"];
     assert_eq!(news(&told), want);
-    db.what_if(|tx| tx.run("delete item(_, _, _).")).unwrap();
+    db.what_if(|tx| tx.run("-item(_, _, _).")).unwrap();
     assert!(news(&told).is_empty());
 
     for (name, why) in [
@@ -303,7 +300,7 @@ fn watching() {
         .unwrap();
     assert!(db.unwatch(id));
     assert!(!db.unwatch(id));
-    db.run("delete item(id: 1).").unwrap();
+    db.run("-item(id: 1).").unwrap();
     assert_eq!(told.try_iter().count(), 0);
 }
 
@@ -344,22 +341,22 @@ fn watching_existing_tables() {
     )
     .unwrap();
     let told = watched(&mut db, &["t", "odd"]);
-    db.run("delete t(1, x).").unwrap();
+    db.run("-t(1, x).").unwrap();
     assert_eq!(news(&told), ["None: t -1|x"]);
     db.run("t(1, x). t(1, x).").unwrap();
     assert_eq!(news(&told), ["None: t +1|x"]);
     db.conn()
         .execute_batch("INSERT INTO t VALUES (1, 'x')")
         .unwrap();
-    db.run("delete t(1, _). t(1, x). t(3, z).").unwrap();
+    db.run("-t(1, _). t(1, x). t(3, z).").unwrap();
     assert_eq!(news(&told), ["None: t +3|z"]);
-    db.run("update odd(id: I, v0: W, v1: 7) :- odd(id: I, v0: V), W = V + 0.5.")
+    db.run("odd[I].v0 := W, odd[I].v1 := 7 :- odd(id: I, v0: V), W = V + 0.5.")
         .unwrap();
     assert_eq!(
         news(&told),
         ["None: odd +p|1.5|7 +q|2.5|7 -p|1.0|2 -q|2.0|3"]
     );
-    db.run("update odd(id: p, v0: 3.0).").unwrap();
+    db.run("odd[p].v0 := 3.0.").unwrap();
     assert_eq!(news(&told), ["None: odd +p|3.0|7 -p|1.5|7"]);
 }
 
@@ -368,7 +365,7 @@ fn prepared_programs() {
     let mut db = with(STOCK);
     let mut run = db
         .prepare(
-            "item($i, $name, 0). update item(id: $i, n: $n). delete item(id: J) :- J = $i - 1.
+            "item($i, $name, 0). item[$i].n := $n. -item(id: J) :- J = $i - 1.
              ?- item(X, _, _). ?- low(X). ?- item(X, _, _) as of $at.",
         )
         .unwrap();
@@ -472,9 +469,9 @@ fn others_cannot_write_during_a_transaction() {
     let mut other = Db::open(db.conn().reconnect().unwrap()).unwrap();
     // Before the first write, too.
     let tx = db.begin().unwrap();
-    other.run("delete item(id: 1).").unwrap_err();
+    other.run("-item(id: 1).").unwrap_err();
     tx.commit().unwrap();
-    other.run("delete item(id: 1).").unwrap();
+    other.run("-item(id: 1).").unwrap();
     assert_eq!(ask(&mut db, "?- item(X, _, _)."), ["2", "3"]);
 }
 
@@ -484,7 +481,7 @@ fn the_same_query_now_and_then() {
     let mut db = db();
     db.run(".rel t(id: int, a: text) key id  t(1, old).")
         .unwrap();
-    db.run("update t(id: 1, a: new).").unwrap();
+    db.run("t[1].a := new.").unwrap();
     let (mut now, mut then) = (
         db.prepare("?- t(id: 1, a: A).").unwrap(),
         db.prepare("?- t(id: 1, a: A) as of 1.").unwrap(),

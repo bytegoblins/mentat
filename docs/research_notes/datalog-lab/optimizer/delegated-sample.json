@@ -1,0 +1,4895 @@
+{
+  "sql": {
+    "native": "SELECT DISTINCT a1.c1, a2.c1 FROM \"seed\" AS a0, \"road\" AS a1, \"tag\" AS a2 WHERE a1.c0 = a0.c0 AND a2.c0 = a0.c0",
+    "roads": "SELECT DISTINCT a1.c1, a2.c1 FROM \"seed\" AS a0 CROSS JOIN \"road\" AS a1 CROSS JOIN \"tag\" AS a2 WHERE a1.c0 = a0.c0 AND a2.c0 = a0.c0",
+    "tags": "SELECT DISTINCT a1.c1, a2.c1 FROM \"seed\" AS a0 CROSS JOIN \"tag\" AS a2 CROSS JOIN \"road\" AS a1 WHERE a2.c0 = a0.c0 AND a1.c0 = a0.c0"
+  },
+  "rows": 3000,
+  "repeats": 12,
+  "cases": [
+    {
+      "backend": "sqlite",
+      "matched": false,
+      "hot": "road",
+      "miss": false,
+      "output": 3000,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 48009
+            },
+            "median_prepare_us": 12.8855,
+            "median_execute_us": 975.655,
+            "median_total_us": 988.9275,
+            "runs_median_prepare_us": [
+              12.8855,
+              12.1215,
+              12.9485
+            ],
+            "runs_median_execute_us": [
+              978.973,
+              968.8625,
+              975.655
+            ],
+            "runs_median_total_us": [
+              992.882,
+              981.3885,
+              988.9275
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 57011
+            },
+            "median_prepare_us": 10.046,
+            "median_execute_us": 1019.0865,
+            "median_total_us": 1029.588,
+            "runs_median_prepare_us": [
+              10.492,
+              10.046,
+              10.0045
+            ],
+            "runs_median_execute_us": [
+              1019.0865,
+              1016.8905,
+              1021.79
+            ],
+            "runs_median_total_us": [
+              1029.588,
+              1026.7845,
+              1033.518
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 33019
+            },
+            "median_prepare_us": 10.152,
+            "median_execute_us": 633.181,
+            "median_total_us": 642.954,
+            "runs_median_prepare_us": [
+              10.7605,
+              10.152,
+              9.9295
+            ],
+            "runs_median_execute_us": [
+              626.951,
+              634.509,
+              633.181
+            ],
+            "runs_median_total_us": [
+              638.2555,
+              645.2075,
+              642.954
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 3001,
+        "memo_states": 4,
+        "greedy_ns": [
+          40283,
+          40747,
+          41441
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          804115,
+          819085,
+          805469
+        ],
+        "counts": {
+          "seed+road+tag": 3000,
+          "seed+tag": 1,
+          "seed+road": 3000,
+          "road+tag": 3000,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        833797,
+        845515,
+        823927
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 3000 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 1 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 33018
+            },
+            "median_prepare_us": 11.488,
+            "median_execute_us": 626.115,
+            "median_total_us": 637.776,
+            "runs_median_prepare_us": [
+              12.4125,
+              11.488,
+              11.3795
+            ],
+            "runs_median_execute_us": [
+              623.8465,
+              626.115,
+              631.5425
+            ],
+            "runs_median_total_us": [
+              635.3635,
+              637.776,
+              643.879
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SCAN a1",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 54011
+            },
+            "median_prepare_us": 10.1605,
+            "median_execute_us": 995.261,
+            "median_total_us": 1004.9995,
+            "runs_median_prepare_us": [
+              10.3465,
+              10.1605,
+              9.703
+            ],
+            "runs_median_execute_us": [
+              988.7905,
+              995.261,
+              996.554
+            ],
+            "runs_median_total_us": [
+              998.9395,
+              1004.9995,
+              1005.8875
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SCAN a1",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 30019
+            },
+            "median_prepare_us": 10.269,
+            "median_execute_us": 599.018,
+            "median_total_us": 609.015,
+            "runs_median_prepare_us": [
+              10.331,
+              10.269,
+              9.647
+            ],
+            "runs_median_execute_us": [
+              599.018,
+              597.9335,
+              604.2195
+            ],
+            "runs_median_total_us": [
+              609.015,
+              608.0715,
+              614.1025
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 3001,
+        "memo_states": 4,
+        "greedy_ns": [
+          19033,
+          19161,
+          18939
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          745067,
+          738718,
+          737311
+        ],
+        "counts": {
+          "seed+road+tag": 3000,
+          "seed+tag": 1,
+          "seed+road": 3000,
+          "road+tag": 3000,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "sqlite",
+      "matched": false,
+      "hot": "tag",
+      "miss": false,
+      "output": 3000,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 42010
+            },
+            "median_prepare_us": 12.1125,
+            "median_execute_us": 779.082,
+            "median_total_us": 791.763,
+            "runs_median_prepare_us": [
+              11.9055,
+              12.6185,
+              12.1125
+            ],
+            "runs_median_execute_us": [
+              779.082,
+              777.5465,
+              779.3625
+            ],
+            "runs_median_total_us": [
+              791.763,
+              792.215,
+              790.2425
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 33019
+            },
+            "median_prepare_us": 10.0495,
+            "median_execute_us": 667.1745,
+            "median_total_us": 676.9765,
+            "runs_median_prepare_us": [
+              9.9085,
+              10.2675,
+              10.0495
+            ],
+            "runs_median_execute_us": [
+              667.1745,
+              681.859,
+              665.573
+            ],
+            "runs_median_total_us": [
+              676.9765,
+              692.0895,
+              675.3895
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 57011
+            },
+            "median_prepare_us": 9.872,
+            "median_execute_us": 1044.5545,
+            "median_total_us": 1054.757,
+            "runs_median_prepare_us": [
+              9.8635,
+              10.2965,
+              9.872
+            ],
+            "runs_median_execute_us": [
+              1044.635,
+              1044.5545,
+              1043.5865
+            ],
+            "runs_median_total_us": [
+              1054.757,
+              1055.235,
+              1053.858
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 3001,
+        "memo_states": 4,
+        "greedy_ns": [
+          20150,
+          22074,
+          26302
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          384490,
+          391572,
+          413128
+        ],
+        "counts": {
+          "seed+road+tag": 3000,
+          "seed+tag": 3000,
+          "seed+road": 1,
+          "road+tag": 3000,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        819333,
+        832322,
+        849554
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 1 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 3000 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 33018
+            },
+            "median_prepare_us": 11.6845,
+            "median_execute_us": 667.0,
+            "median_total_us": 679.113,
+            "runs_median_prepare_us": [
+              11.3985,
+              11.738,
+              11.6845
+            ],
+            "runs_median_execute_us": [
+              667.0,
+              670.476,
+              662.114
+            ],
+            "runs_median_total_us": [
+              679.113,
+              684.569,
+              673.5725
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SCAN a2",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 30019
+            },
+            "median_prepare_us": 9.9765,
+            "median_execute_us": 632.3275,
+            "median_total_us": 643.2975,
+            "runs_median_prepare_us": [
+              9.875,
+              10.5005,
+              9.9765
+            ],
+            "runs_median_execute_us": [
+              633.3225,
+              632.3275,
+              628.0305
+            ],
+            "runs_median_total_us": [
+              643.2975,
+              643.871,
+              638.0455
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SCAN a2",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 54011
+            },
+            "median_prepare_us": 9.81,
+            "median_execute_us": 1023.888,
+            "median_total_us": 1034.5115,
+            "runs_median_prepare_us": [
+              9.539,
+              10.0645,
+              9.81
+            ],
+            "runs_median_execute_us": [
+              1024.94,
+              1023.888,
+              1016.756
+            ],
+            "runs_median_total_us": [
+              1034.903,
+              1034.5115,
+              1026.2855
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 3001,
+        "memo_states": 4,
+        "greedy_ns": [
+          18745,
+          18047,
+          20796
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          362706,
+          359995,
+          366991
+        ],
+        "counts": {
+          "seed+road+tag": 3000,
+          "seed+tag": 3000,
+          "seed+road": 1,
+          "road+tag": 3000,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "sqlite",
+      "matched": false,
+      "hot": "road",
+      "miss": true,
+      "output": 0,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 15009
+            },
+            "median_prepare_us": 9.176,
+            "median_execute_us": 318.5255,
+            "median_total_us": 328.5,
+            "runs_median_prepare_us": [
+              9.176,
+              9.088,
+              9.2695
+            ],
+            "runs_median_execute_us": [
+              317.267,
+              318.8605,
+              318.5255
+            ],
+            "runs_median_total_us": [
+              326.5635,
+              328.5,
+              332.156
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 24011
+            },
+            "median_prepare_us": 8.517,
+            "median_execute_us": 363.538,
+            "median_total_us": 371.9635,
+            "runs_median_prepare_us": [
+              8.113,
+              8.582,
+              8.517
+            ],
+            "runs_median_execute_us": [
+              363.001,
+              368.376,
+              363.538
+            ],
+            "runs_median_total_us": [
+              371.871,
+              376.7085,
+              371.9635
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 8.457,
+            "median_execute_us": 2.269,
+            "median_total_us": 10.787,
+            "runs_median_prepare_us": [
+              8.1495,
+              8.457,
+              8.697
+            ],
+            "runs_median_execute_us": [
+              2.1795,
+              2.269,
+              2.2835
+            ],
+            "runs_median_total_us": [
+              10.218,
+              10.787,
+              10.883
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          20669,
+          20246,
+          20346
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          606444,
+          616571,
+          610395
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 0,
+          "seed+road": 3000,
+          "road+tag": 0,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        810857,
+        810558,
+        806045
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 3000 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 1 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 8.8815,
+            "median_execute_us": 2.184,
+            "median_total_us": 11.117,
+            "runs_median_prepare_us": [
+              8.593,
+              9.0485,
+              8.8815
+            ],
+            "runs_median_execute_us": [
+              2.1175,
+              2.184,
+              2.29
+            ],
+            "runs_median_total_us": [
+              10.7485,
+              11.117,
+              11.122
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SCAN a1",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 21011
+            },
+            "median_prepare_us": 7.9335,
+            "median_execute_us": 338.4405,
+            "median_total_us": 346.471,
+            "runs_median_prepare_us": [
+              7.924,
+              8.211,
+              7.9335
+            ],
+            "runs_median_execute_us": [
+              338.5235,
+              338.434,
+              338.4405
+            ],
+            "runs_median_total_us": [
+              346.186,
+              346.664,
+              346.471
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SCAN a1",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 13
+            },
+            "median_prepare_us": 8.1815,
+            "median_execute_us": 2.205,
+            "median_total_us": 10.412,
+            "runs_median_prepare_us": [
+              7.9375,
+              8.285,
+              8.1815
+            ],
+            "runs_median_execute_us": [
+              2.0875,
+              2.205,
+              2.3475
+            ],
+            "runs_median_total_us": [
+              10.0505,
+              10.525,
+              10.412
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          16878,
+          16832,
+          16808
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          596681,
+          591072,
+          587068
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 0,
+          "seed+road": 3000,
+          "road+tag": 0,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "sqlite",
+      "matched": false,
+      "hot": "tag",
+      "miss": true,
+      "output": 0,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 9009
+            },
+            "median_prepare_us": 9.6385,
+            "median_execute_us": 109.2205,
+            "median_total_us": 119.5825,
+            "runs_median_prepare_us": [
+              9.826,
+              9.6385,
+              9.4715
+            ],
+            "runs_median_execute_us": [
+              109.2205,
+              109.199,
+              110.8075
+            ],
+            "runs_median_total_us": [
+              119.286,
+              119.5825,
+              120.619
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 8.471,
+            "median_execute_us": 2.24,
+            "median_total_us": 10.743,
+            "runs_median_prepare_us": [
+              8.471,
+              8.73,
+              8.232
+            ],
+            "runs_median_execute_us": [
+              2.2695,
+              2.24,
+              2.146
+            ],
+            "runs_median_total_us": [
+              10.743,
+              11.041,
+              10.359
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 24011
+            },
+            "median_prepare_us": 8.3295,
+            "median_execute_us": 366.2755,
+            "median_total_us": 374.9695,
+            "runs_median_prepare_us": [
+              8.3295,
+              8.6645,
+              8.0545
+            ],
+            "runs_median_execute_us": [
+              366.2755,
+              366.305,
+              365.917
+            ],
+            "runs_median_total_us": [
+              375.2065,
+              374.9695,
+              374.064
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          19324,
+          19116,
+          19372
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          234096,
+          248895,
+          232823
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 3000,
+          "seed+road": 0,
+          "road+tag": 0,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        804732,
+        806461,
+        826406
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 1 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 3000 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 9.053,
+            "median_execute_us": 2.2105,
+            "median_total_us": 11.298,
+            "runs_median_prepare_us": [
+              9.0135,
+              9.1285,
+              9.053
+            ],
+            "runs_median_execute_us": [
+              2.2105,
+              2.2525,
+              2.136
+            ],
+            "runs_median_total_us": [
+              11.298,
+              11.3315,
+              11.1105
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SCAN a2",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 13
+            },
+            "median_prepare_us": 8.181,
+            "median_execute_us": 2.198,
+            "median_total_us": 10.392,
+            "runs_median_prepare_us": [
+              8.181,
+              8.388,
+              8.169
+            ],
+            "runs_median_execute_us": [
+              2.213,
+              2.198,
+              2.157
+            ],
+            "runs_median_total_us": [
+              10.392,
+              10.596,
+              10.2745
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SCAN a2",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 21011
+            },
+            "median_prepare_us": 8.256,
+            "median_execute_us": 337.8185,
+            "median_total_us": 346.5595,
+            "runs_median_prepare_us": [
+              8.256,
+              8.3075,
+              7.9725
+            ],
+            "runs_median_execute_us": [
+              337.513,
+              338.365,
+              337.8185
+            ],
+            "runs_median_total_us": [
+              347.4595,
+              346.5595,
+              346.021
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          16807,
+          16652,
+          16745
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          246067,
+          259049,
+          251799
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 3000,
+          "seed+road": 0,
+          "road+tag": 0,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "sqlite",
+      "matched": true,
+      "hot": "road",
+      "miss": false,
+      "output": 1500,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 28509
+            },
+            "median_prepare_us": 10.6055,
+            "median_execute_us": 519.7575,
+            "median_total_us": 529.5445,
+            "runs_median_prepare_us": [
+              10.2715,
+              10.6055,
+              11.1495
+            ],
+            "runs_median_execute_us": [
+              519.7575,
+              518.178,
+              523.77
+            ],
+            "runs_median_total_us": [
+              529.5445,
+              528.219,
+              536.673
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 28512
+            },
+            "median_prepare_us": 9.485,
+            "median_execute_us": 488.058,
+            "median_total_us": 497.719,
+            "runs_median_prepare_us": [
+              9.197,
+              9.485,
+              9.6215
+            ],
+            "runs_median_execute_us": [
+              486.793,
+              488.5525,
+              488.058
+            ],
+            "runs_median_total_us": [
+              495.909,
+              498.1345,
+              497.719
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 16520
+            },
+            "median_prepare_us": 9.3875,
+            "median_execute_us": 293.794,
+            "median_total_us": 304.3135,
+            "runs_median_prepare_us": [
+              9.2365,
+              9.629,
+              9.3875
+            ],
+            "runs_median_execute_us": [
+              291.8205,
+              295.213,
+              293.794
+            ],
+            "runs_median_total_us": [
+              301.2175,
+              304.3135,
+              304.6915
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 1501,
+        "memo_states": 4,
+        "greedy_ns": [
+          19008,
+          19442,
+          19237
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          470361,
+          480218,
+          459585
+        ],
+        "counts": {
+          "seed+road+tag": 1500,
+          "seed+tag": 1,
+          "seed+road": 1500,
+          "road+tag": 2999,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        860421,
+        839596,
+        847582
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 2 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 2 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 27012
+            },
+            "median_prepare_us": 10.2045,
+            "median_execute_us": 470.735,
+            "median_total_us": 480.7945,
+            "runs_median_prepare_us": [
+              10.2045,
+              10.324,
+              10.2025
+            ],
+            "runs_median_execute_us": [
+              470.735,
+              470.2785,
+              475.528
+            ],
+            "runs_median_total_us": [
+              480.6,
+              480.7945,
+              485.9185
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 28512
+            },
+            "median_prepare_us": 9.112,
+            "median_execute_us": 483.446,
+            "median_total_us": 493.6755,
+            "runs_median_prepare_us": [
+              9.1135,
+              9.004,
+              9.112
+            ],
+            "runs_median_execute_us": [
+              483.446,
+              485.237,
+              482.4485
+            ],
+            "runs_median_total_us": [
+              493.6755,
+              494.4655,
+              491.4595
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 16520
+            },
+            "median_prepare_us": 9.3265,
+            "median_execute_us": 293.919,
+            "median_total_us": 302.738,
+            "runs_median_prepare_us": [
+              9.041,
+              9.3265,
+              9.3315
+            ],
+            "runs_median_execute_us": [
+              293.919,
+              290.7645,
+              294.427
+            ],
+            "runs_median_total_us": [
+              302.738,
+              300.637,
+              303.062
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 1501,
+        "memo_states": 4,
+        "greedy_ns": [
+          18065,
+          17395,
+          17425
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          447848,
+          444089,
+          442030
+        ],
+        "counts": {
+          "seed+road+tag": 1500,
+          "seed+tag": 1,
+          "seed+road": 1500,
+          "road+tag": 2999,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "sqlite",
+      "matched": true,
+      "hot": "tag",
+      "miss": false,
+      "output": 1500,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 25511
+            },
+            "median_prepare_us": 10.593,
+            "median_execute_us": 423.4435,
+            "median_total_us": 433.838,
+            "runs_median_prepare_us": [
+              10.353,
+              10.8165,
+              10.593
+            ],
+            "runs_median_execute_us": [
+              423.849,
+              423.4435,
+              420.051
+            ],
+            "runs_median_total_us": [
+              433.838,
+              435.8585,
+              430.5965
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 16520
+            },
+            "median_prepare_us": 9.451,
+            "median_execute_us": 309.1135,
+            "median_total_us": 318.39,
+            "runs_median_prepare_us": [
+              9.4655,
+              9.451,
+              9.338
+            ],
+            "runs_median_execute_us": [
+              309.1135,
+              310.222,
+              309.037
+            ],
+            "runs_median_total_us": [
+              318.39,
+              319.2735,
+              318.06
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 28512
+            },
+            "median_prepare_us": 9.3895,
+            "median_execute_us": 494.0735,
+            "median_total_us": 504.2305,
+            "runs_median_prepare_us": [
+              9.432,
+              9.2125,
+              9.3895
+            ],
+            "runs_median_execute_us": [
+              494.0735,
+              497.0875,
+              492.4215
+            ],
+            "runs_median_total_us": [
+              504.2305,
+              506.1765,
+              501.665
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 1501,
+        "memo_states": 4,
+        "greedy_ns": [
+          20666,
+          20652,
+          19530
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          277503,
+          274772,
+          268596
+        ],
+        "counts": {
+          "seed+road+tag": 1500,
+          "seed+tag": 1500,
+          "seed+road": 1,
+          "road+tag": 2999,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        851313,
+        866466,
+        887337
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 2 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 2 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 16519
+            },
+            "median_prepare_us": 10.4045,
+            "median_execute_us": 307.1475,
+            "median_total_us": 318.627,
+            "runs_median_prepare_us": [
+              10.4045,
+              10.0005,
+              10.4145
+            ],
+            "runs_median_execute_us": [
+              308.4335,
+              307.1475,
+              305.3485
+            ],
+            "runs_median_total_us": [
+              320.756,
+              318.627,
+              315.7435
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 16520
+            },
+            "median_prepare_us": 9.346,
+            "median_execute_us": 306.3965,
+            "median_total_us": 316.677,
+            "runs_median_prepare_us": [
+              9.4275,
+              8.9375,
+              9.346
+            ],
+            "runs_median_execute_us": [
+              306.3965,
+              307.4405,
+              304.384
+            ],
+            "runs_median_total_us": [
+              316.693,
+              316.677,
+              314.1065
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 28512
+            },
+            "median_prepare_us": 9.1885,
+            "median_execute_us": 498.39,
+            "median_total_us": 507.6335,
+            "runs_median_prepare_us": [
+              9.3175,
+              9.1575,
+              9.1885
+            ],
+            "runs_median_execute_us": [
+              497.5565,
+              501.712,
+              498.39
+            ],
+            "runs_median_total_us": [
+              507.0895,
+              510.659,
+              507.6335
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 1501,
+        "memo_states": 4,
+        "greedy_ns": [
+          17686,
+          16771,
+          17152
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          248046,
+          248263,
+          248808
+        ],
+        "counts": {
+          "seed+road+tag": 1500,
+          "seed+tag": 1500,
+          "seed+road": 1,
+          "road+tag": 2999,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "sqlite",
+      "matched": true,
+      "hot": "road",
+      "miss": true,
+      "output": 0,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 12009
+            },
+            "median_prepare_us": 8.948,
+            "median_execute_us": 215.8525,
+            "median_total_us": 225.2535,
+            "runs_median_prepare_us": [
+              8.734,
+              8.948,
+              8.996
+            ],
+            "runs_median_execute_us": [
+              215.8525,
+              214.868,
+              215.991
+            ],
+            "runs_median_total_us": [
+              225.2535,
+              224.1075,
+              225.643
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12012
+            },
+            "median_prepare_us": 8.248,
+            "median_execute_us": 186.4065,
+            "median_total_us": 195.0595,
+            "runs_median_prepare_us": [
+              8.248,
+              8.062,
+              8.318
+            ],
+            "runs_median_execute_us": [
+              186.4065,
+              185.4655,
+              186.723
+            ],
+            "runs_median_total_us": [
+              195.6195,
+              193.6745,
+              195.0595
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 8.221,
+            "median_execute_us": 2.2315,
+            "median_total_us": 10.3855,
+            "runs_median_prepare_us": [
+              8.221,
+              8.006,
+              8.362
+            ],
+            "runs_median_execute_us": [
+              2.1315,
+              2.292,
+              2.2315
+            ],
+            "runs_median_total_us": [
+              10.3855,
+              10.3765,
+              10.6495
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          20697,
+          20747,
+          19190
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          394508,
+          391126,
+          380064
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 0,
+          "seed+road": 1500,
+          "road+tag": 1500,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        854561,
+        850839,
+        844458
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 2 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 2 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 10512
+            },
+            "median_prepare_us": 8.851,
+            "median_execute_us": 178.978,
+            "median_total_us": 188.036,
+            "runs_median_prepare_us": [
+              8.76,
+              8.851,
+              9.0545
+            ],
+            "runs_median_execute_us": [
+              179.6935,
+              178.978,
+              178.1955
+            ],
+            "runs_median_total_us": [
+              188.6775,
+              188.036,
+              187.2
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12012
+            },
+            "median_prepare_us": 8.215,
+            "median_execute_us": 185.262,
+            "median_total_us": 193.6175,
+            "runs_median_prepare_us": [
+              8.0945,
+              8.215,
+              8.351
+            ],
+            "runs_median_execute_us": [
+              187.1695,
+              184.049,
+              185.262
+            ],
+            "runs_median_total_us": [
+              195.378,
+              192.494,
+              193.6175
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 8.3655,
+            "median_execute_us": 2.181,
+            "median_total_us": 10.496,
+            "runs_median_prepare_us": [
+              8.106,
+              8.3795,
+              8.3655
+            ],
+            "runs_median_execute_us": [
+              2.181,
+              2.1695,
+              2.2645
+            ],
+            "runs_median_total_us": [
+              10.2585,
+              10.496,
+              10.6815
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          16613,
+          16655,
+          16395
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          377654,
+          375151,
+          370855
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 0,
+          "seed+road": 1500,
+          "road+tag": 1500,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "sqlite",
+      "matched": true,
+      "hot": "tag",
+      "miss": true,
+      "output": 0,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 2999,
+              "reprepares": 0,
+              "vm_steps": 9009
+            },
+            "median_prepare_us": 8.9055,
+            "median_execute_us": 108.7495,
+            "median_total_us": 118.566,
+            "runs_median_prepare_us": [
+              9.532,
+              8.882,
+              8.9055
+            ],
+            "runs_median_execute_us": [
+              109.106,
+              108.478,
+              108.7495
+            ],
+            "runs_median_total_us": [
+              118.761,
+              117.8395,
+              118.566
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 8.268,
+            "median_execute_us": 2.218,
+            "median_total_us": 10.397,
+            "runs_median_prepare_us": [
+              8.482,
+              8.112,
+              8.268
+            ],
+            "runs_median_execute_us": [
+              2.3505,
+              2.218,
+              2.1625
+            ],
+            "runs_median_total_us": [
+              10.816,
+              10.3435,
+              10.397
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12012
+            },
+            "median_prepare_us": 8.0945,
+            "median_execute_us": 182.7285,
+            "median_total_us": 191.006,
+            "runs_median_prepare_us": [
+              8.418,
+              8.0945,
+              7.967
+            ],
+            "runs_median_execute_us": [
+              182.7285,
+              182.5825,
+              182.7295
+            ],
+            "runs_median_total_us": [
+              191.006,
+              190.719,
+              191.285
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          19913,
+          18594,
+          18767
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          210235,
+          198051,
+          200583
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 1500,
+          "seed+road": 0,
+          "road+tag": 1500,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        843272,
+        852410,
+        844950
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 2 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 2 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 8.834,
+            "median_execute_us": 2.1065,
+            "median_total_us": 10.9405,
+            "runs_median_prepare_us": [
+              9.2685,
+              8.834,
+              8.675
+            ],
+            "runs_median_execute_us": [
+              2.202,
+              2.1065,
+              2.0575
+            ],
+            "runs_median_total_us": [
+              11.447,
+              10.9405,
+              10.688
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 8.133,
+            "median_execute_us": 2.044,
+            "median_total_us": 10.1645,
+            "runs_median_prepare_us": [
+              8.375,
+              8.133,
+              7.974
+            ],
+            "runs_median_execute_us": [
+              2.2,
+              2.0385,
+              2.044
+            ],
+            "runs_median_total_us": [
+              10.6195,
+              10.1645,
+              10.016
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE TEMP B-TREE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "autoindex_rows": 0,
+              "fullscan_steps": 0,
+              "reprepares": 0,
+              "vm_steps": 12012
+            },
+            "median_prepare_us": 8.1495,
+            "median_execute_us": 183.4225,
+            "median_total_us": 191.742,
+            "runs_median_prepare_us": [
+              8.476,
+              8.1495,
+              7.949
+            ],
+            "runs_median_execute_us": [
+              183.688,
+              182.694,
+              183.4225
+            ],
+            "runs_median_total_us": [
+              192.342,
+              190.698,
+              191.742
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          15773,
+          16934,
+          16238
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          184934,
+          187959,
+          183423
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 1500,
+          "seed+road": 0,
+          "road+tag": 1500,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "turso",
+      "matched": false,
+      "hot": "road",
+      "miss": false,
+      "output": 3000,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN road AS a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 6000,
+              "fullscan_steps": 2999,
+              "rows_read": 6000,
+              "vm_steps": 36009
+            },
+            "median_prepare_us": 62.49,
+            "median_execute_us": 2011.0725,
+            "median_total_us": 2071.881,
+            "runs_median_prepare_us": [
+              61.4685,
+              64.556,
+              62.49
+            ],
+            "runs_median_execute_us": [
+              2082.8485,
+              1995.5865,
+              2011.0725
+            ],
+            "runs_median_total_us": [
+              2145.335,
+              2062.3805,
+              2071.881
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 3001,
+              "fullscan_steps": 0,
+              "rows_read": 6000,
+              "vm_steps": 33012
+            },
+            "median_prepare_us": 56.049,
+            "median_execute_us": 1889.9485,
+            "median_total_us": 1948.189,
+            "runs_median_prepare_us": [
+              54.377,
+              56.438,
+              56.049
+            ],
+            "runs_median_execute_us": [
+              1952.0945,
+              1888.0445,
+              1889.9485
+            ],
+            "runs_median_total_us": [
+              2005.485,
+              1948.189,
+              1946.4295
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 2,
+              "fullscan_steps": 0,
+              "rows_read": 3001,
+              "vm_steps": 18017
+            },
+            "median_prepare_us": 55.52,
+            "median_execute_us": 678.6175,
+            "median_total_us": 735.827,
+            "runs_median_prepare_us": [
+              55.52,
+              57.9855,
+              55.5
+            ],
+            "runs_median_execute_us": [
+              683.169,
+              674.596,
+              678.6175
+            ],
+            "runs_median_total_us": [
+              739.936,
+              733.943,
+              735.827
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 3001,
+        "memo_states": 4,
+        "greedy_ns": [
+          24522,
+          28191,
+          23053
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          1854017,
+          1872535,
+          1863620
+        ],
+        "counts": {
+          "seed+road+tag": 3000,
+          "seed+tag": 1,
+          "seed+road": 3000,
+          "road+tag": 3000,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        1293272,
+        1304103,
+        1325540
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 3000 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 1 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SCAN road AS a1",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 2999,
+              "rows_read": 3002,
+              "vm_steps": 24016
+            },
+            "median_prepare_us": 67.206,
+            "median_execute_us": 745.2975,
+            "median_total_us": 812.5415,
+            "runs_median_prepare_us": [
+              66.6065,
+              67.206,
+              69.4275
+            ],
+            "runs_median_execute_us": [
+              748.6035,
+              745.2975,
+              737.8265
+            ],
+            "runs_median_total_us": [
+              815.1085,
+              812.5415,
+              811.3915
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SCAN road AS a1",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 3000,
+              "fullscan_steps": 2999,
+              "rows_read": 6001,
+              "vm_steps": 39011
+            },
+            "median_prepare_us": 58.367,
+            "median_execute_us": 1960.8775,
+            "median_total_us": 2019.8135,
+            "runs_median_prepare_us": [
+              58.2975,
+              58.367,
+              60.397
+            ],
+            "runs_median_execute_us": [
+              2001.16,
+              1956.825,
+              1960.8775
+            ],
+            "runs_median_total_us": [
+              2060.084,
+              2017.494,
+              2019.8135
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SCAN road AS a1",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 2999,
+              "rows_read": 3002,
+              "vm_steps": 24016
+            },
+            "median_prepare_us": 59.068,
+            "median_execute_us": 748.6835,
+            "median_total_us": 808.23,
+            "runs_median_prepare_us": [
+              59.068,
+              58.837,
+              60.4435
+            ],
+            "runs_median_execute_us": [
+              753.6815,
+              746.684,
+              748.6835
+            ],
+            "runs_median_total_us": [
+              812.7315,
+              808.23,
+              807.4375
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 3001,
+        "memo_states": 4,
+        "greedy_ns": [
+          23508,
+          22390,
+          23375
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          1933924,
+          1909460,
+          1921385
+        ],
+        "counts": {
+          "seed+road+tag": 3000,
+          "seed+tag": 1,
+          "seed+road": 3000,
+          "road+tag": 3000,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "turso",
+      "matched": false,
+      "hot": "tag",
+      "miss": false,
+      "output": 3000,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN road AS a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 3001,
+              "fullscan_steps": 2999,
+              "rows_read": 5999,
+              "vm_steps": 27011
+            },
+            "median_prepare_us": 59.1665,
+            "median_execute_us": 855.676,
+            "median_total_us": 914.104,
+            "runs_median_prepare_us": [
+              58.5475,
+              59.1665,
+              60.6045
+            ],
+            "runs_median_execute_us": [
+              854.2395,
+              855.676,
+              859.8915
+            ],
+            "runs_median_total_us": [
+              914.104,
+              913.746,
+              919.053
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 2,
+              "fullscan_steps": 0,
+              "rows_read": 3001,
+              "vm_steps": 18017
+            },
+            "median_prepare_us": 52.5325,
+            "median_execute_us": 671.9565,
+            "median_total_us": 724.555,
+            "runs_median_prepare_us": [
+              51.248,
+              52.5325,
+              53.533
+            ],
+            "runs_median_execute_us": [
+              671.683,
+              673.3915,
+              671.9565
+            ],
+            "runs_median_total_us": [
+              721.7535,
+              726.915,
+              724.555
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 3001,
+              "fullscan_steps": 0,
+              "rows_read": 6000,
+              "vm_steps": 33012
+            },
+            "median_prepare_us": 51.966,
+            "median_execute_us": 1886.9385,
+            "median_total_us": 1941.9365,
+            "runs_median_prepare_us": [
+              50.2765,
+              51.966,
+              53.622
+            ],
+            "runs_median_execute_us": [
+              1886.9385,
+              1902.8325,
+              1883.04
+            ],
+            "runs_median_total_us": [
+              1941.9365,
+              1954.763,
+              1939.042
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 3001,
+        "memo_states": 4,
+        "greedy_ns": [
+          25328,
+          25732,
+          25487
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          657172,
+          682233,
+          648133
+        ],
+        "counts": {
+          "seed+road+tag": 3000,
+          "seed+tag": 3000,
+          "seed+road": 1,
+          "road+tag": 3000,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        1295313,
+        1343421,
+        1258707
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 1 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 3000 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SCAN tag AS a2",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 2999,
+              "rows_read": 3002,
+              "vm_steps": 24016
+            },
+            "median_prepare_us": 62.6085,
+            "median_execute_us": 740.431,
+            "median_total_us": 802.9075,
+            "runs_median_prepare_us": [
+              63.879,
+              61.1095,
+              62.6085
+            ],
+            "runs_median_execute_us": [
+              746.5045,
+              740.431,
+              739.0505
+            ],
+            "runs_median_total_us": [
+              813.2595,
+              802.9075,
+              802.428
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SCAN tag AS a2",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 2999,
+              "rows_read": 3002,
+              "vm_steps": 24016
+            },
+            "median_prepare_us": 57.163,
+            "median_execute_us": 739.739,
+            "median_total_us": 793.328,
+            "runs_median_prepare_us": [
+              56.9165,
+              57.163,
+              57.6095
+            ],
+            "runs_median_execute_us": [
+              739.739,
+              725.7355,
+              743.016
+            ],
+            "runs_median_total_us": [
+              793.328,
+              784.542,
+              798.75
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SCAN tag AS a2",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 3000,
+              "fullscan_steps": 2999,
+              "rows_read": 6001,
+              "vm_steps": 39011
+            },
+            "median_prepare_us": 57.546,
+            "median_execute_us": 1992.8025,
+            "median_total_us": 2051.327,
+            "runs_median_prepare_us": [
+              57.1125,
+              57.546,
+              58.983
+            ],
+            "runs_median_execute_us": [
+              2041.126,
+              1985.1415,
+              1992.8025
+            ],
+            "runs_median_total_us": [
+              2101.434,
+              2043.155,
+              2051.327
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 3001,
+        "memo_states": 4,
+        "greedy_ns": [
+          22127,
+          22826,
+          20897
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          750565,
+          741896,
+          778839
+        ],
+        "counts": {
+          "seed+road+tag": 3000,
+          "seed+tag": 3000,
+          "seed+road": 1,
+          "road+tag": 3000,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "turso",
+      "matched": false,
+      "hot": "road",
+      "miss": true,
+      "output": 0,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN road AS a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 6000,
+              "fullscan_steps": 2999,
+              "rows_read": 3000,
+              "vm_steps": 15009
+            },
+            "median_prepare_us": 45.9885,
+            "median_execute_us": 1156.2085,
+            "median_total_us": 1202.3075,
+            "runs_median_prepare_us": [
+              47.787,
+              44.843,
+              45.9885
+            ],
+            "runs_median_execute_us": [
+              1156.2085,
+              1171.432,
+              1152.8485
+            ],
+            "runs_median_total_us": [
+              1202.3075,
+              1218.552,
+              1199.3185
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 3001,
+              "fullscan_steps": 0,
+              "rows_read": 3000,
+              "vm_steps": 12012
+            },
+            "median_prepare_us": 39.17,
+            "median_execute_us": 1067.915,
+            "median_total_us": 1106.598,
+            "runs_median_prepare_us": [
+              39.17,
+              38.947,
+              39.9355
+            ],
+            "runs_median_execute_us": [
+              1067.915,
+              1077.074,
+              1061.2905
+            ],
+            "runs_median_total_us": [
+              1106.598,
+              1115.985,
+              1100.847
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 40.245,
+            "median_execute_us": 3.7915,
+            "median_total_us": 44.692,
+            "runs_median_prepare_us": [
+              41.2415,
+              40.245,
+              40.0005
+            ],
+            "runs_median_execute_us": [
+              3.7915,
+              3.7015,
+              3.834
+            ],
+            "runs_median_total_us": [
+              44.8415,
+              43.9935,
+              44.692
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          22997,
+          24189,
+          23879
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          1603715,
+          1612222,
+          1662226
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 0,
+          "seed+road": 3000,
+          "road+tag": 0,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        1387374,
+        1369624,
+        1271715
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 3000 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 1 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SCAN road AS a1",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 50.3885,
+            "median_execute_us": 3.7645,
+            "median_total_us": 53.9535,
+            "runs_median_prepare_us": [
+              50.3885,
+              49.4205,
+              50.6125
+            ],
+            "runs_median_execute_us": [
+              3.7665,
+              3.7645,
+              3.6115
+            ],
+            "runs_median_total_us": [
+              53.9535,
+              53.258,
+              54.2135
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SCAN road AS a1",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 3000,
+              "fullscan_steps": 2999,
+              "rows_read": 3001,
+              "vm_steps": 18011
+            },
+            "median_prepare_us": 41.6415,
+            "median_execute_us": 1139.5905,
+            "median_total_us": 1183.275,
+            "runs_median_prepare_us": [
+              42.629,
+              41.166,
+              41.6415
+            ],
+            "runs_median_execute_us": [
+              1139.5905,
+              1149.4375,
+              1134.063
+            ],
+            "runs_median_total_us": [
+              1183.275,
+              1191.1915,
+              1173.853
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SCAN road AS a1",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 42.9505,
+            "median_execute_us": 3.8035,
+            "median_total_us": 46.7475,
+            "runs_median_prepare_us": [
+              43.7315,
+              42.797,
+              42.9505
+            ],
+            "runs_median_execute_us": [
+              3.8035,
+              3.7675,
+              3.892
+            ],
+            "runs_median_total_us": [
+              47.4815,
+              46.6845,
+              46.7475
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          22450,
+          21324,
+          20733
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          1754212,
+          1760393,
+          1755053
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 0,
+          "seed+road": 3000,
+          "road+tag": 0,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "turso",
+      "matched": false,
+      "hot": "tag",
+      "miss": true,
+      "output": 0,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN road AS a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 3000,
+              "fullscan_steps": 2999,
+              "rows_read": 3000,
+              "vm_steps": 9009
+            },
+            "median_prepare_us": 44.493,
+            "median_execute_us": 186.338,
+            "median_total_us": 231.2065,
+            "runs_median_prepare_us": [
+              44.4215,
+              44.493,
+              44.6005
+            ],
+            "runs_median_execute_us": [
+              185.399,
+              186.338,
+              186.4575
+            ],
+            "runs_median_total_us": [
+              229.82,
+              231.2065,
+              233.191
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 38.985,
+            "median_execute_us": 3.883,
+            "median_total_us": 42.7065,
+            "runs_median_prepare_us": [
+              39.0095,
+              38.773,
+              38.985
+            ],
+            "runs_median_execute_us": [
+              3.931,
+              3.883,
+              3.8025
+            ],
+            "runs_median_total_us": [
+              42.9565,
+              42.6205,
+              42.7065
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 3001,
+              "fullscan_steps": 0,
+              "rows_read": 3000,
+              "vm_steps": 12012
+            },
+            "median_prepare_us": 38.4515,
+            "median_execute_us": 1066.474,
+            "median_total_us": 1105.593,
+            "runs_median_prepare_us": [
+              38.207,
+              38.4515,
+              38.87
+            ],
+            "runs_median_execute_us": [
+              1066.474,
+              1064.866,
+              1099.9635
+            ],
+            "runs_median_total_us": [
+              1103.9835,
+              1105.593,
+              1137.5745
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          25687,
+          21627,
+          22626
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          605733,
+          543504,
+          599290
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 3000,
+          "seed+road": 0,
+          "road+tag": 0,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        1336713,
+        1245110,
+        1260756
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 1 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 3000 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SCAN tag AS a2",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 45.604,
+            "median_execute_us": 3.7035,
+            "median_total_us": 49.352,
+            "runs_median_prepare_us": [
+              46.0675,
+              45.494,
+              45.604
+            ],
+            "runs_median_execute_us": [
+              3.7035,
+              3.6335,
+              3.748
+            ],
+            "runs_median_total_us": [
+              49.71,
+              48.916,
+              49.352
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SCAN tag AS a2",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 41.7145,
+            "median_execute_us": 3.6685,
+            "median_total_us": 45.3305,
+            "runs_median_prepare_us": [
+              42.0225,
+              40.274,
+              41.7145
+            ],
+            "runs_median_execute_us": [
+              3.555,
+              3.6685,
+              3.703
+            ],
+            "runs_median_total_us": [
+              45.5605,
+              43.7325,
+              45.3305
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SCAN tag AS a2",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 3000,
+            "counters": {
+              "btree_seeks": 3000,
+              "fullscan_steps": 2999,
+              "rows_read": 3001,
+              "vm_steps": 18011
+            },
+            "median_prepare_us": 41.2525,
+            "median_execute_us": 1146.2685,
+            "median_total_us": 1189.186,
+            "runs_median_prepare_us": [
+              41.976,
+              40.94,
+              41.2525
+            ],
+            "runs_median_execute_us": [
+              1136.2515,
+              1149.0445,
+              1146.2685
+            ],
+            "runs_median_total_us": [
+              1177.7235,
+              1189.186,
+              1189.448
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          23176,
+          20914,
+          20343
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          588981,
+          571628,
+          552143
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 3000,
+          "seed+road": 0,
+          "road+tag": 0,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "turso",
+      "matched": true,
+      "hot": "road",
+      "miss": false,
+      "output": 1500,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN road AS a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 4500,
+              "fullscan_steps": 2999,
+              "rows_read": 4500,
+              "vm_steps": 22509
+            },
+            "median_prepare_us": 54.119,
+            "median_execute_us": 1088.155,
+            "median_total_us": 1146.854,
+            "runs_median_prepare_us": [
+              54.119,
+              53.335,
+              55.4505
+            ],
+            "runs_median_execute_us": [
+              1088.155,
+              1093.6295,
+              1086.813
+            ],
+            "runs_median_total_us": [
+              1146.854,
+              1148.4785,
+              1142.5165
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 3001,
+              "vm_steps": 16513
+            },
+            "median_prepare_us": 48.524,
+            "median_execute_us": 935.591,
+            "median_total_us": 984.659,
+            "runs_median_prepare_us": [
+              48.524,
+              47.118,
+              48.5585
+            ],
+            "runs_median_execute_us": [
+              935.591,
+              934.773,
+              939.414
+            ],
+            "runs_median_total_us": [
+              984.659,
+              984.4585,
+              988.065
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 2,
+              "fullscan_steps": 0,
+              "rows_read": 1502,
+              "vm_steps": 9018
+            },
+            "median_prepare_us": 47.509,
+            "median_execute_us": 336.6675,
+            "median_total_us": 387.4005,
+            "runs_median_prepare_us": [
+              47.115,
+              47.509,
+              48.7485
+            ],
+            "runs_median_execute_us": [
+              332.6235,
+              339.147,
+              336.6675
+            ],
+            "runs_median_total_us": [
+              381.374,
+              387.9115,
+              387.4005
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 1501,
+        "memo_states": 4,
+        "greedy_ns": [
+          23564,
+          21006,
+          23955
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          1120456,
+          1122800,
+          1135427
+        ],
+        "counts": {
+          "seed+road+tag": 1500,
+          "seed+tag": 1,
+          "seed+road": 1500,
+          "road+tag": 2999,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        1244354,
+        1247970,
+        1359291
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 2 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 2 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 3001,
+              "vm_steps": 16513
+            },
+            "median_prepare_us": 47.8105,
+            "median_execute_us": 939.6255,
+            "median_total_us": 986.4185,
+            "runs_median_prepare_us": [
+              47.764,
+              48.922,
+              47.8105
+            ],
+            "runs_median_execute_us": [
+              932.381,
+              942.6385,
+              939.6255
+            ],
+            "runs_median_total_us": [
+              979.461,
+              990.1165,
+              986.4185
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 3001,
+              "vm_steps": 16513
+            },
+            "median_prepare_us": 46.5535,
+            "median_execute_us": 939.122,
+            "median_total_us": 985.3055,
+            "runs_median_prepare_us": [
+              46.5535,
+              46.221,
+              46.7025
+            ],
+            "runs_median_execute_us": [
+              935.7115,
+              939.485,
+              939.122
+            ],
+            "runs_median_total_us": [
+              980.9945,
+              985.3055,
+              987.6325
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 2,
+              "fullscan_steps": 0,
+              "rows_read": 1502,
+              "vm_steps": 9018
+            },
+            "median_prepare_us": 47.253,
+            "median_execute_us": 335.565,
+            "median_total_us": 383.079,
+            "runs_median_prepare_us": [
+              46.5985,
+              47.253,
+              48.2435
+            ],
+            "runs_median_execute_us": [
+              331.641,
+              335.565,
+              335.7355
+            ],
+            "runs_median_total_us": [
+              378.6965,
+              383.079,
+              383.4875
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 1501,
+        "memo_states": 4,
+        "greedy_ns": [
+          20276,
+          20574,
+          22952
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          1131300,
+          1059824,
+          1076864
+        ],
+        "counts": {
+          "seed+road+tag": 1500,
+          "seed+tag": 1,
+          "seed+road": 1500,
+          "road+tag": 2999,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "turso",
+      "matched": true,
+      "hot": "tag",
+      "miss": false,
+      "output": 1500,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN road AS a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 3001,
+              "fullscan_steps": 2999,
+              "rows_read": 4500,
+              "vm_steps": 18012
+            },
+            "median_prepare_us": 55.8445,
+            "median_execute_us": 517.5315,
+            "median_total_us": 571.9925,
+            "runs_median_prepare_us": [
+              54.35,
+              55.8445,
+              55.894
+            ],
+            "runs_median_execute_us": [
+              517.5315,
+              524.7935,
+              514.816
+            ],
+            "runs_median_total_us": [
+              571.9925,
+              581.1275,
+              569.7485
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 2,
+              "fullscan_steps": 0,
+              "rows_read": 1502,
+              "vm_steps": 9018
+            },
+            "median_prepare_us": 48.661,
+            "median_execute_us": 332.3995,
+            "median_total_us": 380.8315,
+            "runs_median_prepare_us": [
+              49.42,
+              48.627,
+              48.661
+            ],
+            "runs_median_execute_us": [
+              332.3995,
+              330.6875,
+              334.057
+            ],
+            "runs_median_total_us": [
+              380.8315,
+              379.609,
+              385.3695
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 3001,
+              "vm_steps": 16513
+            },
+            "median_prepare_us": 47.9505,
+            "median_execute_us": 929.6165,
+            "median_total_us": 978.4715,
+            "runs_median_prepare_us": [
+              47.9505,
+              48.698,
+              47.678
+            ],
+            "runs_median_execute_us": [
+              930.7455,
+              929.6165,
+              928.6705
+            ],
+            "runs_median_total_us": [
+              979.089,
+              977.6365,
+              978.4715
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 1501,
+        "memo_states": 4,
+        "greedy_ns": [
+          22117,
+          22183,
+          23965
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          527332,
+          547924,
+          545863
+        ],
+        "counts": {
+          "seed+road+tag": 1500,
+          "seed+tag": 1500,
+          "seed+road": 1,
+          "road+tag": 2999,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        1269333,
+        1280194,
+        1325592
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 2 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 2 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 2,
+              "fullscan_steps": 0,
+              "rows_read": 1502,
+              "vm_steps": 9018
+            },
+            "median_prepare_us": 48.0105,
+            "median_execute_us": 332.89,
+            "median_total_us": 379.794,
+            "runs_median_prepare_us": [
+              47.9615,
+              48.0105,
+              48.529
+            ],
+            "runs_median_execute_us": [
+              334.7025,
+              329.6465,
+              332.89
+            ],
+            "runs_median_total_us": [
+              384.0605,
+              376.8545,
+              379.794
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1,
+            "counters": {
+              "btree_seeks": 2,
+              "fullscan_steps": 0,
+              "rows_read": 1502,
+              "vm_steps": 9018
+            },
+            "median_prepare_us": 46.184,
+            "median_execute_us": 334.6315,
+            "median_total_us": 382.4075,
+            "runs_median_prepare_us": [
+              47.529,
+              45.1275,
+              46.184
+            ],
+            "runs_median_execute_us": [
+              334.9515,
+              333.473,
+              334.6315
+            ],
+            "runs_median_total_us": [
+              382.4075,
+              378.1875,
+              382.4835
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 3001,
+              "vm_steps": 16513
+            },
+            "median_prepare_us": 46.2185,
+            "median_execute_us": 931.134,
+            "median_total_us": 977.4065,
+            "runs_median_prepare_us": [
+              46.2185,
+              45.6875,
+              46.302
+            ],
+            "runs_median_execute_us": [
+              931.134,
+              933.1145,
+              928.737
+            ],
+            "runs_median_total_us": [
+              977.2895,
+              978.1855,
+              977.4065
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 1501,
+        "memo_states": 4,
+        "greedy_ns": [
+          21139,
+          20661,
+          21204
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          471206,
+          500461,
+          544947
+        ],
+        "counts": {
+          "seed+road+tag": 1500,
+          "seed+tag": 1500,
+          "seed+road": 1,
+          "road+tag": 2999,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "turso",
+      "matched": true,
+      "hot": "road",
+      "miss": true,
+      "output": 0,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN road AS a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 4500,
+              "fullscan_steps": 2999,
+              "rows_read": 3000,
+              "vm_steps": 12009
+            },
+            "median_prepare_us": 44.3985,
+            "median_execute_us": 677.1575,
+            "median_total_us": 722.1875,
+            "runs_median_prepare_us": [
+              44.3985,
+              45.679,
+              44.315
+            ],
+            "runs_median_execute_us": [
+              677.1575,
+              670.191,
+              680.3205
+            ],
+            "runs_median_total_us": [
+              722.1875,
+              714.6125,
+              723.697
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 1501,
+              "vm_steps": 6013
+            },
+            "median_prepare_us": 38.7225,
+            "median_execute_us": 539.9315,
+            "median_total_us": 578.3715,
+            "runs_median_prepare_us": [
+              38.5585,
+              38.7225,
+              39.8555
+            ],
+            "runs_median_execute_us": [
+              539.9315,
+              530.238,
+              540.1775
+            ],
+            "runs_median_total_us": [
+              578.3715,
+              569.917,
+              578.7615
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 39.0205,
+            "median_execute_us": 3.68,
+            "median_total_us": 42.626,
+            "runs_median_prepare_us": [
+              39.0205,
+              39.063,
+              38.76
+            ],
+            "runs_median_execute_us": [
+              3.678,
+              3.68,
+              3.6965
+            ],
+            "runs_median_total_us": [
+              42.626,
+              42.776,
+              42.275
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          25690,
+          19679,
+          19958
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          1046137,
+          1003354,
+          1005147
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 0,
+          "seed+road": 1500,
+          "road+tag": 1500,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        1344778,
+        1324212,
+        1299159
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 2 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 2 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 1501,
+              "vm_steps": 6013
+            },
+            "median_prepare_us": 39.7335,
+            "median_execute_us": 535.899,
+            "median_total_us": 577.3055,
+            "runs_median_prepare_us": [
+              39.7335,
+              40.397,
+              38.0625
+            ],
+            "runs_median_execute_us": [
+              535.899,
+              530.2625,
+              538.9885
+            ],
+            "runs_median_total_us": [
+              577.3055,
+              570.6155,
+              577.837
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 1501,
+              "vm_steps": 6013
+            },
+            "median_prepare_us": 38.5855,
+            "median_execute_us": 532.3995,
+            "median_total_us": 570.7605,
+            "runs_median_prepare_us": [
+              38.5855,
+              38.6745,
+              37.466
+            ],
+            "runs_median_execute_us": [
+              532.3995,
+              531.362,
+              538.437
+            ],
+            "runs_median_total_us": [
+              570.7605,
+              570.3035,
+              576.4835
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 38.2165,
+            "median_execute_us": 3.6585,
+            "median_total_us": 41.811,
+            "runs_median_prepare_us": [
+              39.0805,
+              38.2165,
+              38.028
+            ],
+            "runs_median_execute_us": [
+              3.6585,
+              3.6215,
+              3.7485
+            ],
+            "runs_median_total_us": [
+              42.683,
+              41.811,
+              41.634
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "tags",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          19648,
+          19271,
+          20535
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          1006110,
+          973280,
+          967620
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 0,
+          "seed+road": 1500,
+          "road+tag": 1500,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    },
+    {
+      "backend": "turso",
+      "matched": true,
+      "hot": "tag",
+      "miss": true,
+      "output": 0,
+      "before": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN road AS a1",
+              "SEARCH a0 USING INTEGER PRIMARY KEY (rowid=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              1,
+              0,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 3000,
+              "fullscan_steps": 2999,
+              "rows_read": 3000,
+              "vm_steps": 9009
+            },
+            "median_prepare_us": 44.166,
+            "median_execute_us": 183.4645,
+            "median_total_us": 227.9825,
+            "runs_median_prepare_us": [
+              44.6285,
+              44.166,
+              43.7555
+            ],
+            "runs_median_execute_us": [
+              183.4645,
+              182.061,
+              183.4875
+            ],
+            "runs_median_total_us": [
+              229.7845,
+              227.298,
+              227.9825
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 38.31,
+            "median_execute_us": 3.871,
+            "median_total_us": 42.184,
+            "runs_median_prepare_us": [
+              38.1025,
+              38.4975,
+              38.31
+            ],
+            "runs_median_execute_us": [
+              3.871,
+              3.798,
+              4.0125
+            ],
+            "runs_median_total_us": [
+              42.0705,
+              42.278,
+              42.184
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 1501,
+              "vm_steps": 6013
+            },
+            "median_prepare_us": 38.511,
+            "median_execute_us": 533.3935,
+            "median_total_us": 575.4465,
+            "runs_median_prepare_us": [
+              39.2745,
+              38.511,
+              38.254
+            ],
+            "runs_median_execute_us": [
+              539.936,
+              531.329,
+              533.3935
+            ],
+            "runs_median_total_us": [
+              578.1185,
+              569.771,
+              575.4465
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          25560,
+          20594,
+          22287
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          540568,
+          487077,
+          467114
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 1500,
+          "seed+road": 0,
+          "road+tag": 1500,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      },
+      "analyze_with_ipc_ns": [
+        1275669,
+        1281032,
+        1336940
+      ],
+      "stat1": [
+        "road:sqlite_autoindex_road_1:3000 2 1",
+        "seed:-:1",
+        "tag:sqlite_autoindex_tag_1:3000 2 1"
+      ],
+      "after": {
+        "arms": {
+          "native": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": null,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 39.37,
+            "median_execute_us": 3.5505,
+            "median_total_us": 42.9845,
+            "runs_median_prepare_us": [
+              39.37,
+              40.052,
+              38.694
+            ],
+            "runs_median_execute_us": [
+              3.5505,
+              3.6955,
+              3.5055
+            ],
+            "runs_median_total_us": [
+              42.9845,
+              43.6775,
+              42.1825
+            ]
+          },
+          "roads": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              1,
+              2
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 0,
+            "counters": {
+              "btree_seeks": 1,
+              "fullscan_steps": 0,
+              "rows_read": 1,
+              "vm_steps": 12
+            },
+            "median_prepare_us": 37.4305,
+            "median_execute_us": 3.6525,
+            "median_total_us": 40.9755,
+            "runs_median_prepare_us": [
+              37.4305,
+              37.965,
+              37.279
+            ],
+            "runs_median_execute_us": [
+              3.6525,
+              3.707,
+              3.539
+            ],
+            "runs_median_total_us": [
+              40.9755,
+              41.4965,
+              40.9635
+            ]
+          },
+          "tags": {
+            "plan": [
+              "SCAN seed AS a0",
+              "SEARCH a2 USING COVERING INDEX sqlite_autoindex_tag_1 (c0=?)",
+              "SEARCH a1 USING COVERING INDEX sqlite_autoindex_road_1 (c0=?)",
+              "USE HASH TABLE FOR DISTINCT"
+            ],
+            "order": [
+              0,
+              2,
+              1
+            ],
+            "forced_honored": true,
+            "logical_prefix_rows": 1500,
+            "counters": {
+              "btree_seeks": 1501,
+              "fullscan_steps": 0,
+              "rows_read": 1501,
+              "vm_steps": 6013
+            },
+            "median_prepare_us": 37.762,
+            "median_execute_us": 539.314,
+            "median_total_us": 577.7425,
+            "runs_median_prepare_us": [
+              37.762,
+              37.816,
+              37.039
+            ],
+            "runs_median_execute_us": [
+              549.273,
+              539.314,
+              537.877
+            ],
+            "runs_median_total_us": [
+              587.765,
+              577.7425,
+              575.7675
+            ]
+          }
+        },
+        "greedy": "roads",
+        "memo": "roads",
+        "memo_score": 0,
+        "memo_states": 4,
+        "greedy_ns": [
+          20885,
+          19252,
+          19856
+        ],
+        "exact_with_counts_and_ipc_ns": [
+          456212,
+          409237,
+          498746
+        ],
+        "counts": {
+          "seed+road+tag": 0,
+          "seed+tag": 1500,
+          "seed+road": 0,
+          "road+tag": 1500,
+          "seed": 1,
+          "road": 3000,
+          "tag": 3000
+        }
+      }
+    }
+  ],
+  "runner_sha256": "75a71005c8afed296ab4bab9affea0e6cabff9686684616ba58978012b132116",
+  "lock_sha256": "a2074e1834316c0ae97ddbf6fac4ab1b656fa9f5da53edc23dc64de0ca661085",
+  "platform": "Linux-7.3.9-300.fc45.x86_64-x86_64-with-glibc2.44",
+  "campaigns": 3
+}

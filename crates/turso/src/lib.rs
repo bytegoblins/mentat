@@ -8,20 +8,11 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-//! Mentat storage on Turso (`turso_core`), the Rust rewrite of SQLite.
+//! Mentat's store (transact and query) on Turso, with no rusqlite.
 //!
-//! Stage 1: a `SqlConn` so the shared query engine can run on Turso.
-//! [`store`]: a whole store (transact and query) on it, with no rusqlite.
-//! [`vdbe`]: the start of the bytecode path, which skips SQL (§3.8a).
-//! See `TODO.md` section 3 and `docs/turso-backend.md`.
+//! The connection is `mentat_turso_conn`. See `docs/turso-backend.md`.
 
-mod conn;
-mod distance;
 pub mod store;
-pub mod vdbe;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-mod wasm_io;
 
-pub use conn::{TursoConn, TursoOptions};
-pub use distance::distance;
+pub use mentat_turso_conn::TursoConn;
 pub use store::TursoStore;

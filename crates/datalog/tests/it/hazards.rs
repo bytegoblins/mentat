@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use mentat_datalog::{Db, Error, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::{Dialect, SqlConn, SqlError, SqlRow, SqlValue};
 
 use super::{db, show};
@@ -46,22 +46,14 @@ fn a_column_named_rowid() {
         db
     };
     for (what, rows, sum) in [
+        ("t[1].val := 42.", vec!["1|42", "2|20", "3|30"], "92"),
         (
-            "update t(key: 1, val: 42).",
-            vec!["1|42", "2|20", "3|30"],
-            "92",
-        ),
-        (
-            "update t(key: K, val: V + 1) :- t(K, _, V), K < 3.",
+            "t[K].val := V + 1 :- t(K, _, V), K < 3.",
             vec!["1|11", "2|21", "3|30"],
             "62",
         ),
-        ("delete t(1, _, _).", vec!["2|20", "3|30"], "50"),
-        (
-            "delete t(K, _, V) :- t(K, _, V), V < 25.",
-            vec!["3|30"],
-            "30",
-        ),
+        ("-t(1, _, _).", vec!["2|20", "3|30"], "50"),
+        ("-t(K, _, V) :- t(K, _, V), V < 25.", vec!["3|30"], "30"),
     ] {
         let mut db = make();
         db.run(what).unwrap();
@@ -78,7 +70,7 @@ fn a_column_named_rowid() {
     );
     db.run(".rel s(id: int, v: int?) key id table \"src\"")
         .unwrap();
-    db.run("update s(id: 1, v: 42).").unwrap();
+    db.run("s[1].v := 42.").unwrap();
     assert_eq!(ask(&mut db, "?- s(I, V)."), ["1|42", "2|20"]);
 }
 
@@ -125,14 +117,14 @@ fn rows_that_change_on_the_side() {
     for (make, later, write) in [
         (table, bump, "a(3, 30)."),
         (table, across, "b(3)."),
-        (table, gone, "delete a(1, _)."),
+        (table, gone, "-a(1, _)."),
         // These insert nothing, because the same row is there.
         (table, first, "a(2, 20)."),
         (table, before_across, "b(2)."),
-        (table, instead, "delete a(1, _)."),
-        (foreign, "", "delete b(1)."),
+        (table, instead, "-a(1, _)."),
+        (foreign, "", "-b(1)."),
         (replaces, "", "a(3, 10)."),
-        (table, "", "update twin(1, 11)."),
+        (table, "", "twin[1].v := 11."),
         (table, "", "twin(3, 30)."),
     ] {
         // The trigger is there before we count, or somebody makes it afterwards.
@@ -200,7 +192,7 @@ fn a_trigger_that_changes_texts() {
         }
         assert_eq!(ask(&mut db, "?- a(I, V), match(V, \"red\").").len(), 0);
         assert_eq!(ask(&mut db, "?- a(I, V), match(V, \"blue\")."), ["1|blue"]);
-        db.run("delete a(2, _). update a(1, red).").unwrap();
+        db.run("-a(2, _). a[1].v := red.").unwrap();
         assert_eq!(ask(&mut db, "?- a(I, V), match(V, \"red\")."), ["1|red"]);
     }
 }
@@ -270,11 +262,11 @@ fn texts_in_a_column_for_numbers() {
                 .unwrap();
             let v = [("s", Value::Text(s.into()))];
             db.run_with("t(1, $s).", &v).ok();
-            db.run_with("update t(1, $s).", &v).unwrap();
+            db.run_with("t[1].v := $s.", &v).unwrap();
             for write in [
                 "a(3, $s).",
-                "update a(1, $s).",
-                "update a(id: I, v: S) :- a(I, _), I = 2, t(1, S).",
+                "a[1].v := $s.",
+                "a[I].v := S :- a(I, _), I = 2, t(1, S).",
             ] {
                 let given = if write.contains('$') { &v[..] } else { &[] };
                 let done = db.run_with(write, given);
@@ -286,7 +278,7 @@ fn texts_in_a_column_for_numbers() {
             let rows = db.run("?- a(_, V).").unwrap().pop().unwrap().rows;
             let text = |v: &Vec<Value>| matches!(v[0], Value::Text(_));
             assert!(rows.iter().all(text), "{s:?} in {decl:?}: {rows:?}");
-            db.run("delete a(3, _).").unwrap();
+            db.run("-a(3, _).").unwrap();
         }
     }
 }
@@ -308,7 +300,7 @@ fn pull_gives_equal_past_rows_once() {
              person(1). pet(1, 1, a). pet(2, 1, b). pet(3, 1, b)."
         ))
         .unwrap();
-        db.run("delete pet(2, _, _). delete pet(3, _, _).").unwrap();
+        db.run("-pet(2, _, _). -pet(3, _, _).").unwrap();
         db.run(&format!(".change {change}")).unwrap();
         let got = db
             .pull("person(pet.owner(*)) as of 1", &[Value::Int(1)])
@@ -328,7 +320,7 @@ fn pull_gives_equal_past_rows_once() {
 fn explain_looks_at_the_past() {
     let mut db = db();
     db.run(".rel t(id: int, v: int) key id t(1, 1).").unwrap();
-    db.run("update t(1, 2).").unwrap();
+    db.run("t[1].v := 2.").unwrap();
     let now = db.explain("?- t(1, V).").unwrap();
     let then = db.explain("?- t(1, V) as of 1.").unwrap();
     assert!(
@@ -357,7 +349,7 @@ fn many_layers_of_rules() {
         ask(&mut db, &ask_top);
         db.run("e(1, 2).").unwrap();
         assert_eq!(ask(&mut db, &ask_top), ["1|1", "1|2"]);
-        db.run("delete e(1, 1).").unwrap();
+        db.run("-e(1, 1).").unwrap();
         assert_eq!(ask(&mut db, &ask_top).len(), 0);
     }
 }
@@ -370,6 +362,8 @@ struct Shaky {
     fail: Rc<Cell<usize>>,
     /// Runs after a call whose SQL has this in it.
     after: RefCell<Option<(&'static str, Db<TursoConn>)>>,
+    /// Runs before a call whose SQL has this in it.
+    before: RefCell<Option<(&'static str, Box<dyn FnOnce()>)>>,
 }
 
 impl Shaky {
@@ -379,12 +373,22 @@ impl Shaky {
             calls: Rc::default(),
             fail: Rc::new(Cell::new(usize::MAX)),
             after: RefCell::default(),
+            before: RefCell::default(),
         }
     }
 
     fn call<R>(&self, s: &str, f: impl FnOnce() -> Result<R, SqlError>) -> Result<R, SqlError> {
         let n = self.calls.get();
         self.calls.set(n + 1);
+        let now = self
+            .before
+            .borrow()
+            .as_ref()
+            .is_some_and(|b| s.contains(b.0));
+        let before = if now { self.before.take() } else { None };
+        if let Some((_, f)) = before {
+            f();
+        }
         // A program can do nothing about a ROLLBACK that fails.
         if n == self.fail.get() && !s.starts_with("ROLLBACK") {
             return Err(SqlError::new("injected failure"));
@@ -476,7 +480,7 @@ fn any_call_may_fail(write: &str) {
             want.push("5|50".into());
             assert_eq!(ask(&mut fresh, "?- t(X, Y)."), want, "{at}");
             let changed = show(&own[0].rows) != ["1|10"];
-            let changes = write.contains(" t(") || write.starts_with("t(");
+            let changes = ["t(", "t[", "-t("].iter().any(|w| write.starts_with(w));
             assert_eq!(changed, changes && done.is_ok(), "{at}");
             let sum = "s(sum(V)) :- t(_, V). ?- s(X).";
             for db in [&mut other, &mut fresh] {
@@ -500,12 +504,12 @@ fn any_call_of_a_fact_may_fail() {
 
 #[test]
 fn any_call_of_an_update_may_fail() {
-    any_call_may_fail("update t(1, 11).");
+    any_call_may_fail("t[1].v := 11.");
 }
 
 #[test]
 fn any_call_of_a_delete_may_fail() {
-    any_call_may_fail("delete t(1, _).");
+    any_call_may_fail("-t(1, _).");
 }
 
 #[test]
@@ -516,6 +520,167 @@ fn any_call_of_a_query_may_fail() {
 #[test]
 fn any_call_of_a_declaration_may_fail() {
     any_call_may_fail(".rel u(x: int) u(1).");
+}
+
+/// The catalog is rewritten when an older database is opened. Whatever fails, also reading the
+/// new one: it is all there as it was, or all new, and opening it again works.
+#[test]
+fn any_call_of_an_upgrade_may_fail() {
+    let catalog = |c: &TursoConn| {
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT kind || '|' || name || '|' || source FROM _dl_source ORDER BY id",
+            "SELECT 'version ' || n FROM _dl_version WHERE id = 2",
+        ] {
+            c.query(sql, &[], &mut |r| {
+                out.push(r.get_text(0)?);
+                Ok(())
+            })
+            .unwrap();
+        }
+        out
+    };
+    let make = || {
+        let mut db = db();
+        db.run(
+            ".rel a(id: int) key id .rel e(x: a, y: a) unchecked .rel t(id: a, w: text) key id
+             .rel raw(x: int) .rel far(x: a, n: int) key x merge min(n) unchecked
+             far(X, 1) :- raw(X). far(X, N + 1) :- far(X, N), N < 2.
+             a(1). a(2). e(1, 2). e(2, 9). raw(9).",
+        )
+        .unwrap();
+        let texts = [
+            ("rule", "r", "r(X, Y) :- e*(X, Y)."),
+            ("store", "e*", ".store e*"),
+        ];
+        for (kind, name, text) in texts {
+            let sql = "INSERT INTO _dl_source (kind, name, source) VALUES (?, ?, ?)";
+            let args = [kind.into(), name.into(), text.into()];
+            db.conn().execute(sql, &args).unwrap();
+        }
+        let old = "UPDATE _dl_source SET source = replace(source, ' unchecked', '');
+                   DELETE FROM _dl_version WHERE id = 2";
+        sql(&db, old);
+        db
+    };
+    let whole = {
+        let old = make();
+        Db::open(old.conn().reconnect().unwrap()).unwrap();
+        catalog(old.conn())
+    };
+    assert!(whole.contains(&"rule|r|r(X, Y) :- e_or_self(X, Y).".to_string()));
+    let (mut failed, mut later) = (0, 0);
+    for n in 0.. {
+        let old = make();
+        let before = catalog(old.conn());
+        let conn = Shaky::new(old.conn().reconnect().unwrap());
+        conn.fail.set(n);
+        let calls = Rc::clone(&conn.calls);
+        let done = Db::open(conn);
+        let after = catalog(old.conn());
+        let at = format!("call {n}: {:?}", done.as_ref().err());
+        let reached = calls.get() > n;
+        match &done {
+            Err(_) => {
+                failed += 1;
+                // What comes after the commit only reads.
+                later += usize::from(after == whole);
+                assert!(after == before || after == whole, "{at}: {after:?}");
+            }
+            // The rule, the stored one, and two references that lead nowhere.
+            Ok(db) => assert_eq!(db.warnings().len(), 4, "{at}"),
+        }
+        drop(done);
+        for again in [false, true] {
+            let mut db = Db::open(old.conn().reconnect().unwrap()).unwrap();
+            assert_eq!(ask(&mut db, "?- r(1, Y)."), ["1", "2", "9"], "{at}");
+            db.run("e(1, 7). -e(1, 7).").unwrap();
+            if again {
+                assert_eq!(db.warnings(), [], "{at}");
+            }
+            assert_eq!(catalog(db.conn()), whole, "{at}");
+        }
+        if !reached {
+            break;
+        }
+    }
+    assert!(failed > 40 && later < 5, "{failed} {later}");
+}
+
+/// Two programs open it at the same time, and the other one is faster.
+#[test]
+fn an_upgrade_by_somebody_else() {
+    let old = db();
+    let mut old = {
+        let mut db = old;
+        db.run(
+            ".rel n(id: int) key id .rel e(x: n, y: n)
+             n(1). n(2). n(3). n(4). e(1, 2). e(2, 3).",
+        )
+        .unwrap();
+        sql(
+            &db,
+            "INSERT INTO _dl_source (kind, name, source) VALUES ('rule', 'r', 'r(X, Y) :- e*(X, Y).');
+             UPDATE _dl_version SET n = 2 WHERE id = 2",
+        );
+        db
+    };
+    for newer in [false, true] {
+        let conn = Shaky::new(old.conn().reconnect().unwrap());
+        let other = old.conn().reconnect().unwrap();
+        *conn.before.borrow_mut() = Some((
+            "BEGIN IMMEDIATE",
+            Box::new(move || {
+                let mut db = Db::open(other).unwrap();
+                db.run("later(X) :- r(X, _).").unwrap();
+                if newer {
+                    sql(&db, "UPDATE _dl_version SET n = 99 WHERE id = 2");
+                }
+            }),
+        ));
+        let opened = Db::open(conn);
+        if newer {
+            assert!(message(opened).contains("a newer version"));
+            continue;
+        }
+        let mut db = opened.unwrap();
+        assert!(db.conn().before.borrow().is_none());
+        assert_eq!(db.warnings(), []);
+        assert_eq!(ask(&mut db, "?- later(X)."), ["1", "2", "3", "4"]);
+        assert_eq!(ask(&mut db, "?- r(1, Y)."), ["1", "2", "3"]);
+        drop(db);
+        old.run("e(3, 4).").unwrap();
+        sql(&old, "UPDATE _dl_version SET n = 2 WHERE id = 2");
+    }
+    // Or somebody with an older program changes it.
+    let mut old = db();
+    old.run(".rel n(id: int) key id n(7). n(8). n(9).").unwrap();
+    sql(&old, "UPDATE _dl_version SET n = 2 WHERE id = 2");
+    let conn = Shaky::new(old.conn().reconnect().unwrap());
+    let change = move || {
+        old.run(".rel f(x: n, y: n) f(7, 8).").unwrap();
+        sql(
+            &old,
+            "INSERT INTO _dl_source (kind, name, source) VALUES ('rule', 'r', 'r(X, Y) :- f*(X, Y).');
+             UPDATE _dl_version SET n = 2 WHERE id = 2",
+        );
+    };
+    *conn.before.borrow_mut() = Some(("BEGIN IMMEDIATE", Box::new(change)));
+    let mut db = Db::open(conn).unwrap();
+    assert!(db.conn().before.borrow().is_none());
+    assert_eq!(db.warnings().len(), 1);
+    assert_eq!(ask(&mut db, "?- r(X, Y)."), ["7|7", "7|8", "8|8", "9|9"]);
+    assert!(db.source().unwrap().concat().contains("f_or_self"));
+}
+
+#[test]
+fn another_version_while_it_is_open() {
+    let mut old = db();
+    old.run(".rel e(x: int, y: int)").unwrap();
+    let mut other = Db::open(old.conn().reconnect().unwrap()).unwrap();
+    other.run(".rel later(x: int)").unwrap();
+    sql(&other, "UPDATE _dl_version SET n = 99 WHERE id = 2");
+    assert!(message(old.run("e(5, 6).")).contains("a newer version"));
 }
 
 // Found by the property tests, whose generators have changed since then.
@@ -539,7 +704,7 @@ fn stored_rows_from_nulls_that_come_later() {
 fn stored_rows_without_their_facts() {
     let mut db = db();
     db.run(
-        ".rel node(id: int) key id .rel e(a: node, b: node)
+        ".rel node(id: int) key id .rel e(a: node, b: node) unchecked
          .rel g(k: text, a: int, b: int, w: int)
          .rel d(a: int, b: int, c: real) key a, b merge min(c)
          e(0, 0).
@@ -548,7 +713,7 @@ fn stored_rows_without_their_facts() {
          .store d ?- d(A, B, C).",
     )
     .unwrap();
-    db.run("delete e(_, _).").unwrap();
+    db.run("-e(_, _).").unwrap();
     assert_eq!(ask(&mut db, "?- d(A, B, C).").len(), 0);
 }
 
@@ -567,4 +732,54 @@ fn a_temporary_trigger() {
         ask(&mut db, "?- n(X)."),
         ask(&mut db, "f(sum(V)) :- a(_, V). ?- f(X).")
     );
+}
+
+/// Turso answers a `not` without an index with a hash join, and then loses rows if there is
+/// another `not` and an earlier table.
+#[test]
+fn two_nots_next_to_another_table() {
+    let mut db = db();
+    db.run(
+        ".rel p(x: int) .rel q(x: int) .rel k(x: int, y: int) key x .rel m(x: int, y: int) key x
+         p(1). p(2). p(3). p(4). p(5). q(4). k(1, 5). e(X, Y) :- k(X, Y). e(X, Z) :- e(X, Y), k(Y, Z).",
+    )
+    .unwrap();
+    for (query, want) in [
+        ("?- p(Y), not k(_, Y), not q(Y), p(2).", vec!["1", "2", "3"]),
+        ("?- p(2), p(Y), not q(Y), not k(_, Y).", vec!["1", "2", "3"]),
+        (
+            "?- p(Y), not k(_, Y), not m(_, Y), p(2).",
+            vec!["1", "2", "3", "4"],
+        ),
+        ("?- p(Y), not e(_, Y), not q(Y), p(2).", vec!["1", "2", "3"]),
+        (
+            "?- p(Y), p(X), X < 2, not k(_, Y), not q(X), not m(Y, X).",
+            vec!["1|1", "2|1", "3|1", "4|1"],
+        ),
+        (
+            "?- p(Y), not k(_, Y), not q(Y), p(2) as of 1.",
+            vec!["1", "2", "3"],
+        ),
+    ] {
+        assert_eq!(ask(&mut db, query), want, "{query}");
+    }
+}
+
+/// Turso takes the index it makes for one `not` for that of another, if both call their table
+/// the same. That was an internal error, about a column that the other one doesn't have.
+#[test]
+fn two_nots_have_names_of_their_own() {
+    let mut db = db();
+    db.run(
+        ".rel p(x: int) .rel e(x: int, y: int)
+         r(X, Y) :- e(X, Y). r(X, Z) :- r(X, Y), e(Y, Z).
+         :- not (e(_, Y)), not e+(_, X), (p(Y) or Z = Y), 1 <= X + 1, r(Z, X).",
+    )
+    .unwrap();
+    db.run("p(1). p(2). e(1, 2). e(2, 3).").unwrap();
+    let rows = ask(
+        &mut db,
+        "?- r(Z, X), (p(Y) or Z = Y), not (e(_, Y)), not e+(X, _).",
+    );
+    assert_eq!(rows, ["1|3|1", "2|3|1"]);
 }

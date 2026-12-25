@@ -1502,12 +1502,10 @@ checksum = "c5e77cbfb9fff4798e283c2d69dff39fc2c45e7da017e5ce95b654e46ea41236"
 dependencies = [
  "jiff-core",
  "jiff-static",
- "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1814,7 +1812,7 @@ name = "mentat_datalog"
 version = "1.22.0"
 dependencies = [
  "mentat_sql_traits",
- "mentat_turso",
+ "mentat_turso_conn",
 ]
 
 [[package]]
@@ -1823,7 +1821,7 @@ version = "1.22.0"
 dependencies = [
  "mentat_datalog",
  "mentat_sql_traits",
- "mentat_turso",
+ "mentat_turso_conn",
  "ratatui",
  "tempfile",
  "unicode-width 0.2.3",
@@ -2047,7 +2045,6 @@ dependencies = [
 name = "mentat_turso"
 version = "1.22.0"
 dependencies = [
- "js-sys",
  "mentat_core",
  "mentat_core_traits",
  "mentat_db",
@@ -2058,9 +2055,18 @@ dependencies = [
  "mentat_query_projector",
  "mentat_sql_traits",
  "mentat_transaction",
+ "mentat_turso_conn",
  "mentatdb",
  "rusqlite",
  "tempfile",
+]
+
+[[package]]
+name = "mentat_turso_conn"
+version = "1.22.0"
+dependencies = [
+ "js-sys",
+ "mentat_sql_traits",
  "turso_core",
  "turso_sqlite",
 ]
@@ -2069,13 +2075,8 @@ dependencies = [
 name = "mentat_wasm"
 version = "1.22.0"
 dependencies = [
- "jiff",
- "mentat_core",
- "mentat_core_traits",
- "mentat_edn",
- "mentat_query_projector",
- "mentat_transaction",
- "mentat_turso",
+ "mentat_datalog",
+ "mentat_turso_conn",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-test",

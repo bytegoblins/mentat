@@ -5,7 +5,7 @@
 mod contact_book;
 
 use mentat_datalog::{ConstraintState, Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 
 const ADA: &str = "ada@example.org";
 const JO: &str = "jo@example.org";
@@ -29,7 +29,7 @@ fn address_book_cannot_bypass_constraints_by_writing_directly() {
     db.run("link(team, \"ada@example.org\"). link(desk, team).")
         .unwrap();
     assert!(db.run("link(team, desk).").is_err());
-    assert!(db.run("delete link(team, _).").is_err());
+    assert!(db.run("-link(team, _).").is_err());
     assert!(db.run("link(desk, \"jo@example.org\").").is_err());
     assert!(db
         .run("link(\"ada@example.org\", \"jo@example.org\").")
@@ -52,7 +52,7 @@ fn edit(db: &mut Db<TursoConn>, op: Edit, name: &str, target: &str) -> bool {
     ];
     let (guard, write) = match op {
         Add => ("?- can_add($n, $t).", "link($n, $t)."),
-        Delete => ("?- can_delete($n, $t).", "delete link($n, $t)."),
+        Delete => ("?- can_delete($n, $t).", "-link($n, $t)."),
     };
     let mut tx = db.begin().unwrap();
     if tx.run_with(guard, &params).unwrap()[0].rows.is_empty() {
@@ -61,7 +61,8 @@ fn edit(db: &mut Db<TursoConn>, op: Edit, name: &str, target: &str) -> bool {
     }
     tx.run_with(write, &params).unwrap();
     let checks = tx.violations(1).unwrap();
-    assert_eq!(checks.len(), 5);
+    // Its own five, and one for each end of a link.
+    assert_eq!(checks.len(), 7);
     assert!(checks
         .iter()
         .all(|c| matches!(c.state, ConstraintState::Holds)));
@@ -135,13 +136,13 @@ fn direct_edits_cannot_leave_a_dangling_group_member() {
     assert!(edit(&mut db, Add, "desk", JO));
     assert!(edit(&mut db, Add, "team", "desk"));
     assert!(!edit(&mut db, Delete, "desk", JO));
-    let err = db.run("delete link(desk, _).").unwrap_err();
+    let err = db.run("-link(desk, _).").unwrap_err();
     assert!(err.violated.is_some(), "{err}");
     assert_eq!(rows(&mut db, "?- lookup(team,A)."), [[ADA], [JO]]);
 
     // A transaction can repair that same intermediate state before commit.
     let mut tx = db.begin().unwrap();
-    tx.run("delete link(desk, _).").unwrap();
+    tx.run("-link(desk, _).").unwrap();
     tx.run("link(desk, \"ada@example.org\").").unwrap();
     tx.commit().unwrap();
     assert_eq!(rows(&mut db, "?- lookup(team,A)."), [[ADA]]);

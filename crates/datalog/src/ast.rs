@@ -11,11 +11,12 @@
 //! The syntax tree. The parser produces it, but nothing else depends on the
 //! text: another front end can build these values directly.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use sql_traits::conn::SqlValue;
 
-use crate::error::Pos;
+use crate::error::{Pos, Result};
 use crate::types;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +107,36 @@ pub enum Term {
     Calc(Arith, Box<Term>, Box<Term>),
     /// `distance(A, B)` and the like. In the same places.
     Call(Func, Vec<Term>),
+    /// `emp[7]`: the row of `emp` with that key, or with those values in the columns of a
+    /// `unique`, if they are named. `things.rs` replaces this and the next one.
+    At(Box<Atom>),
+    /// `E.pay`, or `P.base[S]`: a column of a row, or a property that rules give.
+    Dot(Box<Term>, Box<Atom>),
+    /// `count(Q | …)`. In the same places as a calculation. `things.rs` replaces this, too.
+    Of(Box<Group>),
+}
+
+/// `count(Q | dominates(P, Q))`, or `count(P) per V` for the conditions beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub agg: Agg,
+    /// All of these together say what counts once. The first is what `sum` and such take.
+    pub what: Vec<Term>,
+    pub inside: Vec<Literal>,
+    pub per: Vec<String>,
+    /// The names that the conditions around it have as well, once `things.rs` has been there.
+    pub shared: BTreeSet<String>,
+    pub pos: Pos,
+}
+
+/// `… top 3 by P.speed per T`: ties are all there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Top {
+    pub inside: Vec<Literal>,
+    pub n: u32,
+    pub by: Term,
+    pub per: Vec<String>,
+    pub pos: Pos,
 }
 
 /// A function of two texts, or of a date or time.
@@ -233,6 +264,22 @@ pub enum Agg {
     Distinct,
     Min,
     Max,
+    /// The third largest, counting equal ones: what a row needs to be in the `top 3`. Only we
+    /// write this.
+    Nth(u32),
+}
+
+impl Agg {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Agg::Sum => "sum",
+            Agg::Avg => "avg",
+            Agg::Count | Agg::Distinct => "count",
+            Agg::Min => "min",
+            Agg::Max => "max",
+            Agg::Nth(_) => "top",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -289,7 +336,130 @@ impl Op {
 pub enum Literal {
     Is(Atom),
     Not(Atom),
+    /// `A <= B <= C` is two of these.
     Compare(Op, Term, Term, Pos),
+    /// `not (…)`: these have no match together.
+    Without(Vec<Literal>, Pos),
+    /// `(… or …)`, with the conditions of each side.
+    Or(Vec<Vec<Literal>>, Pos),
+    /// `E: emp`. `things.rs` replaces this and the next one.
+    Kind(Term, String, Pos),
+    /// `emp[7]`: there is one. At the end of a question, also `E.pay` and `E`: show it.
+    There(Term, Pos),
+    /// The name has the value of `count(… | …)`. With `per`, these names get one here, too.
+    Group(String, Box<Group>),
+    /// All conditions of a list, which stop at the first few.
+    Top(Box<Top>),
+}
+
+impl Term {
+    /// Each name in it, also inside of counts.
+    pub(crate) fn each_name(&mut self, f: &mut dyn FnMut(&mut String)) {
+        match self {
+            Term::Var(v) => f(v),
+            Term::Calc(_, a, b) => {
+                a.each_name(f);
+                b.each_name(f);
+            }
+            Term::Call(_, args) => args.iter_mut().for_each(|t| t.each_name(f)),
+            Term::At(of) => of.args.iter_mut().for_each(|a| a.term.each_name(f)),
+            Term::Dot(of, what) => {
+                of.each_name(f);
+                what.args.iter_mut().for_each(|a| a.term.each_name(f));
+            }
+            Term::Of(g) => g.each_name(f),
+            Term::Any | Term::Const(_) | Term::Param(_) => {}
+        }
+    }
+}
+
+impl Group {
+    fn each_name(&mut self, f: &mut dyn FnMut(&mut String)) {
+        self.inside.iter_mut().for_each(|l| l.each_name(f));
+        self.what.iter_mut().for_each(|t| t.each_name(f));
+        self.per.iter_mut().for_each(f);
+    }
+}
+
+impl Literal {
+    pub(crate) fn each_name(&mut self, f: &mut dyn FnMut(&mut String)) {
+        match self {
+            Literal::Is(a) | Literal::Not(a) => {
+                a.args.iter_mut().for_each(|a| a.term.each_name(f));
+            }
+            Literal::Compare(_, a, b, _) => {
+                a.each_name(f);
+                b.each_name(f);
+            }
+            Literal::Kind(t, ..) | Literal::There(t, _) => t.each_name(f),
+            Literal::Without(inside, _) => inside.iter_mut().for_each(|l| l.each_name(f)),
+            Literal::Or(sides, _) => sides.iter_mut().flatten().for_each(|l| l.each_name(f)),
+            Literal::Group(n, g) => {
+                f(n);
+                g.each_name(f);
+            }
+            Literal::Top(t) => {
+                t.inside.iter_mut().for_each(|l| l.each_name(f));
+                t.by.each_name(f);
+                t.per.iter_mut().for_each(f);
+            }
+        }
+    }
+
+    /// Each relation in it, also inside of brackets.
+    pub(crate) fn atoms(&self) -> Vec<&Atom> {
+        match self {
+            Literal::Is(a) | Literal::Not(a) => vec![a],
+            Literal::Compare(..) | Literal::Kind(..) | Literal::There(..) => vec![],
+            Literal::Without(inside, _) => inside.iter().flat_map(Literal::atoms).collect(),
+            Literal::Or(sides, _) => sides.iter().flatten().flat_map(Literal::atoms).collect(),
+            Literal::Group(_, g) => g.inside.iter().flat_map(Literal::atoms).collect(),
+            Literal::Top(t) => t.inside.iter().flat_map(Literal::atoms).collect(),
+        }
+    }
+
+    pub(crate) fn each_atom(&mut self, f: &mut dyn FnMut(&mut Atom) -> Result<()>) -> Result<()> {
+        match self {
+            Literal::Is(a) | Literal::Not(a) => f(a),
+            Literal::Compare(..) | Literal::Kind(..) | Literal::There(..) => Ok(()),
+            Literal::Without(inside, _) => inside.iter_mut().try_for_each(|l| l.each_atom(f)),
+            Literal::Or(sides, _) => {
+                let mut all = sides.iter_mut().flatten();
+                all.try_for_each(|l| l.each_atom(f))
+            }
+            Literal::Group(_, g) => g.inside.iter_mut().try_for_each(|l| l.each_atom(f)),
+            Literal::Top(t) => t.inside.iter_mut().try_for_each(|l| l.each_atom(f)),
+        }
+    }
+
+    /// As if it stood nowhere.
+    pub(crate) fn forget_places(&mut self) {
+        match self {
+            Literal::Is(a) | Literal::Not(a) => {
+                a.pos = Pos::default();
+                a.args.iter_mut().for_each(|a| a.pos = Pos::default());
+            }
+            Literal::Compare(.., pos) | Literal::Kind(.., pos) | Literal::There(_, pos) => {
+                *pos = Pos::default();
+            }
+            Literal::Without(inside, pos) => {
+                *pos = Pos::default();
+                inside.iter_mut().for_each(Literal::forget_places);
+            }
+            Literal::Or(sides, pos) => {
+                *pos = Pos::default();
+                sides.iter_mut().flatten().for_each(Literal::forget_places);
+            }
+            Literal::Group(_, g) => {
+                g.pos = Pos::default();
+                g.inside.iter_mut().for_each(Literal::forget_places);
+            }
+            Literal::Top(t) => {
+                t.pos = Pos::default();
+                t.inside.iter_mut().for_each(Literal::forget_places);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -335,7 +505,38 @@ pub struct Relation {
     pub history: bool,
     /// Its rows can't change after the first load.
     pub frozen: bool,
+    /// `unique a, b`: no two rows have the same values in all of these.
+    pub unique: Vec<Vec<String>>,
+    /// `{ … }`: what holds for each row.
+    pub checks: Vec<RowCheck>,
+    /// Whether what its columns refer to has to be there, if `checked` or `unchecked` says so.
+    /// See [`Relation::is_checked`].
+    pub checked: Option<bool>,
     pub pos: Pos,
+}
+
+impl Relation {
+    /// Whether what its columns refer to has to be there. By itself, that is so unless it uses
+    /// an existing table.
+    pub fn is_checked(&self) -> bool {
+        self.checked.unwrap_or(self.table.is_none())
+    }
+}
+
+/// Conditions on the columns of one row, which stand there as [`Term::Var`]. `pay is null` is
+/// a comparison with null.
+#[derive(Clone, Debug)]
+pub struct RowCheck {
+    pub all: Vec<Literal>,
+    /// As it was written, with the braces.
+    pub text: String,
+    pub pos: Pos,
+}
+
+impl PartialEq for RowCheck {
+    fn eq(&self, other: &RowCheck) -> bool {
+        self.all == other.all
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,6 +558,8 @@ impl Merge {
 pub struct Rule {
     pub head: Atom,
     pub body: Vec<Literal>,
+    /// `P.speed = V :- …`: the last column has one value for each choice of the others.
+    pub property: bool,
 }
 
 /// What a query says after its conditions.
@@ -392,12 +595,38 @@ pub enum Statement {
     Query(Vec<Literal>, Ask, Pos),
     /// A headless rule. Its body must have no solutions at commit.
     Deny(Vec<Literal>, Pos),
-    /// `delete :- body.`: remove the constraint with that body.
+    /// `- :- body.`: remove the constraint with that body.
     Allow(Vec<Literal>, Pos),
-    /// Remove the rows that match the atom, where the body holds.
+    /// Remove the rows that match the atom, where the body holds. This is what a [`Self::Remove`]
+    /// becomes, and is never written.
     Delete(Atom, Vec<Literal>),
-    /// For the rows with the atom's key, set its other columns.
+    /// For the rows with the atom's key, set its other columns. A [`Self::Set`] or a [`Self::Put`]
+    /// becomes this.
     Update(Atom, Vec<Literal>),
+    /// `E.pay := E.pay + 5, E.raise := 5 :- …`: columns of one row for each match.
+    Set(Vec<Assign>, Vec<Literal>, Pos),
+    /// `emp[9] := (name: kim, …) :- …`: add this row, or put it in the place of the old one.
+    Put(Atom, Vec<Arg>, Vec<Literal>),
+    /// `-friend(X, Y) :- …`
+    Remove(Gone, Vec<Literal>, Pos),
+}
+
+/// `E.pay := 80`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assign {
+    /// Always a [`Term::Dot`].
+    pub place: Term,
+    pub to: Term,
+    pub pos: Pos,
+}
+
+/// What a `-` is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gone {
+    /// All rows that match.
+    Rows(Atom),
+    /// `emp[9]`, or `E`
+    Thing(Term),
 }
 
 /// What `Db::pull` is to read: `person(name, boss(name), pet.owner(*))`.

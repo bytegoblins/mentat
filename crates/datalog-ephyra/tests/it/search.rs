@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use ephyra::{classify, signature, Source, TestResult};
 use mentat_datalog::{find_words, Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 
 use crate::reference::distance;
 
@@ -243,14 +243,13 @@ fn key(i: i64, text: bool) -> Value {
 fn put(rows: &[(i64, Option<String>)], there: &Rows) -> Vec<(String, Value)> {
     let one = |(i, t): &(i64, Option<String>)| {
         let v = t.clone().map_or(Value::Null, Value::Text);
-        let verb = if there.contains_key(i) {
-            "update note"
-        } else {
-            "note"
-        };
-        // An update takes no null from a parameter.
+        // A fact takes no null from a parameter.
         let t = if t.is_some() { "$t" } else { "null" };
-        (format!("{verb}(id: $i, body: {t})."), v)
+        let src = match there.contains_key(i) {
+            true => format!("note[$i].body := {t}."),
+            false => format!("note(id: $i, body: {t})."),
+        };
+        (src, v)
     };
     rows.iter().map(one).collect()
 }
@@ -351,7 +350,7 @@ fn change(
             }
         }
         Step::Replace(new, word) => {
-            let q = "update note(id: I, body: $t) :- note(id: I, body: B), match(B, $w).";
+            let q = "note[I].body := $t :- note(id: I, body: B), match(B, $w).";
             run(
                 q,
                 &[("t", new.as_str().into()), ("w", word.as_str().into())],
@@ -363,12 +362,12 @@ fn change(
         }
         Step::Delete(ids) => {
             for i in ids {
-                run("delete note(id: $i).", &[("i", key(*i, text))]).map_err(e)?;
+                run("-note(id: $i).", &[("i", key(*i, text))]).map_err(e)?;
                 rows.remove(i);
             }
         }
         Step::Without(word) => {
-            let q = "delete note(id: I) :- note(id: I, body: B), match(B, $w).";
+            let q = "-note(id: I) :- note(id: I, body: B), match(B, $w).";
             run(q, &[("w", word.as_str().into())]).map_err(e)?;
             rows.retain(|_, t| !has(t, word));
         }

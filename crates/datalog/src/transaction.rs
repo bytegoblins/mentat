@@ -25,6 +25,7 @@ use crate::prepare::Prepared;
 use crate::pull::{Key, Row};
 use crate::store::Known;
 use crate::violations::Constraint;
+use crate::warn::Warning;
 
 /// What to go back to if a level fails. The database undoes the rows, and this
 /// is what we know about them.
@@ -87,8 +88,8 @@ impl<C: SqlConn> Db<C> {
         let depth = self.depth.get() - 1;
         let mut id = None;
         if depth == 0 {
-            let checks =
-                !self.state.denials.is_empty() && (self.tx.wrote.get() || self.tx.raw.get());
+            let checks = self.state.constraints().next().is_some()
+                && (self.tx.wrote.get() || self.tx.raw.get());
             if checks {
                 self.notice_raw();
                 self.check_denials()?;
@@ -191,7 +192,7 @@ impl<C: SqlConn> Db<C> {
     /// let mut tx = db.begin()?;
     /// let stock = tx.run("?- item(id: 7, stock: S).")?;
     /// if !stock[0].rows.is_empty() {
-    ///     tx.run("update item(id: 7, stock: 0).")?;
+    ///     tx.run("item[7].stock := 0.")?;
     /// }
     /// tx.commit()?;
     /// # Ok(()) }
@@ -210,7 +211,7 @@ impl<C: SqlConn> Db<C> {
     ///
     /// ```no_run
     /// # fn f<C: sql_traits::conn::SqlConn>(db: &mut mentat_datalog::Db<C>) -> mentat_datalog::Result<()> {
-    /// let late = db.what_if(|tx| tx.run("delete road(a, b). ?- road+(a, X)."))?;
+    /// let late = db.what_if(|tx| tx.run("-road(a, b). ?- road+(a, X)."))?;
     /// # Ok(()) }
     /// ```
     ///
@@ -244,6 +245,11 @@ impl<C: SqlConn> Transaction<'_, C> {
     /// As [`Db::run_with`].
     pub fn run_with(&mut self, src: &str, params: &[(&str, Value)]) -> Result<Vec<Answer>> {
         self.db.run_with(src, params)
+    }
+
+    /// As [`Db::warnings`].
+    pub fn warnings(&self) -> Vec<Warning> {
+        self.db.warnings()
     }
 
     /// As [`Db::prepare`].

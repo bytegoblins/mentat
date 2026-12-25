@@ -1,0 +1,32 @@
+[package]
+name = "mentat_turso_conn"
+description = "The connection to Turso (turso_core), the Rust rewrite of SQLite"
+publish = false
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# Turso's tantivy-backed full-text index (`CREATE INDEX … USING fts`). Not on wasm.
+fts = ["turso_core/fts"]
+
+# Nothing of either engine: both use this crate.
+[dependencies]
+# Pre-release only (2026-12): pin exactly; all turso_core calls live in this crate.
+# `fs` is the only feature needed: file IO (UnixIO / PlatformIO) and MemoryIO.
+turso_core = { version = "=0.9.0-pre.9", default-features = false, features = ["fs", "bench"] }
+turso_sqlite = { version = "=0.9.0-pre.9" }
+sql_traits = { package = "mentat_sql_traits", path = "../sqlite/sql-traits", version = "=1.22.0" }
+
+# The browser has no std clock: in-memory databases read it from JS there.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = "0.3"
+# Encryption (aegis) in Rust: otherwise it links a prebuilt C library there.
+# Same version and features as above; Cargo merges the feature lists.
+turso_core = { version = "=0.9.0-pre.9", default-features = false, features = ["fs", "bench", "pure-rust-crypto"] }
+
+[lints]
+workspace = true

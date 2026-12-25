@@ -19,9 +19,13 @@
 )]
 
 mod both;
+mod changes;
+mod conditions;
+mod declared;
 mod denials;
 mod engine;
 mod gen;
+mod groups;
 mod model;
 mod reference;
 mod rest;
@@ -220,4 +224,46 @@ fn both_lockfiles_name_the_same_turso() {
         version("../../Cargo.lock"),
         "see the end of README.md"
     );
+}
+
+/// Conditions in brackets, by hand: the answers, today's rules, and the evaluator.
+#[test]
+fn nested_conditions_have_the_meaning_written_down() {
+    conditions::fixed_cases_are_right();
+    conditions::pays_are_right();
+    conditions::mistakes_are_noticed();
+    conditions::wrong_errors_are_noticed();
+}
+
+/// And random ones: asked, named, counted, forbidden, and to change something.
+#[test]
+fn nested_conditions_match_the_reference() {
+    let cfg = Config::default().tests(2_500).name("conditions");
+    let cases = conditions::case.with_shrink(conditions::less);
+    engine::report(check(&cfg, cases, conditions::agrees));
+}
+
+/// `count(…) per V` and `top 3 by E per V`, also with ties.
+#[test]
+fn groups_match_the_reference() {
+    groups::fixed_cases_are_right();
+    let cfg = Config::default().tests(2_000).name("groups");
+    let cases = groups::case.with_shrink(groups::less);
+    engine::report(check(&cfg, cases, groups::agrees));
+}
+
+/// `:=`, whole rows and `-`, one after the other.
+#[test]
+fn changes_match_the_reference() {
+    let cfg = Config::default().tests(1_500).name("changes");
+    let cases = changes::case.with_shrink(changes::less);
+    engine::report(check(&cfg, cases, changes::agrees));
+}
+
+/// `unique`, references and `{ … }` in declarations.
+#[test]
+fn declared_constraints_match_the_reference() {
+    let cfg = Config::default().tests(600).name("declared");
+    let cases = declared::case.with_shrink(declared::less);
+    engine::report(check(&cfg, cases, declared::agrees));
 }

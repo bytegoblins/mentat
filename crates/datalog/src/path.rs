@@ -8,7 +8,8 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-//! `parent+(A, B)`: one or more steps of `parent`. `parent*` also takes none.
+//! `parent+(A, B)`: one or more steps of `parent`. `parent*` also takes none, for every value that
+//! is on one side of a step.
 //!
 //! Each becomes a relation of its own, with these rules, and nothing after
 //! this knows about paths:
@@ -16,13 +17,22 @@
 //! ```prolog
 //! parent+(A, B) :- parent(A, B).
 //! parent+(A, C) :- parent+(A, B), parent(B, C).
+//!
+//! parent*(A, A) :- parent(A, B).
+//! parent*(B, B) :- parent(A, B).
+//! parent*(A, C) :- parent*(A, B), parent(B, C).
 //! ```
+//!
+//! A row that leads nowhere, with a null, is no step. So whether something is in `parent*` only
+//! depends on the pairs, and not on how they are declared.
 
 use std::collections::BTreeMap;
 
 use crate::ast::{Arg, Atom, Literal, Path, Rule, Term};
 use crate::check::Rel;
 use crate::error::{Error, Pos, Result};
+
+type Rels = BTreeMap<String, Rel>;
 
 /// Replace the paths in a body, and add the rules they need to `rules`.
 pub(crate) fn expand(
@@ -31,12 +41,10 @@ pub(crate) fn expand(
     rules: &mut BTreeMap<String, Vec<Rule>>,
 ) -> Result<()> {
     for l in body {
-        let (Literal::Is(a) | Literal::Not(a)) = l else {
-            continue;
-        };
-        if let Some(path) = a.path.take() {
-            follow(rels, a, path, rules)?;
-        }
+        l.each_atom(&mut |a| match a.path.take() {
+            Some(path) => follow(rels, a, path, rules),
+            None => Ok(()),
+        })?;
     }
     Ok(())
 }
@@ -81,7 +89,7 @@ fn follow(
             None => cols.get(i),
         }
     };
-    let mut nodes = None;
+
     if let (Some(x), Some(y)) = (col(&ends.0, 0), col(&ends.1, 1)) {
         if x.ty.meet(&y.ty).is_none() {
             let m = format!(
@@ -93,28 +101,20 @@ fn follow(
             );
             return Err(Error::at(pos, m));
         }
-        if x.ty.of == y.ty.of {
-            nodes = x.ty.of.as_ref().and_then(|r| rels.get(r));
-        }
     }
 
     let rule = |head: Atom, body: Vec<Atom>| Rule {
         head,
         body: body.into_iter().map(Literal::Is).collect(),
+        property: false,
     };
     let mut out = Vec::new();
     match path {
         Path::Plus => out.push(rule(own("A", "B"), vec![step("A", "B")])),
         Path::Star => {
-            out.push(rule(own("A", "A"), vec![step("A", "_")]));
-            out.push(rule(own("A", "A"), vec![step("_", "A")]));
-            // Also the rows that no step leads to or from.
-            if let Some((r, [k])) = nodes.map(|r| (r, r.key.as_slice())) {
-                let mut a = atom(&r.name, [(&None, "A"), (&None, "A")], pos);
-                a.args.truncate(1);
-                a.args[0].column = Some(r.cols[*k].name.clone());
-                out.push(rule(own("A", "A"), vec![a]));
-            }
+            // Not `_`, which could be null.
+            out.push(rule(own("A", "A"), vec![step("A", "B")]));
+            out.push(rule(own("B", "B"), vec![step("A", "B")]));
         }
     }
     out.push(rule(own("A", "C"), vec![own("A", "B"), step("B", "C")]));
@@ -123,6 +123,32 @@ fn follow(
     a.name = key;
     a.args.iter_mut().for_each(|a| a.column = None);
     Ok(())
+}
+
+/// Until version 3 of the language, `name*` also had the rows that no step leads to or from, if
+/// both columns refer to the same relation, and those with a null on the other side. These are
+/// the rules for `new` that say so, or none if `name*` still means the same.
+pub(crate) fn old_star(
+    rel: &Rel,
+    ends: [Option<&str>; 2],
+    rels: &Rels,
+    new: &str,
+) -> Option<String> {
+    let col = |c: Option<&str>, i: usize| match c {
+        Some(c) => rel.cols.iter().find(|x| x.name == c),
+        None => rel.cols.get(i),
+    };
+    let (from, to) = (col(ends[0], 0)?, col(ends[1], 1)?);
+    let (name, x, y) = (&rel.name, &from.name, &to.name);
+    let mut out = String::new();
+    if from.nullable || to.nullable {
+        out += &format!(" {new}(A, A) :- {name}({x}: A). {new}(A, A) :- {name}({y}: A).");
+    }
+    let of = from.ty.of.as_ref().filter(|_| from.ty.of == to.ty.of);
+    if let Some((of, [k])) = of.and_then(|r| rels.get(r)).map(|r| (r, r.key.as_slice())) {
+        out += &format!(" {new}(A, A) :- {}({}: A).", of.name, of.cols[*k].name);
+    }
+    (!out.is_empty()).then(|| format!("{new}(A, B) :- {name}*({x}: A, {y}: B).{out}"))
 }
 
 /// `name+(_, _)`, to have the rules made.

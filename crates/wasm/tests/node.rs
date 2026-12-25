@@ -1,147 +1,186 @@
 //! The browser build, run in Node: `cargo test -p mentat_wasm --target wasm32-unknown-unknown`.
 #![cfg(target_arch = "wasm32")]
 
-use mentat_wasm::Mentat;
+use mentat_turso_conn::TursoConn;
+use mentat_wasm::Datalog;
 use serde_json::{json, Value as Json};
 use wasm_bindgen_test::*;
 
-const SCHEMA: &str = r#"[
-  {:db/ident :p/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one
-   :db/unique :db.unique/identity :db/index true}
-  {:db/ident :p/age :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
-  {:db/ident :p/likes :db/valueType :db.type/keyword :db/cardinality :db.cardinality/many}
-  {:db/ident :p/friend :db/valueType :db.type/ref :db/cardinality :db.cardinality/many}]"#;
+#[path = "../../datalog/tests/it/page.rs"]
+mod page;
 
-const DATA: &str = r#"[
-  {:db/id "a" :p/name "Ada" :p/age 36 :p/likes [:math :chess]}
-  {:db/id "b" :p/name "Bo" :p/age 22 :p/friend "a"}
-  {:db/id "c" :p/name "Cy" :p/age 22 :p/friend "b"}]"#;
+const NOON: f64 = 1_766_664_000_000.0;
 
-fn store() -> Mentat {
-    let mut m = Mentat::new().unwrap();
-    m.transact(SCHEMA).unwrap();
-    m.transact(DATA).unwrap();
-    m
+const PEOPLE: &str = "
+    .rel person(id: text, born: int, mentor: person?) key id
+      { born > 1900 }
+    person(ada, 1961, null). person(ben, 1975, ada). person(cy, 1988, ben). person(dee, 1992, cy).";
+
+fn run(db: &mut Datalog, src: &str) -> Json {
+    serde_json::from_str(&db.run(src, "", NOON)).unwrap()
 }
 
-fn q(m: &Mentat, query: &str, options: Option<&str>) -> Json {
-    m.query_json(query, options)
-        .unwrap_or_else(|_| panic!("query failed: {query}"))
+fn rows(db: &mut Datalog, src: &str) -> Json {
+    let mut out = run(db, src);
+    assert_eq!(out["error"], Json::Null, "{src}");
+    out["answers"][0]["rows"].take()
 }
 
-#[wasm_bindgen_test]
-fn transact_reports_ids_and_time() {
-    let mut m = Mentat::new().unwrap();
-    let r: Json = serde_json::from_str(&m.transact(SCHEMA).unwrap()).unwrap();
-    assert!(r["tx_id"].as_i64().unwrap() > 0);
-    // The JS clock: a real, current timestamp.
-    assert!(r["tx_instant"].as_str().unwrap().starts_with("20"), "{r}");
-    let r: Json = serde_json::from_str(&m.transact(DATA).unwrap()).unwrap();
-    assert_eq!(r["tempids"].as_object().unwrap().len(), 3);
+fn people() -> Datalog {
+    let mut db = Datalog::new().unwrap();
+    assert_eq!(run(&mut db, PEOPLE)["changed"], 4);
+    db
 }
 
 #[wasm_bindgen_test]
-fn queries() {
-    let m = store();
-    assert_eq!(
-        q(
-            &m,
-            "[:find ?n ?a :where [?e :p/name ?n] [?e :p/age ?a] :order ?n]",
-            None
-        ),
-        json!([["Ada", 36], ["Bo", 22], ["Cy", 22]])
+fn the_page_says_what_happens() {
+    page::says_what_happens(|| TursoConn::open(":memory:").unwrap());
+}
+
+/// All that needs temporary tables.
+#[wasm_bindgen_test]
+fn paths_changes_and_the_past() {
+    let mut db = people();
+    let line = "?- person+(id: dee, mentor: P) order by P.";
+    assert_eq!(rows(&mut db, line), json!([["ada"], ["ben"], ["cy"]]));
+    let all = run(
+        &mut db,
+        "P.born := P.born + 1 :- P: person, not (P.mentor is null).",
     );
-    assert_eq!(
-        q(
-            &m,
-            "[:find [?k ...] :where [?e :p/name \"Ada\"] [?e :p/likes ?k] :order ?k]",
-            None
-        ),
-        json!([":chess", ":math"])
+    assert_eq!((&all["changed"], &all["tx"]), (&json!(3), &json!(2)));
+    let born = "?- person(id: P, born: B), B > 1980 order by P";
+    let (now, then) = (
+        json!([["cy", 1989], ["dee", 1993]]),
+        json!([["cy", 1988], ["dee", 1992]]),
     );
-    assert_eq!(
-        q(&m, "[:find (count ?e) . :where [?e :p/name _]]", None),
-        json!(3)
-    );
-    assert_eq!(
-        q(
-            &m,
-            "[:find [?n ...] :in ?age :where [?e :p/age ?age] [?e :p/name ?n] :order ?n]",
-            Some(r#"{"inputs": [22]}"#)
-        ),
-        json!(["Bo", "Cy"])
-    );
+    assert_eq!(rows(&mut db, &format!("{born}.")), now);
+    assert_eq!(rows(&mut db, &format!("{born} as of 1.")), then);
+    run(&mut db, "-person[dee].");
+    assert_eq!(rows(&mut db, line), json!([]));
+    assert_eq!(rows(&mut db, &format!("{born} as of 2.")), now);
+    let most = "?- M: person, N = count(P | person(id: P, mentor: M)) top 1 by N.";
+    assert_eq!(rows(&mut db, most), json!([["ada", 1], ["ben", 1]]));
 }
 
 #[wasm_bindgen_test]
-fn rules_and_pull() {
-    let m = store();
-    let reach = "[:find [?fn ...]
-                  :rules [[(knows ?a ?b) [?a :p/friend ?b]]
-                          [(knows ?a ?b) [?a :p/friend ?x] (knows ?x ?b)]]
-                  :where [?e :p/name \"Cy\"] (knows ?e ?f) [?f :p/name ?fn] :order ?fn]";
-    assert_eq!(q(&m, reach, None), json!(["Ada", "Bo"]));
-    let pull = q(
-        &m,
-        "[:find (pull ?e [:p/name {:p/friend [:p/name]}]) . :where [?e :p/name \"Bo\"]]",
-        None,
+fn searches() {
+    let mut db = Datalog::new().unwrap();
+    run(
+        &mut db,
+        r#".rel move(name: text) key name search name
+           move("Thunder Punch"). move("Thunderbolt"). move("Ice Punch")."#,
     );
-    assert_eq!(pull[":p/name"], json!("Bo"));
-    assert_eq!(pull[":p/friend"][0][":p/name"], json!("Ada"));
+    let ask = r#"?- move(N), match(N, "thundr~1 punch")."#;
+    assert_eq!(rows(&mut db, ask), json!([["Thunder Punch"]]));
 }
 
 #[wasm_bindgen_test]
-fn as_of_and_errors() {
-    let mut m = store();
-    let r: Json =
-        serde_json::from_str(&m.transact(r#"[{:p/name "Ada" :p/age 37}]"#).unwrap()).unwrap();
-    let before = r["tx_id"].as_i64().unwrap() - 1;
-    let age = "[:find ?a . :where [?e :p/name \"Ada\"] [?e :p/age ?a]]";
-    assert_eq!(q(&m, age, None), json!(37));
+fn a_program_that_breaks_a_constraint_does_nothing() {
+    let mut db = people();
+    let before = db.source().unwrap();
+    let out = run(
+        &mut db,
+        "person(eli, 1980, ada).\nperson[ada].mentor := dee. :- person+(id: P, mentor: P).",
+    );
+    let violated = &out["error"]["violated"];
+    assert_eq!(violated["constraint"], ":- person+(id: P, mentor: P).");
+    assert!(!violated["found"].as_array().unwrap().is_empty());
     assert_eq!(
-        q(&m, age, Some(&format!(r#"{{"asOf": {before}}}"#))),
-        json!(36)
+        rows(&mut db, "?- person(id: P, mentor: ada)."),
+        json!([["ben"]])
     );
-    assert!(m.transact("[[:db/add \"x\" :no/such 1]]").is_err());
-    assert!(m.query_json("[:find ?x :where", None).is_err());
+    assert_eq!(db.source().unwrap(), before);
+    let out = run(&mut db, "\n  ?- nobody(X).");
+    assert_eq!(
+        (&out["error"]["line"], &out["error"]["column"]),
+        (&json!(2), &json!(6))
+    );
 }
 
+/// A page keeps the programs, and runs them again with the times they had.
 #[wasm_bindgen_test]
-fn replay_reproduces_ids_and_times() {
-    let pinned = r#"[{:p/name "Di" :p/age 50}
- [:db/add "datomic.tx" :db/txInstant #inst "2001-02-03T04:05:06.789Z"]]"#;
-    let txs = [SCHEMA, DATA, r#"[{:p/name "Ada" :p/age 37}]"#, pinned];
-    let mut original = Mentat::new().unwrap();
-    let reports: Vec<Json> = txs
-        .iter()
-        .map(|edn| serde_json::from_str(&original.transact(edn).unwrap()).unwrap())
-        .collect();
-
-    let mut copy = Mentat::new().unwrap();
-    for (edn, r) in txs.iter().zip(&reports) {
-        let micros = r["tx_instant_micros"].as_f64().unwrap();
-        let again: Json = serde_json::from_str(&copy.replay(edn, micros).unwrap()).unwrap();
-        assert_eq!(again["tx_id"], r["tx_id"]);
-        assert_eq!(again["tx_instant"], r["tx_instant"]);
-        assert_eq!(again["tempids"], r["tempids"]);
+fn what_is_kept_comes_back() {
+    let programs = [
+        PEOPLE,
+        "?- person(P, _, _).",
+        "person[ada].born := 1962.",
+        ".change person(id: text, born: int, teacher was mentor: person?) key id",
+        ":- person(id: P, teacher: P).",
+        "older(A, B) :- person+(id: B, teacher: A).",
+    ];
+    let ask = [
+        r#"?- person(id: P) as of "2025-12-25 12:00:01"."#,
+        "?- older(ada, P) order by P.",
+    ];
+    let mut first = Datalog::new().unwrap();
+    let mut kept = Vec::new();
+    for (i, src) in programs.iter().enumerate() {
+        let at = NOON + 1000.0 * i as f64;
+        let out: Json = serde_json::from_str(&first.run(src, "", at)).unwrap();
+        assert_eq!(out["error"], Json::Null, "{src}");
+        if out["keep"] == true {
+            kept.push((src, at));
+        }
     }
-    assert_eq!(reports[3]["tx_instant"], json!("2001-02-03T04:05:06.789Z"));
-    // Everything matches but the bootstrap transaction's instant, which is
-    // when each store was created.
-    let everything = "[:find ?e ?a ?v ?tx :where [?e ?a ?v ?tx] :order ?e ?a ?tx]";
-    let (a, b) = (q(&copy, everything, None), q(&original, everything, None));
-    let boot = json!({":db/id": 268435456});
-    let differ: Vec<_> = a
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(b.as_array().unwrap())
-        .filter(|(x, y)| x != y)
-        .collect();
-    assert_eq!(a.as_array().unwrap().len(), b.as_array().unwrap().len());
-    assert!(differ.len() <= 1, "{differ:?}");
+    assert_eq!(kept.len(), programs.len() - 1);
+    let mut second = Datalog::new().unwrap();
+    for (src, at) in kept {
+        second.run(src, "", at);
+    }
+    assert_eq!(first.source().unwrap(), second.source().unwrap());
+    for ask in ask {
+        assert_eq!(run(&mut first, ask), run(&mut second, ask));
+    }
+}
+
+#[wasm_bindgen_test]
+fn values_in_and_out() {
+    let mut db = Datalog::new().unwrap();
+    let all = r#".rel v(a: int, b: real?, c: bool, d: date, e: text) key a
+        v($n, $r, $b, "2026-02-03", $t). ?- v(A, B, C, D, E)."#;
+    let given = r#"{"n": 9007199254740993, "r": 5.0, "b": true, "t": "x"}"#;
+    let out: Json = serde_json::from_str(&db.run(all, given, NOON)).unwrap();
+    let answer = &out["answers"][0];
+    let row = json!(["9007199254740993", 5.0, true, "2026-02-03", "x"]);
+    assert_eq!(answer["rows"][0], row, "{out}");
+    assert_eq!(
+        answer["types"],
+        json!(["int", "real", "bool", "date", "text"])
+    );
+    let out: Json = serde_json::from_str(&db.run("?- v(A, _, _, _, _).", "[1]", NOON)).unwrap();
     assert!(
-        differ.iter().all(|(x, _)| x[0] == boot && x[3] == boot),
-        "{differ:?}"
+        out["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("the values"),
+        "{out}"
+    );
+}
+
+/// The stack is smaller here than elsewhere.
+#[wasm_bindgen_test]
+fn the_deepest_programs() {
+    let mut db = people();
+    for n in [90, 5000] {
+        let sum = format!(
+            "?- person(id: P, born: B), B > {}1{}.",
+            "(".repeat(n),
+            ")".repeat(n)
+        );
+        let not = format!(
+            "?- P: person, {}person(id: P){}.",
+            "not (".repeat(n),
+            ")".repeat(n)
+        );
+        let long = format!("?- person(id: P, born: B), B > 1{}.", " + 1".repeat(n));
+        let or = format!("?- P: person, (P = ada{}).", " or P = ben".repeat(n));
+        for src in [sum, not, long, or] {
+            let out = run(&mut db, &src);
+            assert!(!out["error"].is_null() || out["answers"].is_array());
+        }
+    }
+    assert_eq!(
+        rows(&mut db, "?- person(id: P, mentor: null)."),
+        json!([["ada"]])
     );
 }

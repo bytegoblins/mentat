@@ -79,7 +79,7 @@ use sql_traits::conn::{SqlConn, SqlError, SqlRow, SqlValue};
 
 use crate::ast::{Agg, Merge, Op, Value};
 use crate::check::{subst, subst_body, Base, Col, IrAtom, IrRule, Rel, Schema, Type, L, T};
-use crate::compile::{compile, go_on, quote, GoOn, Step, BY_ROWID};
+use crate::compile::{compile, go_on, quote, GoOn, Step, Ways, BY_ROWID};
 use crate::db::Db;
 use crate::demand::adds_up;
 use crate::error::Result;
@@ -171,6 +171,7 @@ pub(crate) fn new_table(rel: &str) -> String {
 fn new_rel(rel: &str) -> Rel {
     Rel {
         then: None,
+        copied: false,
         name: format!("new#{rel}"),
         cols: vec![Col {
             name: "id".into(),
@@ -183,7 +184,7 @@ fn new_rel(rel: &str) -> Rel {
             loose: false,
             numeric: false,
             form: Form::Own,
-            is_ref: false,
+            target: None,
         }],
         key: vec![0],
         merge: None,
@@ -290,24 +291,33 @@ pub(crate) fn unfold(schema: &Schema, own: &str, rule: &IrRule) -> Option<Vec<Ir
     Some(done)
 }
 
-/// `rule` with the body of `other` in place of atom `at`. `n`: a new number.
-pub(crate) fn inline(rule: &IrRule, at: usize, other: &IrRule, n: usize) -> IrRule {
-    let mut out = rule.clone();
-    let mut other = other.clone();
+fn variables(rule: &IrRule) -> BTreeSet<String> {
     let mut vars = BTreeSet::new();
     let mut note = |t: &T| {
         t.each_var(&mut |v| {
             vars.insert(v.to_string());
         });
     };
-    other.head.iter().for_each(&mut note);
-    for l in &other.body {
+    rule.head.iter().for_each(&mut note);
+    for l in &rule.body {
         match l {
             L::Is(a) | L::Not(a) => a.args.iter().flatten().for_each(&mut note),
             L::Cmp(_, a, b) => [a, b].into_iter().for_each(&mut note),
         }
     }
-    for v in vars {
+    vars
+}
+
+/// `rule` with the body of `other` in place of atom `at`. `n`: a number for the names of its
+/// variables, or a later one if `rule` has such names. It may have been written out before.
+pub(crate) fn inline(rule: &IrRule, at: usize, other: &IrRule, mut n: usize) -> IrRule {
+    let mut out = rule.clone();
+    let mut other = other.clone();
+    let there = variables(rule);
+    while there.iter().any(|v| v.starts_with(&format!("{n}."))) {
+        n += 1;
+    }
+    for v in variables(&other) {
         // No program has a name with a dot.
         let new = T::Var(format!("{n}.{v}"));
         other.head.iter_mut().for_each(|t| subst(t, &v, &new));
@@ -903,7 +913,7 @@ impl<C: SqlConn> Db<C> {
                         other.err()
                     );
                     self.back(&saved);
-                    if self.broken.get() {
+                    if self.broken.get() || other.as_ref().is_err_and(|e| e.stopped) {
                         return other.map(|_| ());
                     }
                     Ok(None)
@@ -1179,6 +1189,7 @@ impl<C: SqlConn> Db<C> {
             Agg::Count | Agg::Min | Agg::Max => true,
             // From an average alone, nobody can tell the next one.
             Agg::Distinct | Agg::Avg => false,
+            Agg::Nth(_) => false,
         });
         let atoms: BTreeSet<usize> = at.new.iter().chain(&at.gone).copied().collect();
         let one = atoms.len() == 1 && at.not_new.is_empty() && at.not_gone.is_empty();
@@ -1255,7 +1266,7 @@ impl<C: SqlConn> Db<C> {
 
     /// The first row that `rule` gives, which reads only tables.
     fn first(&self, schema: &Arc<Schema>, rule: &IrRule) -> Result<Option<Vec<SqlValue>>> {
-        let mut plan = compile(schema, rule, false, false);
+        let mut plan = compile(schema, rule, &Ways::default(), false);
         self.add_indexes(schema, &plan, &[])?;
         plan.query.text += " LIMIT 1";
         let mut out = None;
@@ -1370,7 +1381,7 @@ impl<C: SqlConn> Db<C> {
         insert: &str,
         end: &str,
     ) -> Result<()> {
-        let mut plan = compile(schema, rule, false, false);
+        let mut plan = compile(schema, rule, &Ways::default(), false);
         self.add_indexes(schema, &plan, &[])?;
         plan.query.text = format!("{insert}{}{end}", plan.query.text);
         let none = HashMap::new();
@@ -1387,7 +1398,7 @@ impl<C: SqlConn> Db<C> {
         more.groups.remove(&own.name);
         more.rels.insert(own.name.clone(), own.clone());
         for r in &go.signs {
-            let sign = compile(&inner, r, false, false);
+            let sign = compile(&inner, r, &Ways::default(), false);
             self.add_indexes(&inner, &sign, &[])?;
             let mut found = false;
             self.statement(

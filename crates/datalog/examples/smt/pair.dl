@@ -1,0 +1,12 @@
+% Constraints and rules that say nothing new because of the others, and a relation that
+% can't have any rows. See docs/research_notes/smt-trial.md.
+.rel emp(id: int, pay: int)
+.rel ok(id: int, pay: int)
+.rel k(id: int, a: int, b: int) key id
+:- emp(pay: P), P < 50.
+:- emp(pay: P), P >= 50.
+:- ok(pay: P), P < 50.
+:- ok(pay: P), P < 40.
+:- not (1 <= A), k(a: A).
+:- k(a: A), A <= 0.
+rich(E) :- ok(id: E, pay: P), P < 45.

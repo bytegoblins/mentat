@@ -174,7 +174,7 @@ pub(crate) fn saved(schema: &Schema, rel: &str) -> Rel {
         loose: false,
         numeric: false,
         form: Form::Own,
-        is_ref: false,
+        target: None,
     };
     let mut indexes = vec![key.clone()];
     let first = key.first().copied();
@@ -185,6 +185,7 @@ pub(crate) fn saved(schema: &Schema, rel: &str) -> Rel {
     );
     Rel {
         then: None,
+        copied: false,
         name: rel.to_string(),
         cols: types.iter().enumerate().map(col).collect(),
         key,
@@ -351,7 +352,7 @@ impl<C: SqlConn> Db<C> {
                 self.conn
                     .execute_batch(&format!("CREATE INDEX {index} ON {table} (r)"))?;
             }
-            let mut plan = compile(&inner, &all, self.push, false);
+            let mut plan = compile(&inner, &all, &self.ways(self.push), false);
             self.add_indexes(&inner, &plan, &[])?;
             let insert = format!("INSERT INTO {table} ({}) ", names.join(", "));
             plan.each(&|p| p.query.text.insert_str(0, &insert));

@@ -59,6 +59,18 @@
 //! The recursion in `lookup` has to start from the few `X` that this finds, so what comes
 //! before it goes into a table of its own (`split`).
 //!
+//! # Not at all
+//!
+//! ```prolog
+//! .rel road(a: town, b: town, km: int)
+//! .rel dist(a: town, b: town, km: int) key a, b merge min(km)
+//! dist(A, B, K) :- road(A, B, K).
+//! dist(A, C, K + L) :- dist(A, B, K), road(B, C, L).
+//! ```
+//!
+//! Each town in `dist` is one in `road`, whose own constraints say that it is there. So those
+//! of `dist` can't be broken alone, and nobody has to work out all distances for them.
+//!
 //! # In full
 //!
 //! If we don't know the rows, or if the constraint may not have held before, we check
@@ -169,6 +181,8 @@ type Breaks = BTreeMap<(String, Kind), Option<Vec<IrRule>>>;
 struct Guard {
     query: Query,
     breaks: Breaks,
+    /// It holds if the others do.
+    follows: bool,
 }
 
 /// All constraints, in the order in which they were declared.
@@ -210,8 +224,14 @@ impl Guards {
         }
         let mut more = (**schema).clone();
         let mut out = Guards::default();
+        let known: BTreeSet<Reference> =
+            queries.iter().filter_map(|q| reference(&q.rule)).collect();
         for query in queries {
-            let breaks = breaks(schema, &query.rule, &mut more);
+            let follows = follows(schema, &known, &query.rule);
+            let breaks = match follows {
+                true => Breaks::new(),
+                false => breaks(schema, &query.rule, &mut more),
+            };
             for (rel, kind) in breaks.keys() {
                 let r = out.reads.entry(rel.clone()).or_default();
                 match kind {
@@ -219,7 +239,11 @@ impl Guards {
                     Kind::Went => r.1 = true,
                 }
             }
-            out.each.push(Guard { query, breaks });
+            out.each.push(Guard {
+                query,
+                breaks,
+                follows,
+            });
         }
         for name in out.reads.keys() {
             for kind in [Kind::Came, Kind::Went] {
@@ -261,6 +285,87 @@ impl Guard {
             true => Way::Skip,
             false => Way::Short(short),
         }
+    }
+}
+
+/// The values in this column of a relation are in that column of another one.
+type Reference = ((String, usize), (String, usize));
+
+/// If the constraint is `:- a(x: X), not b(y: X).`
+fn reference(rule: &IrRule) -> Option<Reference> {
+    let [L::Is(a), L::Not(b)] = rule.body.as_slice() else {
+        return None;
+    };
+    let one = |a: &IrAtom| {
+        let mut all = (a.args.iter().enumerate()).filter_map(|(i, t)| Some((i, t.as_ref()?)));
+        match (all.next(), all.next()) {
+            (Some((i, T::Var(v))), None) => Some((i, v.clone())),
+            _ => None,
+        }
+    };
+    let ((i, x), (j, y)) = (one(a)?, one(b)?);
+    (x == y).then(|| ((a.rel.clone(), i), (b.rel.clone(), j)))
+}
+
+/// Whether the constraint is about a relation with a `merge`, and all that its rules can give comes
+/// from where it holds: from the other relation itself, or from a column with such a constraint.
+fn follows(schema: &Schema, known: &BTreeSet<Reference>, rule: &IrRule) -> bool {
+    let Some((from, to)) = reference(rule) else {
+        return false;
+    };
+    let mut all = From {
+        schema,
+        known,
+        to,
+        seen: Vec::new(),
+        // So that many layers of rules don't take long.
+        steps: 1_000,
+    };
+    schema.merge(&from.0).is_some() && all.rules(&from)
+}
+
+struct From<'a> {
+    schema: &'a Schema,
+    known: &'a BTreeSet<Reference>,
+    to: (String, usize),
+    /// Each row was made from rows that were there before it. So while we look at how they are
+    /// made, those of the same relation may count as fine. That is also why two relations can
+    /// rely on each other's constraints.
+    seen: Vec<(String, usize)>,
+    steps: usize,
+}
+
+impl From<'_> {
+    fn column(&mut self, at: &(String, usize)) -> bool {
+        *at == self.to
+            || self.seen.contains(at)
+            || self.known.contains(&(at.clone(), self.to.clone()))
+            || !self.schema.rels.contains_key(&at.0) && self.rules(at)
+    }
+
+    fn rules(&mut self, at: &(String, usize)) -> bool {
+        let Some(rules) = self.schema.rules.get(&at.0) else {
+            return false;
+        };
+        self.seen.push(at.clone());
+        let fine = rules.iter().all(|r| {
+            let Some(T::Var(v)) = r.head.get(at.1) else {
+                return false;
+            };
+            if r.aggs.get(at.1).is_some_and(Option::is_some) || self.steps == 0 {
+                return false;
+            }
+            self.steps -= 1;
+            r.body.iter().any(|l| {
+                let L::Is(a) = l else { return false };
+                let mut places = a.args.iter().enumerate();
+                places.any(|(i, t)| {
+                    matches!(t, Some(T::Var(x)) if x == v) && self.column(&(a.rel.clone(), i))
+                })
+            })
+        });
+        self.seen.pop();
+        fine
     }
 }
 
@@ -684,7 +789,15 @@ fn sources(schema: &Schema, l: &L) -> BTreeSet<(String, Kind)> {
 
 /// Whether a rule works out new values, also only to compare them.
 pub(crate) fn calculates(r: &IrRule) -> bool {
-    let calc = |t: &T| !matches!(t, T::Var(_) | T::Const(_) | T::Param(_));
+    let plain = |t: &T| matches!(t, T::Var(_) | T::Const(_) | T::Param(_));
+    let calc = |t: &T| match t {
+        T::Test(t) => {
+            let mut calc = false;
+            t.each(&mut |t| calc |= !plain(t));
+            calc
+        }
+        t => !plain(t),
+    };
     r.head.iter().any(calc)
         || r.body.iter().any(|l| match l {
             L::Is(a) | L::Not(a) => a.args.iter().flatten().any(calc),
@@ -787,24 +900,27 @@ fn closure<'a>(schema: &Schema, name: &'a str) -> Option<Closure<'a>> {
     }
     let all = |rules: &[IrRule]| -> BTreeSet<String> { rules.iter().map(shape).collect() };
     if steps.is_empty() {
-        // Then every first value of a step has to be there with itself.
+        // Then every first value of a step has to be there with itself. A step may ask that the
+        // other value isn't null, or not.
         let selves = all(&selves);
         let from_self = |s: &IrRule| {
             let ([L::Is(a)], T::Var(to)) = (s.body.as_slice(), &s.head[1]) else {
                 return false;
             };
-            let mut a = a.clone();
-            for t in &mut a.args {
+            let mut any = a.clone();
+            for t in &mut any.args {
                 if t.as_ref() == Some(&T::Var(to.clone())) {
                     *t = None;
                 }
             }
-            let alone = IrRule {
-                head: vec![s.head[0].clone(), s.head[0].clone()],
-                body: vec![L::Is(a)],
-                aggs: Vec::new(),
-            };
-            selves.contains(&shape(&alone))
+            [a.clone(), any].into_iter().any(|a| {
+                let alone = IrRule {
+                    head: vec![s.head[0].clone(), s.head[0].clone()],
+                    body: vec![L::Is(a)],
+                    aggs: Vec::new(),
+                };
+                selves.contains(&shape(&alone))
+            })
         };
         if !ahead.is_empty() || twice || !after.iter().all(from_self) {
             return None;
@@ -1029,12 +1145,24 @@ impl<C: SqlConn> Db<C> {
     ///
     /// Errors have no position: the constraint may be from another program.
     pub(crate) fn check_denials(&self) -> Result<()> {
+        self.check_those(|_| true)
+    }
+
+    /// The constraints with these names.
+    pub(crate) fn check_those(&self, which: impl Fn(&str) -> bool) -> Result<()> {
         let guards = Arc::clone(&self.state.guards);
         let all = self.tx.raw.get() || self.tx.anew.get() || self.unsure.get();
         let mut filled = BTreeSet::new();
-        for ((body, src), g) in self.state.denials.iter().zip(&guards.each) {
-            let failed =
-                |e: Error| Error::new(format!("can't check the constraint {src} {}", e.message));
+        let mut follow = Vec::new();
+        let all_of_them = self.state.constraints().zip(&guards.each);
+        for ((body, src), g) in all_of_them.filter(|((_, name), _)| which(name)) {
+            let failed = |e: Error| Error {
+                message: match e.stopped {
+                    true => format!("{}, for the constraint {src}", e.message),
+                    false => format!("can't check the constraint {src} {}", e.message),
+                },
+                ..e
+            };
             let news = self.news.borrow();
             let mut way = match all {
                 true => Way::Full,
@@ -1050,6 +1178,7 @@ impl<C: SqlConn> Db<C> {
                 let rules = rules.iter().flat_map(|r| r.1);
                 match self.short_check(&guards.schema, &g.query, rules) {
                     Ok(f) => found = f,
+                    Err(e) if e.stopped => return Err(failed(e)),
                     // Such as a number that gets too large. The full one says what it is, if
                     // it's true.
                     Err(e) => {
@@ -1073,6 +1202,11 @@ impl<C: SqlConn> Db<C> {
                 Way::Full => 2,
             }] += 1;
             self.checks.set(n);
+            if g.follows && !matches!(way, Way::Full) {
+                // Of no use before we know about the others.
+                follow.push((src, g));
+                continue;
+            }
             if self.twice.get() && !matches!(way, Way::Full) {
                 // Where one of them can't tell, they need not agree.
                 if let Ok(full) = self.violation(&g.query, 1) {
@@ -1087,6 +1221,14 @@ impl<C: SqlConn> Db<C> {
                 return Err(self.violated(body, src, &g.query, found));
             }
         }
+        for (src, g) in follow.into_iter().filter(|_| self.twice.get()) {
+            if let Ok(full) = self.violation(&g.query, 1) {
+                if !full.is_empty() {
+                    let m = format!("{src} should follow from the others, but {full:?}");
+                    return Err(Error::new(m));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1098,7 +1240,11 @@ impl<C: SqlConn> Db<C> {
     ) -> Result<Vec<Vec<Value>>> {
         let mut out = Vec::new();
         for rule in rules {
-            let plan = limited(compile(schema, rule, self.push, false), query, SOME);
+            let plan = limited(
+                compile(schema, rule, &self.ways(self.push), false),
+                query,
+                SOME,
+            );
             for found in self.try_match(query, &plan)? {
                 // Two changed rows can lead to the same.
                 if !out.contains(&found) {
@@ -1163,7 +1309,7 @@ impl<C: SqlConn> Db<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mentat_turso::TursoConn;
+    use mentat_turso_conn::TursoConn;
 
     type Pairs = BTreeSet<(usize, usize)>;
 
@@ -1277,7 +1423,7 @@ mod tests {
                 String::from(".rel e(a: int, b: int) .rel f(a: int, b: int) .rel on(x: int) ");
             for (i, (head, body)) in tried.iter().enumerate() {
                 for r in start.iter().chain([&(*head, body.as_slice())]) {
-                    program += &text(&format!("p{i}"), r);
+                    program += &(text(&format!("p{i}"), r) + " ");
                 }
             }
             db.run(&program).unwrap();
@@ -1294,6 +1440,11 @@ mod tests {
                     let small = start.last().is_some_and(|r| r.1.len() > 1);
                     let edge = |x: &&(usize, usize)| !small || x.0 < x.1;
                     let mut want: Pairs = f.e.iter().filter(edge).copied().collect();
+                    // Steps against the edges, such as `p(X, Z) :- p(X, Y), e(Z, Y).`, if
+                    // nothing else says where they lead.
+                    if start.iter().all(|r| r.0 .0 == r.0 .1) && body[1].1 == Z {
+                        want = want.into_iter().map(|(a, b)| (b, a)).collect();
+                    }
                     loop {
                         let longer: Vec<_> = want
                             .iter()
@@ -1314,6 +1465,6 @@ mod tests {
             }
         }
         // Not all of those that are the same as paths, but these.
-        assert_eq!((paths, others), (12, 10_320));
+        assert_eq!((paths, others), (14, 10_318));
     }
 }

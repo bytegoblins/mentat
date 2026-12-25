@@ -31,6 +31,8 @@ Features, in the suggested order:
       one word now.
 - [ ] **Import a database with its history**, from a `datoms` store.
 - [ ] **Richer paths**: alternatives (`a|b`) and inverses inside a path.
+- [ ] `top` together with `per`. It is refused, but the message doesn't say that this is why;
+      `P: person, N = count(Q | …) top 5 by N` works.
 - [ ] Temporary ids for new rows that refer to each other, only if missed.
 - [ ] Later: notice when SQL changed a relation with history, and refuse `as of` for the
       time before. Now it's only documented as unsupported.
@@ -42,6 +44,9 @@ Constraints (`:- body.`). Design: `docs/reviews/datalog-constraints.md`:
 Speed:
 - [ ] A stored sum over everything is made again if it is of reals, counts different
       values, or if several atoms of its rule read what changed.
+- [ ] `not (…)` around a rule works that rule out again for each row. On the Pokédex page's
+      data, `?- P: pokemon, not (hits(_, P, F), F > 1.0).` takes 96 s for 1,025 rows, and
+      0.1 s with a rule `weak(P)` for what stands in the brackets.
 - [ ] Taking a text out of the index for `match` rewrites a block for each of its
       words: 0.2 ms for each of 20,000 deleted texts of 20 words.
 - [ ] Making the index for `match` checks its memory limit (32 MB) only after every 8,192
@@ -224,12 +229,12 @@ into the shared engine through two seams:
 
 ### 3.1 Crate skeleton
 
-- [ ] Add `crates/turso` and `crates/wasm` to the workspace default members
+- [ ] Add `crates/turso-conn`, `crates/turso` and `crates/wasm` to the workspace default members
       (today a plain `cargo test` skips them; CI runs them with `-p`).
 - [ ] `Dialect::Turso` in `sql-traits`. Start identical to `Sqlite`; diverge
       where Turso lacks or adds features.
 
-### 3.2 `SqlConn` over `turso_core::Connection` (`crates/turso/src/conn.rs`)
+### 3.2 `SqlConn` over `turso_core::Connection` (`crates/turso-conn/src/conn.rs`)
 
 - [ ] Blocking step loop; handle `Busy` with a timeout and `Interrupt`.
 - [ ] Prepared-statement cache (`query_cached` / `execute_cached`).
@@ -282,7 +287,7 @@ Needs changing:
 standalone tantivy index and no mentat-owned index method: no second store
 to operate, no index code to maintain. Mentat compiles `(fulltext …)` to
 **tantivy query syntax**; `fts_match` / `fts_score` are only the SQL
-plumbing. Probe: `crates/turso/tests/it/fts.rs` (`--features fts`).
+plumbing. Probe: `crates/turso-conn/tests/it/fts.rs` (`--features fts`).
 
 What the probe established:
 - Index is transactional (rollback removes, commit keeps); planner uses it
@@ -420,7 +425,7 @@ What the bytecode path must do itself (SQL got these free):
 - Emit `Init`/`Transaction` with the current schema cookie. When it is
   stale, Turso re-prepares from the program's SQL text, so every program
   carries the compiler's equivalent SQL (correct fallback, tested in
-  `crates/turso/tests/it/vdbe.rs`). Programs with no SQL equivalent (e.g.
+  `crates/turso-conn/tests/it/vdbe.rs`). Programs with no SQL equivalent (e.g.
   semi-naive recursion) must check `schema_version` themselves. Cache
   programs keyed by (query, schema generation) and recompile on a change to
   stay on bytecode.
@@ -474,7 +479,7 @@ Tasks, in order:
       tests), then M1 conjunctive queries.
 - [ ] Differential harness: extend the 23-query end-to-end test to run
       every query through both paths, and diff our opcodes against Turso's
-      `EXPLAIN`. The spike (`crates/turso/src/vdbe.rs`) skips the `Affinity`
+      `EXPLAIN`. The spike (`crates/turso-conn/src/vdbe.rs`) skips the `Affinity`
       Turso emits before an inner seek; its keys are integers.
 - [ ] Program cache keyed by schema generation; recompile on cookie change
       (correctness is already covered by the SQL fallback above; this
@@ -497,31 +502,25 @@ Tasks, in order:
 
 ### 3.10 Browser build (pure wasm) — started 2026-12-11
 
-`wasm32-unknown-unknown`, no C: the engine crates build without rusqlite
-(default-on `sqlite` feature in db, db-traits, sql, query-sql,
-query-projector(-traits), query-pull(-traits), transaction, public-traits;
-`default-features = false` plus forwarding between them), and the store is
-`TursoStore`. `crates/wasm` exposes `Mentat { transact(edn), query(edn,
-options) }` returning JSON; `web/` is the playground; `scripts/build-wasm.sh`
-builds it; `ci.yml` `wasm` runs the Node tests and checks the browser tree has no
-`-sys` crate.
+`crates/wasm` compiles `crates/datalog` to `wasm32-unknown-unknown`, without C,
+and exposes `Datalog { run(program, values, time), source() }`, which return
+JSON. `web/` has the pages, `scripts/build-wasm.sh` builds the engine for them,
+and `ci.yml` `wasm` runs the Node tests and checks that no `-sys` crate is in the
+browser's tree.
 
 - [ ] **Upstream:** at 0.9.0-pre.9 `Connection::create_temp_database`
-      opens the temp database on a hard-coded `MemoryIO::new()`, so any
-      `temp.` table panics in the browser. The store stages writes in
-      ordinary tables there (`storing.rs`, `TEMP_TABLES`). Report it / pass
-      the connection's IO through; then drop the switch.
-- [ ] Persistence, real form: replay grows with history and localStorage
-      caps at ~5 MB. OPFS-backed IO (Turso's own browser package has one)
-      to keep the database file itself.
-- [ ] Size: 11.2 MB raw, 3.6 MB `gzip -9` (`wasm-release`, opt-level s,
-      function names stripped by the build script; 13.0 MB / 4.1 MB with
-      names). Code is 9.1 MB, three quarters of it turso_core and the std
-      generics it instantiates; mentat is ~0.45 MB. Try `wasm-opt -Oz` (the build script
-      runs it when installed) and dropping unused turso_core features.
-- [ ] Run in a Web Worker so a long query doesn't freeze the page.
-- [ ] Fulltext in the browser: Turso's `fts` feature needs tantivy, which is
-      not built for wasm here.
+      opens the temp database on a hard-coded `MemoryIO::new()`, whose clock
+      panics in the browser. `TursoOptions::scratch` attaches a database for
+      temporary tables instead (always on in the browser), and the old store has
+      `TEMP_TABLES` in `storing.rs`. Report it / pass the connection's IO
+      through; then drop both.
+- [ ] Persistence, real form: running all changes again gets slower with each
+      one, and localStorage caps at ~5 MB. OPFS-backed IO (Turso's own browser
+      package has one) to keep the database file itself.
+- [ ] Size: 11.7 MB raw, 3.9 MB `gzip` (`wasm-release`, opt-level s, function
+      names stripped by the build script). Most of it is turso_core. Try
+      `wasm-opt -Oz` (the build script runs it when installed) and dropping
+      unused turso_core features.
 
 ### 3.9 Retire the rusqlite backend (only after 3.7 is green)
 

@@ -18,13 +18,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use sql_traits::conn::{SqlConn, SqlValue};
 
-use crate::ast::{Item, Pattern, Value};
+use crate::ast::{Item, Pattern, Term, Value};
 use crate::check::{IrAtom, IrRule, Rel, Schema, L};
 use crate::compile::quote;
-use crate::db::{value, Db};
+use crate::db::{value, Answer, Db};
 use crate::error::{Error, Pos, Result};
 use crate::parse::parse_pattern;
 use crate::past::{was, Then};
+use crate::things::Shown;
 use crate::types;
 
 /// Keys in one statement. More aren't quicker.
@@ -186,7 +187,7 @@ fn wanted<'a>(schema: &'a Schema, rel: &'a Rel, items: &[Item]) -> Result<Wanted
             Item::Column(name, Some(items), pos) => {
                 let at = column(rel, name, *pos)?;
                 let col = &rel.cols[at];
-                let Some(to) = col.ty.of.as_ref().filter(|_| col.is_ref) else {
+                let Some(to) = col.ty.of.as_ref().filter(|_| col.target.is_some()) else {
                     let m = format!("{}.{name} doesn't refer to another relation", rel.name);
                     return Err(Error::at(*pos, m));
                 };
@@ -202,7 +203,7 @@ fn wanted<'a>(schema: &'a Schema, rel: &'a Rel, items: &[Item]) -> Result<Wanted
                 let at = column(other, name, *pos)?;
                 let col = &other.cols[at];
                 let (true, [key]) = (
-                    col.is_ref && col.ty.of.as_ref() == Some(&rel.name),
+                    col.target.is_some() && col.ty.of.as_ref() == Some(&rel.name),
                     &rel.key[..],
                 ) else {
                     let m = format!("{}.{name} doesn't refer to `{}`", other.name, rel.name);
@@ -331,24 +332,7 @@ impl<C: SqlConn> Db<C> {
             let (once, at) = distinct(keys?);
             let past = match &then {
                 None => None,
-                Some(then) => {
-                    let mut rels = Vec::new();
-                    read(&what, &mut rels);
-                    let atom = |rel: &&str| {
-                        L::Is(IrAtom {
-                            rel: rel.to_string(),
-                            args: Vec::new(),
-                        })
-                    };
-                    let all = IrRule {
-                        head: Vec::new(),
-                        body: rels.iter().map(atom).collect(),
-                        aggs: Vec::new(),
-                    };
-                    db.has_past(schema, &all)?;
-                    let then = db.moment(then, &[], &mut BTreeSet::new())?;
-                    Some((then, db.since(schema, &all, then)?))
-                }
+                Some(then) => db.past_of(&what, then, &[], &mut BTreeSet::new())?,
             };
             let mut found = db.level(&what, &rel.key, &once, &past)?;
             let mut left = vec![0; once.len()];
@@ -363,6 +347,77 @@ impl<C: SqlConn> Db<C> {
             };
             Ok(at.into_iter().map(row).collect())
         })
+    }
+
+    fn past_of(
+        &self,
+        what: &Wanted,
+        then: &Term,
+        params: &[(&str, Value)],
+        used: &mut BTreeSet<String>,
+    ) -> Result<Past> {
+        let schema = &self.state.schema;
+        let mut rels = Vec::new();
+        read(what, &mut rels);
+        let atom = |rel: &&str| {
+            L::Is(IrAtom {
+                rel: rel.to_string(),
+                args: Vec::new(),
+            })
+        };
+        let all = IrRule {
+            head: Vec::new(),
+            body: rels.iter().map(atom).collect(),
+            aggs: Vec::new(),
+        };
+        self.has_past(schema, &all)?;
+        let then = self.moment(then, params, used)?;
+        Ok(Some((then, self.since(schema, &all, then)?)))
+    }
+
+    /// For `?- emp[7].`, all columns of the row in place of its key, also those without a value.
+    pub(crate) fn whole_rows(
+        &self,
+        a: &mut Answer,
+        shown: &Shown,
+        at: Option<&Term>,
+        params: &[(&str, Value)],
+        used: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let schema = &self.state.schema;
+        let rel = table(schema, &shown.rel, Pos::default())?;
+        let what = wanted(schema, rel, &[Item::All])?;
+        let past = match at {
+            None => None,
+            Some(at) => self.past_of(&what, at, params, used)?,
+        };
+        let own: Vec<usize> = shown
+            .keys
+            .iter()
+            .filter_map(|k| a.columns.iter().position(|c| c == k))
+            .collect();
+        let keys = a.rows.iter();
+        let keys = keys.map(|r| own.iter().map(|i| r[*i].clone()).collect());
+        let (once, whose) = distinct(keys.collect());
+        let found = self.level(&what, &rel.key, &once, &past)?;
+        let rest: Vec<usize> = (0..a.columns.len()).filter(|i| !own.contains(i)).collect();
+        let mut rows = Vec::new();
+        for (r, n) in a.rows.iter().zip(whose) {
+            // A reference may lead nowhere.
+            let Some(row) = n.and_then(|n| found[n].first()) else {
+                continue;
+            };
+            let mut out: Vec<Value> = rest.iter().map(|i| r[*i].clone()).collect();
+            out.extend(row.columns.iter().map(|(_, n)| match n {
+                Node::Value(v) => v.clone(),
+                _ => Value::Null,
+            }));
+            rows.push(out);
+        }
+        let mut columns: Vec<String> = rest.iter().map(|i| a.columns[*i].clone()).collect();
+        columns.extend(rel.cols.iter().map(|c| c.name.clone()));
+        *a = Answer { columns, rows };
+        Ok(())
     }
 
     /// For each of `keys`, the rows with these values in `cols`.
@@ -394,7 +449,7 @@ impl<C: SqlConn> Db<C> {
             }
         }
         let read: Vec<String> = rel.cols.iter().map(|c| c.read("t.")).collect();
-        let on = |(i, c): (usize, &usize)| format!("{} = k.c{i}", rel.cols[*c].exact("t."));
+        let on = |(i, c): (usize, &usize)| format!("{} = _dl_keys.c{i}", rel.cols[*c].exact("t."));
         let on: Vec<String> = cols.iter().enumerate().map(on).collect();
         let order: Vec<String> = match rel.key.is_empty() {
             true => (0..rel.cols.len()).map(|i| (i + 2).to_string()).collect(),
@@ -407,7 +462,7 @@ impl<C: SqlConn> Db<C> {
         let names: String = (0..cols.len()).map(|i| format!(", c{i}")).collect();
         let part = |(table, then): &(String, String)| {
             format!(
-                "SELECT {}k.n, {} FROM k CROSS JOIN {} AS t WHERE {}{then}",
+                "SELECT {}_dl_keys.n, {} FROM _dl_keys CROSS JOIN {} AS t WHERE {}{then}",
                 if rel.unique { "" } else { "DISTINCT " },
                 read.join(", "),
                 quote(table),
@@ -417,7 +472,7 @@ impl<C: SqlConn> Db<C> {
         let parts: Vec<String> = places.iter().map(part).collect();
         let sql = |n: usize| {
             format!(
-                "WITH k(n{names}) AS (VALUES {}) {} ORDER BY 1, {}",
+                "WITH _dl_keys(n{names}) AS (VALUES {}) {} ORDER BY 1, {}",
                 (0..n).map(one).collect::<Vec<_>>().join(", "),
                 parts.join(" UNION "),
                 order.join(", ")

@@ -1,12 +1,12 @@
 # Datalog lab
 
 Scripts behind [../minimal-datalog-on-turso.md](../minimal-datalog-on-turso.md).
-They run on the pinned `turso_core` through `crates/turso/examples/schema_lab.rs`.
+They run on the pinned `turso_core` through `crates/turso-conn/examples/schema_lab.rs`.
 
 ```sh
 W=<work dir>; SRC=examples/sqlite_examples/pokedex-lite.sqlite
 T=pokemon,pokemon_species,pokemon_moves,moves,types,pokemon_types,type_efficacy,egg_groups,pokemon_egg_groups,version_groups,pokemon_move_methods,abilities,pokemon_abilities,generations,evolution_chains
-cargo build --release -p mentat_turso --features fts --example schema_lab
+cargo build --release -p mentat_turso_conn --features fts --example schema_lab
 
 # A: the current schema (about 2 min, 3.2 GB peak RSS)
 python3 scripts/sqlite2mentat.py $SRC $W/eav --one-tx --tables $T

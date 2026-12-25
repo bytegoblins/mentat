@@ -1,0 +1,13 @@
+[package]
+name = "optimizer-sql"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+mentat_turso_conn = { path = "../../../../../crates/turso-conn" }
+sql_traits = { package = "mentat_sql_traits", path = "../../../../../crates/sqlite/sql-traits" }
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+serde_json = "1"

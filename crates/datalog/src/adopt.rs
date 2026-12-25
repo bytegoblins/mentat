@@ -184,7 +184,7 @@ pub(crate) fn describe<C: SqlConn>(conn: &C, rel: &mut Rel) -> Result<()> {
         rel.indexes.push(rel.key.clone());
     }
     for c in (0..rel.cols.len()).filter(other) {
-        if rel.cols[c].is_ref && rel.key.first() != Some(&c) {
+        if rel.cols[c].target.is_some() && rel.key.first() != Some(&c) {
             rel.indexes.push(vec![c]);
         }
     }
@@ -425,6 +425,8 @@ struct Proposal {
     name: String,
     cols: Vec<NewCol>,
     key: Vec<String>,
+    /// The columns of other indexes that let nothing in twice.
+    unique: Vec<Vec<String>>,
     skipped: Vec<String>,
 }
 
@@ -441,7 +443,7 @@ pub(crate) fn propose<C: SqlConn>(conn: &C, used: &[&str]) -> Result<String> {
         }
         all.push(propose_table(conn, table, &mut taken)?);
     }
-    let mut out = String::new();
+    let (mut out, mut out_refs) = (String::new(), String::new());
     for p in &all {
         for s in &p.skipped {
             out += &format!("% {}: left out {s}\n", p.table);
@@ -450,6 +452,17 @@ pub(crate) fn propose<C: SqlConn>(conn: &C, used: &[&str]) -> Result<String> {
             continue;
         }
         let refs = references(conn, p, &all)?;
+        if out_refs.is_empty() && refs.iter().any(Option::is_some) {
+            out_refs = "% Add `checked` to a declaration to have its references checked.\n".into();
+        }
+        for (c, to) in p.cols.iter().zip(&refs) {
+            if let Some(to) = to
+                .as_ref()
+                .and_then(|to| all.iter().find(|t| t.name == *to))
+            {
+                out += &missing(conn, p, c, to)?;
+            }
+        }
         let cols: Vec<String> = p
             .cols
             .iter()
@@ -475,6 +488,9 @@ pub(crate) fn propose<C: SqlConn>(conn: &C, used: &[&str]) -> Result<String> {
         if !p.key.is_empty() {
             end += &format!(" key {}", p.key.join(", "));
         }
+        for u in &p.unique {
+            end += &format!(" unique {}", u.join(", "));
+        }
         end += &format!(" table {}", string(&p.table));
         let line = format!(".rel {}({}){end}", p.name, cols.join(", "));
         out += &if line.len() <= 100 {
@@ -484,7 +500,43 @@ pub(crate) fn propose<C: SqlConn>(conn: &C, used: &[&str]) -> Result<String> {
         };
         out.push('\n');
     }
-    Ok(out)
+    Ok(out_refs + &out)
+}
+
+/// A comment, if rows of `p` have a value in `c` that isn't in `to`.
+fn missing<C: SqlConn>(conn: &C, p: &Proposal, c: &NewCol, to: &Proposal) -> Result<String> {
+    let [key] = to.key.as_slice() else {
+        return Ok(String::new());
+    };
+    let Some(key) = to.cols.iter().find(|c| c.name == *key) else {
+        return Ok(String::new());
+    };
+    let (from, key) = (quote(&c.sql), quote(&key.sql));
+    let sql = format!(
+        "SELECT count(*) FROM {} AS a WHERE a.{from} IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM {} AS b WHERE b.{key} = a.{from})",
+        quote(&p.table),
+        quote(&to.table)
+    );
+    let n = rows(conn, &sql)?.first().map_or(0, |r| int(&r[0]));
+    if n == 0 {
+        return Ok(String::new());
+    }
+    let (row, a) = (
+        if n == 1 { "row has" } else { "rows have" },
+        article(&c.name),
+    );
+    Ok(format!(
+        "% {}: {n} {row} {a} `{}` that isn't in `{}`\n",
+        p.table, c.name, to.name
+    ))
+}
+
+fn article(name: &str) -> &'static str {
+    match name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        true => "an",
+        false => "a",
+    }
 }
 
 fn string(s: &str) -> String {
@@ -501,6 +553,7 @@ fn propose_table<C: SqlConn>(
         name: snake(&table, true, taken),
         cols: Vec::new(),
         key: Vec::new(),
+        unique: Vec::new(),
         skipped: Vec::new(),
         table,
     };
@@ -588,11 +641,22 @@ fn propose_table<C: SqlConn>(
     for ix in indexes(conn, &p.table, &cols)? {
         let key: Option<Vec<usize>> = ix.cols.iter().map(|c| place[*c]).collect();
         let Some(key) = key else { continue };
-        if ix.unique && ix.whole && !key.is_empty() && !key.iter().any(|k| p.cols[*k].optional) {
-            p.key = key.iter().map(|k| p.cols[*k].name.clone()).collect();
-            break;
+        if !ix.unique || !ix.whole || key.is_empty() {
+            continue;
+        }
+        let names: Vec<String> = key.iter().map(|k| p.cols[*k].name.clone()).collect();
+        if p.key.is_empty() && !key.iter().any(|k| p.cols[*k].optional) {
+            p.key = names;
+        } else if !p.unique.contains(&names) {
+            p.unique.push(names);
         }
     }
+    let all: Vec<String> = match p.key.is_empty() {
+        true => p.cols.iter().map(|c| c.name.clone()).collect(),
+        false => p.key.clone(),
+    };
+    // That goes without saying.
+    p.unique.retain(|u| !all.iter().all(|k| u.contains(k)));
     Ok(p)
 }
 

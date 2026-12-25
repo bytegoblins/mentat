@@ -1,150 +1,204 @@
-//! Mentat in the browser: a [`TursoStore`] in memory, with EDN in and JSON
-//! out. Build with `scripts/build-wasm.sh`; the demo page is in `web/`.
-//!
-//! JSON shapes:
-//! - transact: `{"tx_id", "tx_instant", "tempids": {name: id}, "datoms_asserted", "datoms_retracted"}`.
-//! - query: `null` or a value for `[:find ?x .]`; an array for `[:find [?x ...]]`
-//!   and `[:find [?x ?y]]`; an array of arrays for relations.
-//! - values: refs `{":db/id": n}`, keywords `":ns/name"`, instants RFC 3339,
-//!   uuids as strings, bytes as hex; pulled entities are objects.
+//! [`mentat_datalog`] in the browser: a database in memory, with programs in and JSON out. Build it
+//! with `scripts/build-wasm.sh`; the pages are in `web/`.
+#![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
-use core_traits::{Binding, StructuredMap, TypedValue};
-use mentat_core::TxReport;
-use mentat_query_projector::QueryResults;
-use mentat_turso::TursoStore;
-use serde_json::{json, Value as Json};
+use mentat_datalog::ast::{Statement, Value};
+use mentat_datalog::{parse, Answer, Db, Error, Pos, Result, Violations};
+use mentat_turso_conn::{set_clock, TursoConn};
+use serde_json::{json, Map, Value as Json};
 use wasm_bindgen::prelude::*;
 
-/// An in-memory mentat store. Its data lives until the page is closed.
+/// JavaScript has no exact integers above this.
+const EXACT: u64 = 1 << 53;
+
+/// A database in memory. It is gone when the page is closed, unless the page keeps the programs and
+/// runs them again.
 #[wasm_bindgen]
-pub struct Mentat {
-    store: TursoStore,
+pub struct Datalog {
+    db: Db<TursoConn>,
 }
 
 #[wasm_bindgen]
-impl Mentat {
+impl Datalog {
     #[wasm_bindgen(constructor)]
-    pub fn new() -> Result<Mentat, JsError> {
-        Ok(Mentat {
-            store: TursoStore::open_in_memory().map_err(err)?,
-        })
+    pub fn new() -> std::result::Result<Datalog, JsError> {
+        let conn = TursoConn::open(":memory:").map_err(|e| JsError::new(&e.to_string()))?;
+        let db = Db::open(conn).map_err(|e| JsError::new(&e.to_string()))?;
+        Ok(Datalog { db })
     }
 
-    /// Transact `edn` (a vector of tx data). Returns the report as JSON.
-    pub fn transact(&mut self, edn: &str) -> Result<String, JsError> {
-        let report = self.store.transact(edn).map_err(err)?;
-        Ok(report_json(&report).to_string())
+    /// Run a program. `params` is empty, or JSON such as `{"type": "ghost"}` for `$type`. `at` is
+    /// the time of its transaction, in milliseconds since 1970: `Date.now()`, or the time from
+    /// before if this is a program that was kept.
+    ///
+    /// The answer is JSON: `{"error": {message, line, column, violated}}`, or
+    /// - `answers`: `{columns, types, rows}` for each question. Integers that JavaScript can't
+    ///   hold are texts, and so is every value but numbers, bools and null.
+    /// - `changed`: how many rows it added, changed or removed.
+    /// - `tx`: the number of its transaction, or null if it made none.
+    /// - `keep`: whether it did anything that later programs can see.
+    /// - `warnings`: `{message, line, column}`.
+    pub fn run(&mut self, src: &str, params: &str, at: f64) -> String {
+        set_clock(Some(at));
+        let done = self.go(src, params);
+        set_clock(None);
+        done.unwrap_or_else(|e| json!({ "error": error(&e) }))
+            .to_string()
     }
 
-    /// Transact `edn` with its `:db/txInstant` pinned to `tx_instant_micros`
-    /// (microseconds since the epoch), to replay a saved transaction exactly.
-    pub fn replay(&mut self, edn: &str, tx_instant_micros: f64) -> Result<String, JsError> {
-        let mut entities = edn::parse::entities(edn).map_err(err)?;
-        let pin = format!(
-            "[[:db/add (transaction-tx) :db/txInstant #instmicros {}]]",
-            tx_instant_micros as i64
-        );
-        entities.extend(edn::parse::entities(&pin).map_err(err)?);
-        let report = self.store.transact_entities(entities).map_err(err)?;
-        Ok(report_json(&report).to_string())
-    }
-
-    /// Run a Datalog query. `options` is JSON or empty:
-    /// `{"inputs": [...], "asOf": tx, "since": tx}`, inputs in `:in` order.
-    pub fn query(&self, query: &str, options: Option<String>) -> Result<String, JsError> {
-        Ok(self.query_json(query, options.as_deref())?.to_string())
+    /// What the database holds, oldest first: `{kind, text}`, with `kind` one of `relation`,
+    /// `constraint`, `rule` and `other`, and for a relation also `name` and its `columns`,
+    /// `{name, type}`.
+    pub fn source(&self) -> std::result::Result<String, JsError> {
+        let all = || -> Result<Json> {
+            let mut out = Vec::new();
+            for src in self.db.source()? {
+                for (statement, _) in parse(&src)? {
+                    out.push(described(&statement, src.trim()));
+                }
+            }
+            Ok(out.into())
+        };
+        Ok(all().map_err(|e| JsError::new(&e.to_string()))?.to_string())
     }
 }
 
-impl Mentat {
-    pub fn query_json(&self, query: &str, options: Option<&str>) -> Result<Json, JsError> {
-        let options: Json = match options.map(str::trim) {
-            None | Some("") => Json::Null,
-            Some(s) => {
-                serde_json::from_str(s).map_err(|e| JsError::new(&format!("options: {e}")))?
+impl Datalog {
+    fn go(&mut self, src: &str, params: &str) -> Result<Json> {
+        let params = values(params)?;
+        let params: Vec<(&str, Value)> = params
+            .iter()
+            .map(|(name, v)| (name.as_str(), v.clone()))
+            .collect();
+        let last = |db: &Db<TursoConn>| Ok::<_, Error>(db.log()?.last().map(|tx| tx.0));
+        let (tx, source) = (last(&self.db)?, self.db.source()?);
+        let answers = self.db.run_with(src, &params)?;
+        let changed = self.db.changed();
+        let new = last(&self.db)?.filter(|now| Some(*now) != tx);
+        let keep = changed > 0 || new.is_some() || self.db.source()? != source;
+        let warnings: Vec<Json> = (self.db.warnings().iter())
+            .map(|w| placed(&w.message, w.pos))
+            .collect();
+        Ok(json!({
+            "answers": answers.iter().map(answer).collect::<Vec<Json>>(),
+            "changed": changed,
+            "tx": new,
+            "keep": keep,
+            "warnings": warnings,
+        }))
+    }
+}
+
+fn values(params: &str) -> Result<Vec<(String, Value)>> {
+    let wrong = |message: String| Error {
+        message,
+        pos: None,
+        violated: None,
+        stopped: false,
+    };
+    if params.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let all: Map<String, Json> =
+        serde_json::from_str(params).map_err(|e| wrong(format!("the values: {e}")))?;
+    let one = |(name, v): (String, Json)| {
+        let v = match &v {
+            Json::Null => Value::Null,
+            Json::Bool(b) => Value::Bool(*b),
+            Json::String(s) => Value::Text(s.clone()),
+            Json::Number(n) => match (n.as_i64(), n.as_f64()) {
+                (Some(i), _) => Value::Int(i),
+                (_, Some(r)) if n.is_f64() => Value::Real(r),
+                _ => return Err(wrong(format!("{name}: {n} is too large"))),
+            },
+            _ => {
+                return Err(wrong(format!(
+                    "{name}: a value can't be a list or an object"
+                )))
             }
         };
-        let (inputs, temporal) =
-            mentat_transaction::options::options_from_json(self.store.schema(), query, &options)
-                .map_err(err)?;
-        let output = self
-            .store
-            .q_temporal(query, Some(inputs), temporal)
-            .map_err(err)?;
-        Ok(results_json(&output.results))
-    }
+        Ok((name, v))
+    };
+    all.into_iter().map(one).collect()
 }
 
-fn err(e: impl std::fmt::Display) -> JsError {
-    JsError::new(&e.to_string())
-}
-
-pub fn report_json(report: &TxReport) -> Json {
-    let tempids: serde_json::Map<String, Json> = report
-        .tempids
-        .iter()
-        .map(|(k, v)| (k.clone(), Json::from(*v)))
+fn answer(a: &Answer) -> Json {
+    let types: Vec<Json> = (0..a.columns.len())
+        .map(|i| a.rows.iter().find_map(|r| kind(&r[i])).into())
         .collect();
-    json!({
-        "tx_id": report.tx_id,
-        "tx_instant": edn::format_instant(report.tx_instant),
-        "tx_instant_micros": edn::instant_micros(report.tx_instant),
-        "tempids": tempids,
-        "datoms_asserted": report.datoms_asserted,
-        "datoms_retracted": report.datoms_retracted,
+    let rows: Vec<Vec<Json>> = (a.rows.iter())
+        .map(|r| r.iter().map(value).collect())
+        .collect();
+    json!({ "columns": a.columns, "types": types, "rows": rows })
+}
+
+fn kind(v: &Value) -> Option<&'static str> {
+    Some(match v {
+        Value::Null => return None,
+        Value::Int(_) => "int",
+        Value::Real(_) => "real",
+        Value::Text(_) => "text",
+        Value::Bool(_) => "bool",
+        Value::Date(_) => "date",
+        Value::Time(_) => "time",
+        Value::Uuid(_) => "uuid",
+        Value::Bytes(_) => "bytes",
     })
 }
 
-pub fn results_json(results: &QueryResults) -> Json {
-    match results {
-        QueryResults::Scalar(b) => b.as_ref().map_or(Json::Null, binding_json),
-        QueryResults::Tuple(t) => t
-            .as_ref()
-            .map_or(Json::Null, |t| t.iter().map(binding_json).collect()),
-        QueryResults::Coll(c) => c.iter().map(binding_json).collect(),
-        QueryResults::Rel(r) => r
+fn value(v: &Value) -> Json {
+    match v {
+        Value::Null => Json::Null,
+        Value::Bool(b) => json!(b),
+        Value::Int(i) if i.unsigned_abs() <= EXACT => json!(i),
+        // JSON has no infinity.
+        Value::Real(r) if r.is_finite() => json!(r),
+        _ => json!(v.to_string()),
+    }
+}
+
+fn placed(message: &str, pos: Option<Pos>) -> Json {
+    json!({ "message": message, "line": pos.map(|p| p.line), "column": pos.map(|p| p.col) })
+}
+
+fn error(e: &Error) -> Json {
+    let mut out = placed(&e.message, e.pos);
+    out["violated"] = e.violated.as_deref().map_or(Json::Null, violated);
+    out
+}
+
+/// Each way to break it, as `{name: value}`.
+fn violated(v: &Violations) -> Json {
+    let found = v.found.iter().map(|found| {
+        let values = found
             .values
-            .chunks(r.width.max(1))
-            .map(|row| row.iter().map(binding_json).collect::<Json>())
-            .collect(),
-    }
-}
-
-fn typed_json(tv: &TypedValue) -> Json {
-    use TypedValue::*;
-    match tv {
-        Ref(r) => json!({ ":db/id": r }),
-        Boolean(b) => json!(b),
-        Long(l) => json!(l),
-        Double(d) => json!(d.into_inner()),
-        String(s) => json!(s.as_str()),
-        Keyword(k) => json!(k.to_string()),
-        Instant(t) => json!(edn::format_instant(*t)),
-        Uuid(u) => json!(u.to_string()),
-        Bytes(b) => json!(b
             .iter()
-            .map(|x| format!("{x:02x}"))
-            .collect::<std::string::String>()),
-    }
+            .map(|(name, v)| (name.clone(), value(v)));
+        values.collect::<Map<String, Json>>()
+    });
+    json!({
+        "constraint": v.constraint.trim(),
+        "found": found.collect::<Vec<_>>(),
+        "more": v.more,
+    })
 }
 
-fn binding_json(b: &Binding) -> Json {
-    match b {
-        Binding::Scalar(tv) => typed_json(tv),
-        Binding::Vec(vs) => vs.iter().map(binding_json).collect(),
-        Binding::Map(m) => Json::Object(map_json(m)),
+fn described(s: &Statement, text: &str) -> Json {
+    match s {
+        Statement::Relation(r) => {
+            let columns = r.columns.iter().map(|c| {
+                let null = if c.nullable { "?" } else { "" };
+                json!({ "name": c.name, "type": format!("{}{null}", c.ty) })
+            });
+            json!({
+                "kind": "relation",
+                "text": text,
+                "name": r.name,
+                "columns": columns.collect::<Vec<Json>>(),
+            })
+        }
+        Statement::Deny(..) => json!({ "kind": "constraint", "text": text }),
+        Statement::Rule(_) => json!({ "kind": "rule", "text": text }),
+        _ => json!({ "kind": "other", "text": text }),
     }
-}
-
-fn map_json(m: &StructuredMap) -> serde_json::Map<String, Json> {
-    m.0.iter()
-        .map(|(k, v)| {
-            // A pulled entity's own `:db/id` is the plain id.
-            let v = match v {
-                Binding::Scalar(TypedValue::Ref(e)) if k.to_string() == ":db/id" => json!(e),
-                _ => binding_json(v),
-            };
-            (k.to_string(), v)
-        })
-        .collect()
 }

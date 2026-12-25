@@ -18,11 +18,11 @@ cargo build                    # the default workspace members
 cargo test                     # their tests
 cargo test -p mentatdb --features mino     # with scripting
 cargo test -p mino-rs          # the interpreter
-cargo test -p mentat_turso     # the Turso store
+cargo test -p mentat_turso_conn -p mentat_turso   # the connection, and the store on it
 cargo test -p mentat_wasm --target wasm32-unknown-unknown   # the browser build, in Node
 ```
 
-`crates/turso` and `crates/wasm` are workspace members but not default
+`crates/turso-conn`, `crates/turso` and `crates/wasm` are workspace members but not default
 members, so a plain `cargo test` skips them.
 
 ## Project structure
@@ -31,8 +31,8 @@ See [Architecture](architecture.md#crate-map) for the crate map. In short:
 `crates/edn`, `core-traits` and `core` parse and model values; the
 `crates/sqlite/query-*` crates compile Datalog to SQL; `crates/sqlite/db` is
 the transactor and SQLite storage; `crates/sqlite/mentat` is the public
-`Store` API; `crates/turso` and `crates/wasm` are the Turso store and its
-browser build.
+`Store` API; `crates/turso-conn` is the connection to Turso, `crates/turso` the
+store on it, and `crates/wasm` the browser build of `crates/datalog`.
 
 ## Code style
 

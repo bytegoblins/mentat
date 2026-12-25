@@ -32,7 +32,7 @@ def compile_mutant(work, mutate):
                     "--extern", "sql_traits=" + libs["sql_traits"], "-o", lib], check=True)
     binary = work / "mutant"
     subprocess.run([*rustc, crate / "examples/alloy_replay.rs", "--extern", f"mentat_datalog={lib}",
-                    "--extern", "mentat_turso=" + libs["mentat_turso"], "-o", binary], check=True)
+                    "--extern", "mentat_turso_conn=" + libs["mentat_turso_conn"], "-o", binary], check=True)
     return binary
 
 

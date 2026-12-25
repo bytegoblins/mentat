@@ -14,8 +14,8 @@ It ships as:
   [Turso](https://github.com/tursodatabase/turso), the Rust rewrite of SQLite.
   It is meant to become the only storage engine (see [`TODO.md`](TODO.md));
   it does not yet cover everything the SQLite store does.
-- **A browser build** (`crates/wasm`): the Turso store compiled to
-  `wasm32-unknown-unknown`, with a playground page in [`web/`](web/).
+- **A browser build** (`crates/wasm`): that new engine compiled to
+  `wasm32-unknown-unknown`, with a playground and a Pokédex in [`web/`](web/).
 - **`dl`** (`crates/datalog-cli`): the command line and terminal interface of
   the new typed Datalog engine in `crates/datalog`. `dl DB` opens the
   interface, `dl DB FILE...` runs files. See
@@ -143,19 +143,22 @@ The embedded side also ships a CLI (`crates/sqlite/cli`).
 
 ## Browser build and Turso store
 
-`crates/turso` stores mentat's tables in Turso; `crates/wasm` compiles that
-store to WebAssembly and exposes a `Mentat` class (`transact`, `query`,
-`replay`) to JavaScript. The playground in `web/` runs it in the page and
-keeps its transactions in `localStorage`.
+`crates/turso-conn` is the connection to Turso, which both engines use.
+`crates/turso` stores the old engine's tables in it. `crates/wasm` compiles
+`crates/datalog`, the new engine, to WebAssembly and exposes a `Datalog` class
+(`run`, `source`) to JavaScript. The two pages in `web/` run it in a Web Worker.
+They keep the programs that changed something in `localStorage`, and run them
+again, with the times they had, when you come back.
 
 ```bash
-cargo test -p mentat_turso                                  # the Turso store
+cargo test -p mentat_turso_conn -p mentat_turso             # the connection, and the old store on it
 cargo test -p mentat_wasm --target wasm32-unknown-unknown   # in Node
-scripts/build-wasm.sh                                       # web/pkg/ for the playground
+scripts/build-wasm.sh                                       # web/pkg/ for both pages
+web/pokedex/build-data.py                                   # the Pokédex, from two databases that are not in the repository
 python3 -m http.server -d web 8000                          # then open http://localhost:8000
 ```
 
-The page needs a web server: browsers will not load ES modules or wasm from
+The pages need a web server: browsers will not load ES modules or wasm from
 `file://`. The browser build has no C code.
 
 ---

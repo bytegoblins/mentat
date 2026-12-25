@@ -14,16 +14,25 @@
 
 mod calls;
 mod change;
+mod conditions;
 mod connections;
+mod counts;
+mod declared;
 mod hazards;
 mod language;
+mod page;
+mod probes;
 mod pull;
 mod random;
 mod search;
+mod stop;
+mod things;
 mod types;
+mod warnings;
+mod writes;
 
 use mentat_datalog::{Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 
 fn db() -> Db<TursoConn> {
     Db::open(TursoConn::open(":memory:").unwrap()).unwrap()

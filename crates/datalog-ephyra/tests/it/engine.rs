@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use ephyra::{assume, classify, signature, Report, TestResult};
 use mentat_datalog::{Answer, Changes, Db, Error, Prepared, Row as Pulled, Transaction, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::{TursoConn, TursoOptions};
 use sql_traits::conn::SqlConn;
 
 use crate::gen::{calculates, calls};
@@ -587,7 +587,10 @@ impl Run<'_> {
         let ask = everything(self.case, &self.world);
         for push in [false, true] {
             db.set_pushdown(push);
-            self.all(db, "all, at the end", &ask)?;
+            for (on, always) in [(false, false), (true, true), (true, false)] {
+                db.set_probes(on, always);
+                self.all(db, "all, at the end", &ask)?;
+            }
         }
         // Mostly by asking for both the rows of then and those of now.
         db.set_copies(self.case.facts.len().is_multiple_of(5));
@@ -712,7 +715,13 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
         false => ":memory:".to_string(),
     };
     let mut world = World::new(c);
-    let conn = TursoConn::open(&path).unwrap();
+    // As in the browser, for half of those in memory.
+    let scratch = TursoOptions {
+        scratch: path == ":memory:" && !c.facts.len().is_multiple_of(2),
+        ..TursoOptions::default()
+    };
+    classify(scratch.scratch, "has its temporary tables elsewhere");
+    let conn = TursoConn::open_with(&path, scratch).unwrap();
     if c.old.iter().any(|n| *n > 0) {
         classify(true, "has tables from before");
         let tables = tables(c, &mut world);
@@ -774,8 +783,10 @@ fn try_follow(c: &Case, files: &Files, past: bool) -> Result<(), TooMuch> {
         {
             if changes.is_empty() {
                 db.set_pushdown(false);
+                db.set_probes(false, false);
                 r.both(&mut db, "not pushed", None, &[], queries, false)?;
                 db.set_pushdown(true);
+                db.set_probes(true, c.facts.len().is_multiple_of(2));
                 for q in queries {
                     let mut t = Text {
                         times: r.world.times.clone(),

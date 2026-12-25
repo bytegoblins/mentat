@@ -703,7 +703,7 @@ mod tests {
     fn proposes_what_can_be_run() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("x.db");
-        let conn = mentat_turso::TursoConn::open(path.to_str().unwrap()).unwrap();
+        let conn = mentat_turso_conn::TursoConn::open(path.to_str().unwrap()).unwrap();
         use sql_traits::conn::SqlConn;
         conn.execute_batch("CREATE TABLE pet (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
             .unwrap();

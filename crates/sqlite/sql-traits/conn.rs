@@ -205,6 +205,12 @@ pub trait SqlConn {
         Ok(None)
     }
 
+    /// Ask `stop` now and then while a statement runs. Once it says yes, the statement fails
+    /// with the code 9 (`SQLITE_INTERRUPT`). Returns false if this connection can't do that.
+    fn set_stop(&self, _stop: Option<Stop>) -> bool {
+        false
+    }
+
     /// The most bound parameters one statement may take.
     fn max_variables(&self) -> usize;
 
@@ -245,6 +251,9 @@ pub trait SqlConn {
         self.query_named(sql, params, f)
     }
 }
+
+/// Says whether to stop.
+pub type Stop = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// Convenience helpers over any [`SqlConn`].
 pub trait SqlConnExt: SqlConn {

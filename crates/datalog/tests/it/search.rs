@@ -11,7 +11,7 @@
 //! `match`: words, prefixes, phrases, typing mistakes and scores.
 
 use mentat_datalog::{find_words, Db, Value};
-use mentat_turso::TursoConn;
+use mentat_turso_conn::TursoConn;
 use sql_traits::conn::SqlConn;
 
 use crate::{db, show};
@@ -161,9 +161,9 @@ fn in_programs() {
     assert_eq!(ask("?- hot(2, _), next(A, 2)."), ["1"]);
     assert_eq!(
         ask(
-            "delete note(id: I) :- note(id: I, body: B), match(B, sleeps), not next(a: I).
-             update note(id: I, title: hot) :- note(id: I, body: B), match(B, \"purple fire\").
-             update note(id: 1, body: B) :- note(id: 5, body: B), match(B, nothing).
+            "-note(id: I) :- note(id: I, body: B), match(B, sleeps), not next(a: I).
+             note[I].title := hot :- note(id: I, body: B), match(B, \"purple fire\").
+             note[1].body := B :- note(id: 5, body: B), match(B, nothing).
              ?- note(id: I, title: T, body: _b), match(_b, nothing)."
         ),
         ["1|hot", "5|e"]
@@ -186,18 +186,17 @@ fn in_programs() {
 fn it_follows_every_change() {
     let mut db = notes();
     assert_eq!(ids(&mut db, "fire"), ["1", "2"]);
-    db.run("note(6, f, \"new fire\"). delete note(id: 1).")
-        .unwrap();
+    db.run("note(6, f, \"new fire\"). -note(id: 1).").unwrap();
     assert_eq!(ids(&mut db, "fire"), ["2", "6"]);
-    db.run("update note(id: 2, body: \"cold\"). update note(id: 6, title: x).")
+    db.run("note[2].body := \"cold\". note[6].title := x.")
         .unwrap();
     assert_eq!(ids(&mut db, "fire"), ["6"]);
     assert_eq!(ids(&mut db, "cold"), ["2"]);
     // Many rows at once.
-    db.run("update note(id: I, body: \"all fire\") :- note(id: I), I > 1.")
+    db.run("note[I].body := \"all fire\" :- note(id: I), I > 1.")
         .unwrap();
     assert_eq!(ids(&mut db, "all"), ["2", "3", "4", "5", "6"]);
-    db.run("update note(id: 2, body: null).").unwrap();
+    db.run("note[2].body := null.").unwrap();
     assert_eq!(ids(&mut db, "all"), ["3", "4", "5", "6"]);
     // The index is as if it were new, but for words that are gone.
     let score = |db: &mut Db<TursoConn>| {
@@ -213,7 +212,7 @@ fn it_follows_every_change() {
     assert_eq!(count(&db, "SELECT version > 0 FROM _dl_search"), 1);
     // What is undone, is undone here too.
     db.what_if(|tx| {
-        tx.run("note(7, g, \"brief fire\"). delete note(id: 3).")?;
+        tx.run("note(7, g, \"brief fire\"). -note(id: 3).")?;
         assert_eq!(
             tx.run("?- note(id: I, body: _b), match(_b, brief).")?[0]
                 .rows
@@ -239,7 +238,7 @@ fn made_and_undone() {
     assert_eq!(ids(&mut db, "fire"), ["1", "2", "6"]);
     // It may also be the change itself that needs it first.
     let mut db = notes();
-    db.run("delete note(id: I) :- note(id: I, body: B), match(B, spits).")
+    db.run("-note(id: I) :- note(id: I, body: B), match(B, spits).")
         .unwrap();
     db.run("note(1, a, \"back again\").").unwrap();
     assert_eq!(ids(&mut db, "spits"), Vec::<String>::new());
@@ -249,9 +248,8 @@ fn made_and_undone() {
 #[test]
 fn looking_back() {
     let mut db = notes();
-    db.run("delete note(id: 1).").unwrap();
-    db.run("update note(id: 5, body: \"fire at last\").")
-        .unwrap();
+    db.run("-note(id: 1).").unwrap();
+    db.run("note[5].body := \"fire at last\".").unwrap();
     let mut at = |t: i64| {
         let q = "?- note(id: I, body: _b), match(_b, fire, _), as of $t.";
         let q = q.replace(", as of", " as of");
@@ -329,7 +327,7 @@ fn rows_that_move() {
         show(&db.run_with(q, &[("w", w.into())]).unwrap()[0].rows)
     };
     assert_eq!(ask(&mut db, "three"), ["three"]);
-    db.run("delete t(one).").unwrap();
+    db.run("-t(one).").unwrap();
     // As `VACUUM` would do.
     let sql = "UPDATE t SET rowid = rowid - 1";
     db.conn().execute_batch(sql).unwrap();
@@ -583,13 +581,13 @@ fn undone_and_repeated_changes_to_small_blocks() {
     db.run("note(5, \"B4'a \").").unwrap();
     db.run("note(3, \"frie \"). note(6, \"fire ice. \"). note(1, null).")
         .unwrap();
-    db.run("delete note(id: I) :- note(id: I, body: B), match(B, ray).")
+    db.run("-note(id: I) :- note(id: I, body: B), match(B, ray).")
         .unwrap();
     let mut tx = db.begin().unwrap();
-    tx.run("update note(5, \"e ray e \"). update note(1, \"fire frie, e Fire ray a'\").")
+    tx.run("note[5].body := \"e ray e \". note[1].body := \"fire frie, e Fire ray a'\".")
         .unwrap();
-    tx.run("update note(5, \"B4, \").").unwrap();
-    tx.run("delete note(id: I) :- note(id: I, body: B), match(B, fire).")
+    tx.run("note[5].body := \"B4, \".").unwrap();
+    tx.run("-note(id: I) :- note(id: I, body: B), match(B, fire).")
         .unwrap();
     tx.rollback();
     assert_eq!(found(&mut db, "fire"), ["0", "6"]);
@@ -602,7 +600,7 @@ fn undone_and_repeated_changes_to_small_blocks() {
         .unwrap();
     for text in ["a'ray. x-ray B4 B4 x-ray\n", "B4, "] {
         let args = [("t", Value::Text(text.into()))];
-        let q = "update note(id: I, body: $t) :- note(id: I, body: B), match(B, fire).";
+        let q = "note[I].body := $t :- note(id: I, body: B), match(B, fire).";
         db.run_with(q, &args).unwrap();
         assert_eq!(found(&mut db, "fire").len(), 0);
         assert_eq!(found(&mut db, "ray"), ["1", "4"]);
